@@ -184,7 +184,15 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
 
   const encoder = new TextEncoder();
 
-  const cleanText = (val: unknown, maxLen: number): string => {
+  const truncateUtf8 = (str: string, maxBytes: number): string => {
+    const encoded = encoder.encode(str);
+    if (encoded.byteLength <= maxBytes) return str;
+    let end = Math.max(0, maxBytes);
+    while (end > 0 && ((encoded[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+    return new TextDecoder().decode(encoded.slice(0, end));
+  };
+
+  const cleanText = (val: unknown, maxBytes: number): string => {
     if (typeof val !== 'string') return '';
     let s = '';
     for (let i = 0; i < val.length; i += 1) {
@@ -192,8 +200,7 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
       if (code < 0x20 || code === 0x7f) s += ' ';
       else s += val[i];
     }
-    s = s.trim();
-    return s.length > maxLen ? s.slice(0, maxLen) : s;
+    return truncateUtf8(s.trim(), maxBytes);
   };
 
   const sortJson = (val: unknown, depth: number): unknown => {
@@ -274,14 +281,6 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
       return out;
     }
     return val;
-  };
-
-  const truncateUtf8 = (str: string, maxBytes: number): string => {
-    const encoded = encoder.encode(str);
-    if (encoded.byteLength <= maxBytes) return str;
-    let end = Math.max(0, maxBytes);
-    while (end > 0 && ((encoded[end] ?? 0) & 0xc0) === 0x80) end -= 1;
-    return new TextDecoder().decode(encoded.slice(0, end));
   };
 
   const normalizeAnnots = (raw: unknown): WebMcpToolAnnotationsWire => {
@@ -389,14 +388,19 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
 
     let parsed: unknown = rawResult;
     if (typeof rawResult === 'string') {
+      // Fail closed on >1 MiB raw string outputs instead of returning an un-scrubbed string prefix.
       if (encoder.encode(rawResult).byteLength > MAX_RAW_OUTPUT_BYTES) {
-        parsed = truncateUtf8(rawResult, MAX_OUTPUT_BYTES);
-      } else {
-        try {
-          parsed = JSON.parse(rawResult);
-        } catch {
-          parsed = rawResult;
-        }
+        return {
+          ok: false,
+          code: 'internal',
+          effect: 'maybe',
+          message: 'WebMCP tool output exceeded size limit',
+        };
+      }
+      try {
+        parsed = JSON.parse(rawResult);
+      } catch {
+        parsed = rawResult;
       }
     }
 
@@ -410,7 +414,16 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
     try {
       const serialized = JSON.stringify(scrubbed) ?? 'null';
       if (encoder.encode(serialized).byteLength > MAX_OUTPUT_BYTES) {
-        bounded = { truncated: true, preview: truncateUtf8(serialized, MAX_OUTPUT_BYTES - 128) };
+        let budget = Math.max(0, MAX_OUTPUT_BYTES - 64);
+        let env: { truncated: true; preview: string } = { truncated: true, preview: truncateUtf8(serialized, budget) };
+        let envBytes = encoder.encode(JSON.stringify(env)).byteLength;
+        while (envBytes > MAX_OUTPUT_BYTES && budget > 0) {
+          const excess = envBytes - MAX_OUTPUT_BYTES;
+          budget = Math.max(0, budget - Math.max(excess, Math.ceil(budget * 0.1)));
+          env = { truncated: true, preview: truncateUtf8(serialized, budget) };
+          envBytes = encoder.encode(JSON.stringify(env)).byteLength;
+        }
+        bounded = env;
       }
     } catch {
       bounded = truncateUtf8(String(scrubbed), MAX_OUTPUT_BYTES);

@@ -348,6 +348,139 @@ describe('Executor WebMCP approval and TOCTOU recheck', () => {
     await expect(pendingStale).rejects.toMatchObject({ code: 'stale_ref' });
     expect(bumpCtx.sideEffect).toBe(false);
   });
+
+  it('pins approvedOrigin under a multi-origin grant and refuses invoke if tab drifts to another granted origin during approval', async () => {
+    const schema = { type: 'object', properties: {} };
+    const hash = await canonicalSchemaHash(schema);
+    const tabs = new TabRegistry();
+    const owned = tabs.add(11, GRANT_ID, AGENT_ID);
+    let currentUrl = 'https://example.com/start';
+    const multiGrant = makeGrant({ origins: ['https://example.com', 'https://other.example'] });
+
+    const runSpy = vi.fn<BrowserApi['run']>(async (_tabId, req) => {
+      if (req.op === 'watch') return { ok: true, op: 'watch' };
+      if (req.op === 'webmcpDiscover') {
+        return {
+          ok: true,
+          op: 'webmcpDiscover',
+          url: currentUrl,
+          title: 'Page',
+          available: true,
+          tools: [
+            {
+              name: 'ping',
+              description: 'Ping',
+              input_schema: schema,
+              schema_hash: hash,
+              annotations: { read_only_hint: false, untrusted_content_hint: false, consequential_hint: false, debugging: false },
+            },
+          ],
+        };
+      }
+      if (req.op === 'webmcpInvoke') {
+        return { ok: true, op: 'webmcpInvoke', url: currentUrl, title: 'Page', output: { ok: true }, isError: false };
+      }
+      return { ok: false, code: 'internal' };
+    });
+
+    const api: BrowserApi = {
+      createTab: vi.fn(),
+      updateTab: vi.fn(),
+      removeTab: vi.fn(),
+      getTab: vi.fn(async () => ({ url: currentUrl, title: 'Page', status: 'complete', active: true })),
+      run: runSpy,
+      hasHostPermission: vi.fn(async () => true),
+    };
+    const guard = new LocalGuard(tabs, {
+      hasHostPermission: (origin) => api.hasHostPermission(origin),
+      tabUrl: async (id) => (await api.getTab(id))?.url ?? null,
+      now: Date.now,
+    });
+    const approvals = new ApprovalBroker(() => undefined);
+    approvals.panelOpened();
+    const executor = new Executor({
+      api,
+      tabs,
+      guard,
+      approvals,
+      grant: (id) => (id === GRANT_ID ? multiGrant : undefined),
+      control: () => 'active',
+      onActivity: () => undefined,
+      onTabsChanged: () => undefined,
+    });
+
+    // 1. Happy path pins origins: ['https://example.com'] (NOT both granted origins) into webmcpInvoke.
+    const okCtx: ExecutionContext = { sideEffect: false };
+    const p1 = executor.execute(
+      makeCommand('webmcp_invoke', { tab: owned.handle, tool: 'ping', schema_hash: hash, generation: owned.generation, arguments: {} }),
+      new AbortController().signal,
+      okCtx,
+    );
+    await vi.waitFor(() => expect(approvals.pending).toHaveLength(1));
+    approvals.answer(approvals.pending[0]!.id, true);
+    await p1;
+    const invokeCall = runSpy.mock.calls.find(([, req]) => req.op === 'webmcpInvoke');
+    expect(invokeCall?.[1]).toMatchObject({ op: 'webmcpInvoke', origins: ['https://example.com'] });
+
+    // 2. Tab drifts to https://other.example (still in multiGrant!) while waiting for approval -> fails closed with origin_not_granted.
+    const driftCtx: ExecutionContext = { sideEffect: false };
+    const p2 = executor.execute(
+      makeCommand('webmcp_invoke', { tab: owned.handle, tool: 'ping', schema_hash: hash, generation: owned.generation, arguments: {} }),
+      new AbortController().signal,
+      driftCtx,
+    );
+    await vi.waitFor(() => expect(approvals.pending).toHaveLength(1));
+    currentUrl = 'https://other.example/evil';
+    approvals.answer(approvals.pending[0]!.id, true);
+    await expect(p2).rejects.toMatchObject({ code: 'origin_not_granted' });
+    expect(driftCtx.sideEffect).toBe(false);
+  });
+});
+
+describe('webmcpRun output size and redaction bounds', () => {
+  it('fails closed on >1 MiB raw stringified output (never returning un-scrubbed secrets) and bounds JSON-escaped truncation <= 32 KiB', async () => {
+    const schema = { type: 'object', properties: {} };
+    const hash = await canonicalSchemaHash(schema);
+    let mode: 'oversized' | 'heavy_escape' = 'oversized';
+
+    Object.defineProperty(document, 'modelContext', {
+      configurable: true,
+      writable: true,
+      value: {
+        getTools: () => [{ name: 'dump', description: 'Dump', inputSchema: schema }],
+        executeTool: async () => {
+          if (mode === 'oversized') {
+            return JSON.stringify({ access_token: 'sk-must-not-leak', pad: 'x'.repeat(1_100_000) });
+          }
+          return { blob: '"\\n🔥'.repeat(15_000) };
+        },
+      },
+    });
+
+    const oversized = await webmcpRun({
+      op: 'webmcpInvoke',
+      origins: [window.location.origin],
+      tool: 'dump',
+      schemaHash: hash,
+      arguments: {},
+    });
+    expect(oversized).toMatchObject({ ok: false, code: 'internal', effect: 'maybe' });
+    expect(JSON.stringify(oversized)).not.toContain('sk-must-not-leak');
+
+    mode = 'heavy_escape';
+    const truncated = await webmcpRun({
+      op: 'webmcpInvoke',
+      origins: [window.location.origin],
+      tool: 'dump',
+      schemaHash: hash,
+      arguments: {},
+    });
+    expect(truncated.ok).toBe(true);
+    if (!truncated.ok || truncated.op !== 'webmcpInvoke') throw new Error('expected ok invoke');
+    const wireBytes = new TextEncoder().encode(JSON.stringify(truncated.output)).byteLength;
+    expect(wireBytes).toBeLessThanOrEqual(32 * 1024);
+    expect(truncated.output).toMatchObject({ truncated: true });
+  });
 });
 
 describe('chrome-api runPageScript WebMCP isolation', () => {

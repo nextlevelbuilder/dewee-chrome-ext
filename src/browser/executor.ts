@@ -341,6 +341,8 @@ export class Executor {
         const before = await this.page(tab.tabId, { op: 'webmcpDiscover', origins }, signal);
         if (before.op !== 'webmcpDiscover') pageError(before);
         ensure(await guard.checkUrl(before.url, grant));
+        const approvedOrigin = urlOrigin(before.url);
+        if (!approvedOrigin) throw new CommandError('origin_not_granted', 'The page origin is not available for approval');
         if (!before.available) throw new CommandError('unsupported_capability', 'This browser does not expose document.modelContext');
         const liveTool = before.tools.find((t) => t.name === tool);
         if (!liveTool || liveTool.schema_hash !== schema_hash) {
@@ -354,15 +356,20 @@ export class Executor {
           submit: true,
           preview: redactWebMcpArgsPreview(toolArgs),
         });
-        // Re-check every security boundary after waiting for the person's decision.
+        // Re-check every security boundary after waiting for the person's decision, pinning the
+        // exact origin the person approved even under a multi-origin grant.
         this.recheck(command, signal);
         await this.checkSharedOrigin(command, grant);
         ensure(await guard.checkTab(tab.handle, grant, true));
+        const afterInfo = await this.tabInfo(tab.tabId);
+        if (urlOrigin(afterInfo.url) !== approvedOrigin) {
+          throw new CommandError('origin_not_granted', 'The tab navigated to another origin while waiting for approval');
+        }
         if (tab.generation !== generation) throw new CommandError('stale_ref', 'The page changed while waiting for approval');
         context.sideEffect = true;
         const invoked = await this.page(
           tab.tabId,
-          { op: 'webmcpInvoke', origins, tool, schemaHash: schema_hash, arguments: toolArgs },
+          { op: 'webmcpInvoke', origins: [approvedOrigin], tool, schemaHash: schema_hash, arguments: toolArgs },
           signal,
         );
         if (invoked.op !== 'webmcpInvoke') pageError(invoked);
