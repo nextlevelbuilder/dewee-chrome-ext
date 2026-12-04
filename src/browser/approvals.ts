@@ -7,8 +7,8 @@ export interface ApprovalRequest {
   id: string;
   agentName: string;
   channel: string;
-  /** `press` is Enter, which can submit what is focused. */
-  action: 'click' | 'type' | 'press';
+  /** `press` is Enter, which can submit what is focused; `webmcp_invoke` invokes a page-registered tool. */
+  action: 'click' | 'type' | 'press' | 'webmcp_invoke';
   domain: string;
   /** Accessible name of the target element, shown as plain text. */
   target: string;

@@ -38,7 +38,21 @@ export const ERROR_CODES = [
 export const errorCodeSchema = z.enum(ERROR_CODES);
 export type BrowserErrorCode = (typeof ERROR_CODES)[number];
 
-export const ACTIONS = ['tabs', 'open', 'navigate', 'snapshot', 'click', 'type', 'press', 'scroll', 'wait', 'close', 'screenshot'] as const;
+export const ACTIONS = [
+  'tabs',
+  'open',
+  'navigate',
+  'snapshot',
+  'click',
+  'type',
+  'press',
+  'scroll',
+  'wait',
+  'close',
+  'screenshot',
+  'webmcp_discover',
+  'webmcp_invoke',
+] as const;
 export type BrowserAction = (typeof ACTIONS)[number];
 export type ActionClass = 'read' | 'interact';
 
@@ -55,6 +69,8 @@ export const ACTION_CLASS: Record<BrowserAction, ActionClass> = {
   wait: 'read',
   close: 'interact',
   screenshot: 'read',
+  webmcp_discover: 'read',
+  webmcp_invoke: 'interact',
 };
 
 export const PRESS_KEYS = ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'PageUp', 'PageDown', 'Home', 'End'] as const;
@@ -67,6 +83,8 @@ export const SNAPSHOT_DEFAULT_CHARS = 20_000;
 export const SNAPSHOT_MAX_CHARS = 60_000;
 export const WAIT_MAX_MS = 10_000;
 export const TYPE_MAX_CHARS = 10_000;
+export const WEBMCP_MAX_TOOLS = 64;
+export const WEBMCP_MAX_ARGUMENTS_BYTES = 32 * 1024;
 export const GRANT_TTL = { min: 60, max: 28_800, default: 3_600 } as const;
 export const GRANT_MAX_ORIGINS = 20;
 export const GRANT_MAX_AGENTS = 20;
@@ -80,6 +98,16 @@ const tab = z.string().regex(/^(t[1-9]\d{0,8}|s_[A-Za-z0-9_-]{22})$/);
 const ref = z.string().regex(/^e[1-9]\d{0,8}$/);
 const generation = z.number().int().nonnegative();
 const url = z.string().min(1).max(4096);
+const schemaHash = z.string().regex(/^[0-9a-f]{64}$/);
+const webmcpArgs = z
+  .record(z.string(), z.unknown())
+  .refine((val) => {
+    try {
+      return new TextEncoder().encode(JSON.stringify(val)).byteLength <= WEBMCP_MAX_ARGUMENTS_BYTES;
+    } catch {
+      return false;
+    }
+  }, 'arguments exceed max byte size');
 
 export const actionParamsSchemas = {
   // Under a shared-tab grant the Gateway names the shared tab here; the guard checks it equals grant_tab.
@@ -94,6 +122,16 @@ export const actionParamsSchemas = {
   wait: z.union([z.object({ tab, ms: z.number().int().min(0).max(WAIT_MAX_MS) }).strict(), z.object({ tab, text: z.string().min(1).max(500) }).strict()]),
   close: z.object({ tab }).strict(),
   screenshot: z.object({ tab }).strict(),
+  webmcp_discover: z.object({ tab }).strict(),
+  webmcp_invoke: z
+    .object({
+      tab,
+      tool: z.string().min(1).max(128),
+      schema_hash: schemaHash,
+      generation,
+      arguments: webmcpArgs,
+    })
+    .strict(),
 } satisfies Record<BrowserAction, z.ZodType>;
 
 export type ActionParams = { [A in BrowserAction]: z.infer<(typeof actionParamsSchemas)[A]> };
@@ -202,7 +240,14 @@ const exactOrigin = z.string().refine(isExactOrigin, 'exact https origin, or htt
 export const methodParamsSchemas = {
   connect: z.object({ token: z.string().min(1), client: z.literal('dewee-chrome-ext'), version: z.string().min(1) }).strict(),
   'browser.device.enroll': z.object({ name: deviceName, platform: z.string().min(1).max(40), capabilities: deviceCapabilities }).strict(),
-  'browser.device.attach': z.object({ device_id: uuid, capabilities: deviceCapabilities, shared_tab_contract: z.literal(1).optional() }).strict(),
+  'browser.device.attach': z
+    .object({
+      device_id: uuid,
+      capabilities: deviceCapabilities,
+      shared_tab_contract: z.literal(1).optional(),
+      webmcp_contract: z.literal(1).optional(),
+    })
+    .strict(),
   'browser.device.heartbeat': z.object({ device_id: uuid }).strict(),
   'browser.device.list': z.object({}).strict(),
   'browser.device.rename': z.object({ device_id: uuid, name: deviceName }).strict(),
@@ -257,6 +302,24 @@ export type MethodResult<M extends RelayMethod> = z.output<(typeof methodResultS
 /** The longest field content a type result reports back. */
 export const TYPED_VALUE_MAX = 2000;
 const pageResult = z.object({ tab, url, title: z.string() }).strict();
+const webmcpAnnotationsResult = z
+  .object({
+    read_only_hint: z.boolean(),
+    untrusted_content_hint: z.boolean(),
+    consequential_hint: z.boolean(),
+    debugging: z.boolean(),
+  })
+  .strict();
+const webmcpToolResult = z
+  .object({
+    name: z.string().min(1).max(128),
+    description: z.string().max(1024),
+    input_schema: z.record(z.string(), z.unknown()),
+    output_schema: z.record(z.string(), z.unknown()).optional(),
+    schema_hash: schemaHash,
+    annotations: webmcpAnnotationsResult,
+  })
+  .strict();
 export const actionResultSchemas = {
   tabs: z.object({ tabs: z.array(z.object({ tab, url: z.string(), title: z.string(), active: z.boolean() }).strict()) }).strict(),
   open: pageResult,
@@ -270,6 +333,25 @@ export const actionResultSchemas = {
   wait: z.object({ tab }).strict(),
   close: z.object({}).strict(),
   screenshot: z.object({ tab, url, mime: z.literal('image/jpeg'), data_base64: z.string() }).strict(),
+  webmcp_discover: z
+    .object({
+      tab,
+      url,
+      title: z.string(),
+      generation,
+      available: z.boolean(),
+      tools: z.array(webmcpToolResult).max(WEBMCP_MAX_TOOLS),
+    })
+    .strict(),
+  webmcp_invoke: z
+    .object({
+      tab,
+      url,
+      title: z.string(),
+      output: z.unknown(),
+      is_error: z.boolean(),
+    })
+    .strict(),
 } satisfies Record<BrowserAction, z.ZodType>;
 export type ActionResult = { [A in BrowserAction]: z.infer<(typeof actionResultSchemas)[A]> };
 

@@ -83,6 +83,7 @@ const EXPIRY_TIMER_MAX_MS = 60 * 60_000;
 /** The Gateway's answer (lowercased) while the workspace has connected browsing turned off. */
 export const FEATURE_DISABLED = 'failed_precondition';
 const LEGACY_ATTACH_REJECTION = 'params must be an object with only the documented fields: json: unknown field "shared_tab_contract"';
+const LEGACY_WEBMCP_ATTACH_REJECTION = 'params must be an object with only the documented fields: json: unknown field "webmcp_contract"';
 
 const deviceRecord = z.object({ device_id: z.uuid(), name: z.string() });
 const ownGrantsRecord = z.array(z.string().min(1)).max(OWN_GRANTS_MAX);
@@ -626,10 +627,21 @@ export class BrowserSession {
   private async requestDeviceAttach(transport: RelayTransport, deviceId: string) {
     const params = { device_id: deviceId, capabilities: this.liveCapabilities() };
     try {
-      return await transport.request('browser.device.attach', { ...params, shared_tab_contract: 1 });
+      return await transport.request('browser.device.attach', { ...params, shared_tab_contract: 1, webmcp_contract: 1 });
     } catch (error) {
-      if (this.kind !== 'gateway' || !(error instanceof RelayError) || error.code.toLowerCase() !== 'invalid_request' || error.message !== LEGACY_ATTACH_REJECTION) throw error;
-      return transport.request('browser.device.attach', params);
+      if (this.kind !== 'gateway' || !(error instanceof RelayError) || error.code.toLowerCase() !== 'invalid_request') throw error;
+      if (error.message === LEGACY_WEBMCP_ATTACH_REJECTION) {
+        try {
+          return await transport.request('browser.device.attach', { ...params, shared_tab_contract: 1 });
+        } catch (nested) {
+          if (!(nested instanceof RelayError) || nested.code.toLowerCase() !== 'invalid_request' || nested.message !== LEGACY_ATTACH_REJECTION) throw nested;
+          return transport.request('browser.device.attach', params);
+        }
+      }
+      if (error.message === LEGACY_ATTACH_REJECTION) {
+        return transport.request('browser.device.attach', params);
+      }
+      throw error;
     }
   }
 
