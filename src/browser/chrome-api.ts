@@ -10,6 +10,7 @@ import { lockLocalStorage } from '@/background/ask-selection';
 import { patternCoversExactHost } from '@/shared/origin';
 import type { DriverRequest, DriverResponse, PageDriver } from './adapters/page-driver';
 import { pageRun, type PageResponse } from './snapshot';
+import { webmcpRun, type WebMcpDriverResponse } from './webmcp';
 
 export interface TabInfo {
   url?: string;
@@ -28,8 +29,8 @@ export interface BrowserApi extends PageDriver {
   hasHostPermission(origin: string): Promise<boolean>;
 }
 
-/** Page operations that send input to the page. */
-const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'type', 'press']);
+/** Page operations that send input or invoke side effects on the page. */
+const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'type', 'press', 'webmcpInvoke']);
 
 /** Runs one request through the bundled page script (the Standard adapter). */
 export async function runPageScript(tabId: number, request: DriverRequest): Promise<DriverResponse> {
@@ -41,6 +42,11 @@ export async function runPageScript(tabId: number, request: DriverRequest): Prom
   // tab navigated or closed.
   const unknown = INPUT_OPS.has(request.op) ? ({ effect: 'maybe' } as const) : {};
   try {
+    if (request.op === 'webmcpDiscover' || request.op === 'webmcpInvoke') {
+      // Runs strictly in Chrome's default ISOLATED world (never world: "MAIN", never chrome.debugger).
+      const [frame] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: webmcpRun, args: [request] });
+      return (frame?.result as WebMcpDriverResponse | undefined) ?? { ok: false, code: 'internal', ...unknown };
+    }
     const [frame] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: pageRun, args: [request] });
     return (frame?.result as PageResponse | undefined) ?? { ok: false, code: 'internal', ...unknown };
   } catch {

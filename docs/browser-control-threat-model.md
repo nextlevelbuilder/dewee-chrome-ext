@@ -76,3 +76,12 @@ Every tab an agent controls under a live grant shows a pulsing purple frame and 
 - A page can remove the frame or draw a look-alike. Removal is undone by a mutation observer and on the next load; the toolbar badge and the side panel list stay the authoritative signals.
 - A shared tab is never moved into the group: it is the person's own tab. Only tabs the extension grouped are ungrouped when the agent lets go.
 
+## WebMCP (isolated world)
+
+`webmcp_discover` (`read`, `browser.read`) and `webmcp_invoke` (`interact`, `browser.control`) let an agent discover and invoke tools registered by a granted page via Chrome's native `document.modelContext` API (`src/browser/webmcp.ts`).
+
+- **No debugger, no `world: "MAIN"`, no new permissions:** both actions run in the Standard MV3 profile through `chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: webmcpRun })` in Chrome's default isolated world after `lockLocalStorage()`. They never touch `chrome.debugger`, `cdp-client.ts`, `Runtime.evaluate`, or cross-origin iframes (`frameIds: [0]` only).
+- **Mandatory per-action confirmation & TOCTOU recheck:** every `webmcp_invoke` prompts the person in the side panel with the agent name, domain, tool name, and secret-redacted argument preview (denied automatically if no panel is open or the panel closes). Website `readOnlyHint` annotations are treated as untrusted hints and never bypass confirmation. After the person clicks Allow, the executor re-checks Pause/Stop, grant validity, shared-tab origin, exact Chrome host permission, tab `generation`, and — inside the isolated world immediately before `executeTool` — re-verifies `document.location.origin` and the live canonical SHA-256 `schema_hash` (refusing with `stale_ref` on drift without invoking).
+- **No replay & bounded redacted output:** `context.sideEffect = true` is set before dispatch and `webmcpInvoke` marks post-dispatch failures `{ effect: 'maybe' }`, so interrupted invocations report `outcome_unknown` and are never replayed. Sensitive output keys are redacted, outputs are bounded to 32 KiB UTF-8, and neither arguments nor outputs are written to `storage.local` or logs.
+
+

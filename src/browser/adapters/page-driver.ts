@@ -12,8 +12,9 @@
  */
 import type { BrowserErrorCode } from '../protocol';
 import type { PageRequest, PageResponse } from '../snapshot';
+import type { WebMcpDriverRequest, WebMcpDriverResponse } from '../webmcp';
 
-export type DriverRequest = PageRequest | { op: 'screenshot'; origins: string[] };
+export type DriverRequest = PageRequest | WebMcpDriverRequest | { op: 'screenshot'; origins: string[] };
 
 /** Codes an adapter may answer with; all of them are relay error codes. */
 export type DriverErrorCode = Extract<
@@ -39,6 +40,7 @@ export type DriverErrorCode = Extract<
 
 export type DriverResponse =
   | Exclude<PageResponse, { ok: false }>
+  | Exclude<WebMcpDriverResponse, { ok: false }>
   /** A JPEG of the visible viewport, base64, at most `MAX_SCREENSHOT_BYTES` once decoded. */
   | { ok: true; op: 'screenshot'; data: string }
   /**

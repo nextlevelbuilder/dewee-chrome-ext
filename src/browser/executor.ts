@@ -11,6 +11,7 @@ import type { BrowserApi } from './chrome-api';
 import { isHighRiskName, isRestrictedUrl, LocalGuard, urlOrigin, type ControlState, type GuardResult } from './policy';
 import { SNAPSHOT_DEFAULT_CHARS, type ActionResult, type BrowserCommand, type BrowserErrorCode, type Grant } from './protocol';
 import type { OwnedTab, TabRegistry } from './tabs';
+import { redactWebMcpArgsPreview } from './webmcp';
 
 export class CommandError extends Error {
   constructor(
@@ -317,6 +318,62 @@ export class Executor {
         if (Math.floor((shot.data.length * 3) / 4) > MAX_SCREENSHOT_BYTES + 2) throw new CommandError('internal', 'The screenshot is too large');
         const landed = await this.landed(tab, grant);
         return { tab: tab.handle, url: landed.url, mime: 'image/jpeg', data_base64: shot.data };
+      }
+      case 'webmcp_discover': {
+        this.recheck(command, signal);
+        const discovered = await this.page(tab.tabId, { op: 'webmcpDiscover', origins }, signal);
+        if (discovered.op !== 'webmcpDiscover') pageError(discovered);
+        ensure(await guard.checkUrl(discovered.url, grant));
+        return {
+          tab: tab.handle,
+          url: discovered.url,
+          title: discovered.title,
+          generation: tab.generation,
+          available: discovered.available,
+          tools: discovered.tools,
+        };
+      }
+      case 'webmcp_invoke': {
+        const { tool, schema_hash, generation, arguments: toolArgs } = command.params;
+        if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since WebMCP discovery');
+        await this.watch(tab.tabId, grant);
+        // Verify the tool still exists with the exact schema_hash before asking the person to confirm.
+        const before = await this.page(tab.tabId, { op: 'webmcpDiscover', origins }, signal);
+        if (before.op !== 'webmcpDiscover') pageError(before);
+        ensure(await guard.checkUrl(before.url, grant));
+        if (!before.available) throw new CommandError('unsupported_capability', 'This browser does not expose document.modelContext');
+        const liveTool = before.tools.find((t) => t.name === tool);
+        if (!liveTool || liveTool.schema_hash !== schema_hash) {
+          throw new CommandError('stale_ref', 'The WebMCP tool changed or unregistered since discovery');
+        }
+        // Every connected WebMCP tool invocation requires explicit per-action confirmation in the
+        // side panel (denied automatically when no panel is open or when the panel closes).
+        await this.approve(command, tab, signal, {
+          action: 'webmcp_invoke',
+          target: tool,
+          submit: true,
+          preview: redactWebMcpArgsPreview(toolArgs),
+        });
+        // Re-check every security boundary after waiting for the person's decision.
+        this.recheck(command, signal);
+        await this.checkSharedOrigin(command, grant);
+        ensure(await guard.checkTab(tab.handle, grant, true));
+        if (tab.generation !== generation) throw new CommandError('stale_ref', 'The page changed while waiting for approval');
+        context.sideEffect = true;
+        const invoked = await this.page(
+          tab.tabId,
+          { op: 'webmcpInvoke', origins, tool, schemaHash: schema_hash, arguments: toolArgs },
+          signal,
+        );
+        if (invoked.op !== 'webmcpInvoke') pageError(invoked);
+        const landed = await this.landed(tab, grant);
+        return {
+          tab: tab.handle,
+          url: landed.url,
+          title: landed.title,
+          output: invoked.output,
+          is_error: invoked.isError,
+        };
       }
     }
   }

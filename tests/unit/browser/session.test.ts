@@ -133,7 +133,7 @@ describe('BrowserSession', () => {
       expect(t.sockets).toHaveLength(2);
       await t.connect();
       expect(t.socket().methods()).toEqual(['connect', 'browser.device.attach']);
-      expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1 });
+      expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1 });
     } finally {
       vi.useRealTimers();
     }
@@ -146,7 +146,7 @@ describe('BrowserSession', () => {
     await t.session.sync();
     await t.connect();
     const first = t.socket().last('browser.device.attach');
-    expect(first.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1 });
+    expect(first.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1 });
 
     t.socket().refuse(first, 'INVALID_REQUEST', LEGACY_ATTACH_REJECTION);
     await flush();
@@ -154,6 +154,30 @@ describe('BrowserSession', () => {
     expect(attaches).toHaveLength(2);
     expect(attaches[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'] });
     t.socket().reply(attaches[1]!, { device_id: DEVICE_ID, grants: [] });
+    await flush();
+    expect(t.session.state().connection).toBe('connected');
+  });
+
+  it('retries self-hosted attach without webmcp_contract (and falls back further if shared_tab_contract is also unknown)', async () => {
+    await enrolledHere();
+    await saveSettings(settings(gw.id));
+    const t = setup();
+    await t.session.sync();
+    await t.connect();
+    const first = t.socket().last('browser.device.attach');
+    expect(first.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1 });
+
+    t.socket().refuse(first, 'INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "webmcp_contract"');
+    await flush();
+    const second = t.socket().last('browser.device.attach');
+    expect(second.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1 });
+
+    t.socket().refuse(second, 'INVALID_REQUEST', LEGACY_ATTACH_REJECTION);
+    await flush();
+    const attaches = t.socket().sent.filter((frame) => frame.method === 'browser.device.attach');
+    expect(attaches).toHaveLength(3);
+    expect(attaches[2]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'] });
+    t.socket().reply(attaches[2]!, { device_id: DEVICE_ID, grants: [] });
     await flush();
     expect(t.session.state().connection).toBe('connected');
   });

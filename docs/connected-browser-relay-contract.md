@@ -57,17 +57,19 @@ heartbeat or when its socket closes. Reconnect uses exponential backoff
 
 All params are strict objects; unknown fields are rejected.
 
-The extension first sends `shared_tab_contract:1` on every attach. A legacy
+The extension first sends `shared_tab_contract:1` and `webmcp_contract:1` on every attach. A legacy
 self-hosted Gateway that returns `INVALID_REQUEST` with exactly
-`params must be an object with only the documented fields: json: unknown field "shared_tab_contract"`
-gets one retry without that field for its existing agent-owned browser support.
+`params must be an object with only the documented fields: json: unknown field "webmcp_contract"`
+or `params must be an object with only the documented fields: json: unknown field "shared_tab_contract"`
+gets a fallback retry without the unsupported field(s) for its existing agent-owned browser support.
 Cloud connections and other errors never use this retry. A current Gateway still
-requires the announcement before dispatching any shared-tab command.
+requires `shared_tab_contract:1` before dispatching shared-tab commands and `webmcp_contract:1`
+before dispatching WebMCP commands (`unsupported_capability` otherwise).
 
 | Method | Params | Result |
 |---|---|---|
 | `browser.device.enroll` | `{name, platform, capabilities:["standard"] \| ["standard","advanced"]}` | `{device_id}` (server-generated, random) |
-| `browser.device.attach` | `{device_id, capabilities, shared_tab_contract:1}` | `{device_id, grants:[Grant]}`. Binds this socket as the device's live connection. The extension enrolls with what its build can do and sends on every attach what is usable now (`advanced` only while the person has Advanced mode on); it re-attaches on the same socket when that changes. Contract version 1 announces exact shared-tab and current-origin enforcement before side effects. Gateways refuse shared-tab dispatch without this announcement. Refused (`NOT_FOUND`) unless the device belongs to the authenticated principal and tenant and is not revoked. A newer attach replaces an older socket. |
+| `browser.device.attach` | `{device_id, capabilities, shared_tab_contract?:1, webmcp_contract?:1}` | `{device_id, grants:[Grant]}`. Binds this socket as the device's live connection. The extension enrolls with what its build can do and sends on every attach what is usable now (`advanced` only while the person has Advanced mode on); it re-attaches on the same socket when that changes. `shared_tab_contract:1` announces exact shared-tab and current-origin enforcement before side effects; `webmcp_contract:1` announces isolated-world WebMCP support (`webmcp_discover` / `webmcp_invoke`). Refused (`NOT_FOUND`) unless the device belongs to the authenticated principal and tenant and is not revoked. A newer attach replaces an older socket. |
 | `browser.device.heartbeat` | `{device_id}` | `{}` |
 | `browser.device.list` | `{}` | `{devices:[Device]}` (the principal's devices in this tenant) |
 | `browser.device.rename` | `{device_id, name}` | `{device}` |
@@ -161,13 +163,23 @@ sends later commands on that tab under that grant only; a tab no grant opened is
 | `wait` | read | `{tab, ms}` (≤ 10000) or `{tab, text}` (appears within 10 s) | `{tab}` |
 | `close` | interact | `{tab}` | `{}` |
 | `screenshot` | read | `{tab}` — **advanced capability only** | `{tab, url, mime:"image/jpeg", data_base64}` (≤ 1.5 MB) |
+| `webmcp_discover` | read | `{tab}` — requires `webmcp_contract: 1` & Gateway dark flag `webmcp_connected_consumer` | `{tab, url, title, generation, available, tools:[{name, description, input_schema, output_schema?, schema_hash, annotations}]}` |
+| `webmcp_invoke` | interact | `{tab, tool, schema_hash, generation, arguments}` — requires `webmcp_contract: 1` & Gateway dark flag `webmcp_connected_consumer` | `{tab, url, title, output, is_error?}` |
 
 Every `url` (requested and after navigation/redirect) must match a grant origin;
 otherwise `origin_not_granted`. `url` is required in the `open`, `navigate`,
-`snapshot`, `click`, `type` and `screenshot` results; the Gateway withholds a
+`snapshot`, `click`, `type`, `screenshot`, `webmcp_discover` and `webmcp_invoke` results; the Gateway withholds a
 result without it (`internal`). `chrome://`, `chrome-extension://`, the Chrome
 Web Store, `file:`, `data:`, `javascript:`, `about:` (except `about:blank` while
 opening) are always refused (`restricted_page`).
+
+WebMCP actions run strictly in the top-level document's default **isolated content-script world**
+(`chrome.scripting.executeScript` with `frameIds: [0]`, after `lockLocalStorage()`) — never via
+`chrome.debugger`, `world: "MAIN"`, or `Runtime.evaluate`. Every `webmcp_invoke` requires explicit
+per-action side-panel user confirmation (denied if no panel is open), re-verifies grant, origin,
+host permission, `generation`, and live canonical `schema_hash` after confirmation immediately
+before invoking `document.modelContext.executeTool`, and reports `outcome_unknown` on post-dispatch
+loss without replay.
 
 Snapshot text is a compact accessibility outline, one element per line:
 `[e12] button "Sign in"`, `[e13] textbox "Email" value=""`. Refs are valid only
