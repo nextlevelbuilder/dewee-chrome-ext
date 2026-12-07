@@ -18,8 +18,10 @@
  */
 import { TYPED_VALUE_MAX } from './limits';
 import type { PressKey } from './protocol';
+import { editorText, replaceEditableText, setValue } from './editable-write';
 import { isHighRiskTarget, riskRole } from './risk';
-import { DATA_HINT_MAX, isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from './sensitive';
+import { isEditableField } from './sensitive';
+import { isSecretField, isSensitive, isTextEntry } from './sensitive-dom';
 
 export type PageRequest =
   | { op: 'snapshot'; origins: string[]; generation: number; maxChars: number }
@@ -158,86 +160,6 @@ export function pageRun(request: PageRequest): PageResponse {
   function hasArea(el: Element): boolean {
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
-  }
-
-  /** An editable element that is not a form control: content-editable, or given a text-entry role. */
-  const isTextEntry = (el: Element): boolean => isTextEntryField({ tag: tagOf(el), role: attr(el, 'role'), contenteditable: attr(el, 'contenteditable') });
-
-  /**
-   * What names an editable element that is not a form control, one hint per entry: `aria-label`,
-   * placeholder, title, `data-*`, the elements `aria-labelledby` points at, its `<label>` (by `for`
-   * or wrapping it) and the label of the nearest group or fieldset around it.
-   */
-  function fieldHints(el: Element): string[] {
-    // Label text is read whole here: it only decides whether the field is secret and is never written out.
-    const textOf = (node: Element) => collapse(node.textContent);
-    const hints: string[] = [];
-    const add = (text: string | null | undefined) => {
-      if (text) hints.push(text);
-    };
-    // Ids and `for` are looked up where the element lives: its document or its shadow root.
-    const root = el.getRootNode() as Document | ShadowRoot;
-    const labelledBy = (node: Element) =>
-      (attr(node, 'aria-labelledby') ?? '')
-        .split(/\s+/)
-        .filter(Boolean)
-        .map((id) => (typeof root.getElementById === 'function' ? root.getElementById(id) : null))
-        .filter((found): found is HTMLElement => Boolean(found))
-        .map((found) => textOf(found))
-        .join(' ');
-    for (const name of ['aria-label', 'placeholder', 'aria-placeholder', 'title']) add(attr(el, name));
-    for (const item of [...el.attributes]) {
-      if (!item.name.startsWith('data-')) continue;
-      add(item.name.slice(5));
-      if (item.value.length <= DATA_HINT_MAX) add(item.value);
-    }
-    add(labelledBy(el));
-    const id = attr(el, 'id');
-    if (id && typeof root.querySelectorAll === 'function') {
-      for (const label of [...root.querySelectorAll('label[for]')]) if (attr(label, 'for') === id) add(textOf(label));
-    }
-    for (let node = el.parentElement, grouped = false; node; node = node.parentElement) {
-      const tag = tagOf(node);
-      if (tag === 'LABEL') add(textOf(node));
-      const role = (attr(node, 'role') ?? '').trim().toLowerCase().split(/\s+/)[0];
-      if (grouped || (tag !== 'FIELDSET' && role !== 'group' && role !== 'radiogroup')) continue;
-      const legend = tag === 'FIELDSET' ? [...node.children].find((child) => tagOf(child) === 'LEGEND') : undefined;
-      const named = [attr(node, 'aria-label') ?? '', labelledBy(node), legend ? textOf(legend) : ''].filter(Boolean);
-      // Only the nearest group that has a label counts.
-      if (named.length > 0) grouped = true;
-      for (const text of named) add(text);
-    }
-    return hints;
-  }
-
-  /** The element as the shared rule reads it. What names it is gathered only where the rule reads it. */
-  const fieldOf = (el: Element): FieldAttributes => ({
-    tag: tagOf(el),
-    type: attr(el, 'type'),
-    autocomplete: attr(el, 'autocomplete'),
-    name: attr(el, 'name'),
-    id: attr(el, 'id'),
-    role: attr(el, 'role'),
-    contenteditable: attr(el, 'contenteditable'),
-    hints: isTextEntry(el) ? fieldHints(el) : [],
-  });
-
-  /** The rule for one element. The rule itself is in sensitive.ts, shared with the debugger adapter. */
-  const isSecretField = (el: Element): boolean => isSensitiveField(fieldOf(el));
-
-  /**
-   * Password, PIN, payment card and one-time-code fields: their values never leave the page and
-   * nothing is typed into them. A card-number or code widget built from divs (content-editable, or
-   * `role="textbox"`) is caught by what names it, and so is anything inside one, so focus on a node
-   * within it takes no keys either.
-   */
-  function isSensitive(el: Element): boolean {
-    if (isSecretField(el)) return true;
-    const above = (node: Element): Element | null => node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null;
-    for (let node = above(el), depth = 0; node && depth < 512; node = above(node), depth += 1) {
-      if (isTextEntry(node) && isSecretField(node)) return true;
-    }
-    return false;
   }
 
   const isEditable = (el: Element): boolean =>
@@ -484,64 +406,6 @@ export function pageRun(request: PageRequest): PageResponse {
     el.dispatchEvent(new view.MouseEvent('mousedown', init));
     if (PointerCtor) el.dispatchEvent(new PointerCtor('pointerup', { ...init, pointerId: 1, isPrimary: true }));
     el.dispatchEvent(new view.MouseEvent('mouseup', init));
-  }
-
-  /** Whitespace-insensitive text of a rich editor, for checking what a step left in it. */
-  function editorText(el: Element): string {
-    return ((el as HTMLElement).innerText ?? el.textContent ?? '').replace(/\s+/g, ' ').trim();
-  }
-
-  function selectAllIn(el: Element) {
-    const doc = el.ownerDocument;
-    const selection = doc.getSelection();
-    const range = doc.createRange();
-    range.selectNodeContents(el);
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  }
-
-  /**
-   * Replaces the text of a contenteditable editor. insertText goes through the editor's own input
-   * handling (Draft.js, Lexical, ProseMirror). Those editors often cancel the native insertion and
-   * apply it themselves, so execCommand reports false although the text is in: writing textContent
-   * then would insert it a second time. The plain-text fallback runs only when nothing changed, and a
-   * doubled or partial result is replaced once more through the editor.
-   */
-  function replaceEditableText(el: Element, text: string) {
-    const doc = el.ownerDocument;
-    const want = text.replace(/\s+/g, ' ').trim();
-    const before = editorText(el);
-    selectAllIn(el);
-    const canExec = typeof doc.execCommand === 'function';
-    const inserted = canExec && (text ? doc.execCommand('insertText', false, text) : doc.execCommand('delete'));
-    if (!inserted && editorText(el) === before && before !== want) {
-      el.textContent = text;
-      el.dispatchEvent(new (doc.defaultView ?? window).Event('input', { bubbles: true, composed: true }));
-      return;
-    }
-    // Retry only a clear doubling or a lost insertion, and only while the element is still the live,
-    // focused editor: an editor that re-rendered (new node) or rewrote the text (emoji, mentions,
-    // smart quotes) is left alone, so the retry never deletes at a caret somewhere else.
-    const after = editorText(el);
-    const doubled = want !== '' && after.split(want).length > 2;
-    const lost = want !== '' && before !== want && after === before;
-    const live = el.isConnected && el.contains(doc.activeElement);
-    if (canExec && live && (doubled || lost)) {
-      selectAllIn(el);
-      doc.execCommand('delete');
-      if (text) doc.execCommand('insertText', false, text);
-    }
-  }
-
-  function setValue(el: Element, text: string) {
-    const view = el.ownerDocument.defaultView ?? window;
-    const proto = tagOf(el) === 'TEXTAREA' ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-    // The prototype setter keeps frameworks that track the value (React) in sync with the change.
-    if (setter) setter.call(el, text);
-    else (el as HTMLInputElement).value = text;
-    el.dispatchEvent(new view.Event('input', { bubbles: true, composed: true }));
-    el.dispatchEvent(new view.Event('change', { bubbles: true }));
   }
 
   function key(target: Element, name: string, type: 'keydown' | 'keyup'): boolean {
