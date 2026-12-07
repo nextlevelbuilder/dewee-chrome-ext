@@ -174,7 +174,7 @@ A 400, 404 or 410, or a 403 other than `scope_required` / `owner_binding_require
 
 Public client `dewee-chrome-extension`, Authorization Code + PKCE S256, launched with `chrome.identity.launchWebAuthFlow`.
 
-1. `GET {cloudOrigin}/oauth/extension/authorize?response_type=code&client_id=dewee-chrome-extension&redirect_uri=https://<extension-id>.chromiumapp.org/oauth2&code_challenge=<S256>&code_challenge_method=S256&state=<random>&scope=chat%20workspaces%20actions`
+1. `GET {cloudOrigin}/oauth/extension/authorize?response_type=code&client_id=dewee-chrome-extension&redirect_uri=https://<extension-id>.chromiumapp.org/oauth2&code_challenge=<S256>&code_challenge_method=S256&state=<random>&scope=chat%20workspaces%20actions%20browser` (`browser` is what the connected browser's `enable` and `ticket` routes need; the person approves it on the consent screen)
    - Signs the person in with the existing web login if needed, shows a consent screen, then redirects to `redirect_uri?code=…&state=…`.
    - `redirect_uri` must exactly match an allowlisted URI (env `DEWEE_EXTENSION_REDIRECT_URIS`).
 2. `POST /api/extension/v1/auth/exchange` `{ "grant_type": "authorization_code", "code", "code_verifier", "redirect_uri", "client_id" }`
@@ -215,15 +215,26 @@ What the extension adds on its side of the contract:
 
 ### Cloud browser routes
 
-Behind the `/api/extension/v1` guard chain, for the workspace the side panel chats in (the remembered selection):
+Behind the `/api/extension/v1` guard chain. `status` and `enable` act on the workspace the side panel chats in (the remembered selection); `ticket` is asked for the workspace the relay session was started for, which is that same workspace until the person switches, at which point the session is stopped and started again.
 
 | Route | Result | Errors |
 |---|---|---|
 | `GET /workspaces/{id}/browser/status` (scope `workspaces`) | `{connected, can_enable}` | |
 | `POST /workspaces/{id}/browser/enable` `{}` (scope `browser`) | `{connected:true}` | 403 `admin_required` for members |
-| `POST /workspaces/{id}/browser/ticket` `{}` (scope `browser`, chat.use) | `{key, expires_at, ws_url}` | 409 `browser_disabled`, 403 (no chat.use), 503 `runtime_unavailable` (retried) |
+| `POST /workspaces/{id}/browser/ticket` `{}` (scope `browser`, chat.use) | `{key, expires_at, ws_url}` | 409 `browser_disabled`, 403 (no chat.use, `membership_suspended`), 404 `not_found` (not a member any more, or the workspace's runtime is missing: the BFF sends the same code for both), 429 and 503 `runtime_unavailable` (retried) |
 
-The ticket is fetched by the service worker before every socket and renewed before it expires: a minute before `expires_at`, but never earlier than half the ticket's lifetime or 30 seconds after it was issued. A running command delays the renewal until about 10 seconds before `expires_at`, and the socket is replaced only by a ticket that expires later; `ws_url` must be `wss://` (`ws://` only on loopback). The key is sent only as `token` in the `connect` frame and is never stored, put in panel state or logged. The extension requests the `browser` OAuth scope at sign-in; a session without it is asked to sign in again from the browser-use step. Policy acceptance is per person and kept in `storage.local` (`browserPolicy:<profile>`, not a secret).
+The ticket is fetched by the service worker before every socket and renewed before it expires: a minute before `expires_at`, but never earlier than half the ticket's lifetime or 30 seconds after it was issued. A running command delays the renewal until about 10 seconds before `expires_at`, and the socket is replaced only by a ticket that expires later; `ws_url` must be `wss://` (`ws://` only on loopback). The key is sent only as `token` in the `connect` frame and is never stored, put in panel state or logged. The extension requests the `browser` OAuth scope at sign-in; a session without it is asked to sign in again from the browser-use step.
+
+Ticket rules in the extension (`src/browser/session/cloud-ticket.ts`, `src/browser/cloud-relay.ts`):
+
+- One ticket request at a time per relay session: a renewal and the reconnect of a dropped socket share the request in flight, and a dropped socket cancels its pending renewal.
+- A ticket that a renewal fetched but that waited past its own renewal time for a socket is thrown away and a new one is asked for, so an expired key is never presented.
+- A ticket is asked for, and used, only while the person the session was started for is still the one signed in to the profile (`identity_changed` otherwise; the session restarts for the new person).
+- An `expires_at` more than 24 hours ahead is not a relay ticket: the answer is dropped and asked for again with backoff. An `expires_at` that already looks past is tolerated (clock skew) and renewed after 30 seconds.
+- 401 after the one token refresh, 403 and 409 `browser_disabled` stop the reconnect loop and show what to do: sign in again or ask an admin. `membership_suspended` is retried only after a workspace switch or a new sign-in. 429, 5xx and network errors are retried with the transport's jittered backoff (1 s to 30 s).
+- A 404 is not final on its own. The BFF keeps only its contract codes, so a runtime 404 behind the ticket route (the workspace's runtime is not provisioned yet, or it has no browser config or relay-key route) arrives as the same 404 `not_found` as a lost membership; `runtime_not_found` never reaches the extension. After a ticket 404 the worker reads `GET /workspaces` for the same person: only when that list was read whole (fewer than the 100 workspaces the BFF answers at most) and no longer has the workspace does the relay stop (`workspace_unavailable` in the panel: pick another workspace; retried only after a workspace switch or a new sign-in). While the workspace is still listed, or the list could not be read, the ticket is asked for again with the same backoff and the panel shows no blocker. A 401 on that read ends the session like any other 401.
+
+**Who the records belong to.** The person is identified by `user.id` of `GET /me`, read by the service worker at sign-in and kept with the credential (not a secret; it ends with the sign-in; a session stored before it was kept gets it through one token renewal, tried again at most every 5 minutes while `/me` cannot be read). What the connected browser keeps for a Cloud profile is keyed by profile, person and workspace: `browserDevice:`, `browserGrants:`, `browserControl:` (and `browserTabs:`, `browserDebugger:` in `storage.session`) under `<profile>:<person>:<workspace>`, and the policy acceptance under `browserPolicy:<profile>:<person>`. A workspace switch, another person signing in, or a sign-out stops the session (shared tabs revoked, socket closed, commands cancelled, approvals denied, owned tabs and grants forgotten) and nothing kept for one person or workspace is read for another: the next person accepts the policy and registers the browser themselves, and a Pause or Stop comes back only for the person and workspace it was set in. While the person cannot be confirmed (`identity_unavailable`, for example offline at start) no ticket is asked for and nothing stored is used. Records an earlier version kept under the profile id alone are moved once to the person signed in and the workspace selected at that moment.
 
 ## Backend status
 

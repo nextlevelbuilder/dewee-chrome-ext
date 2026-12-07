@@ -351,6 +351,8 @@ const en = {
   'error.browser_scope_required': 'Your sign-in is from before browser use existed. Sign in again to allow it.',
   'error.browser_forbidden': 'You do not have permission to chat in this workspace, so an agent cannot use your browser here.',
   'error.workspace_required': 'Pick a workspace in the side panel first.',
+  'error.workspace_unavailable': 'This workspace no longer exists or you are no longer a member, so browser use stopped here. Pick another workspace in the side panel.',
+  'error.identity_unavailable': 'Dewee could not confirm who is signed in, so browser use is waiting. Check your connection; it tries again by itself.',
   'browser.signInAgain': 'Sign in again',
 
   'qa.title': 'Quick actions',
@@ -841,6 +843,8 @@ const vi: Record<MessageKey, string> = {
   'error.browser_scope_required': 'Phiên đăng nhập của bạn có từ trước khi có tính năng dùng trình duyệt. Hãy đăng nhập lại để cho phép.',
   'error.browser_forbidden': 'Bạn không có quyền trò chuyện trong workspace này, nên agent không thể dùng trình duyệt của bạn ở đây.',
   'error.workspace_required': 'Hãy chọn một workspace trong side panel trước.',
+  'error.workspace_unavailable': 'Workspace này không còn tồn tại hoặc bạn không còn là thành viên, nên việc dùng trình duyệt đã dừng ở đây. Hãy chọn một workspace khác trong side panel.',
+  'error.identity_unavailable': 'Dewee chưa xác nhận được ai đang đăng nhập nên việc dùng trình duyệt đang chờ. Hãy kiểm tra kết nối mạng; Dewee sẽ tự thử lại.',
   'browser.signInAgain': 'Đăng nhập lại',
 
   'qa.title': 'Hành động nhanh',

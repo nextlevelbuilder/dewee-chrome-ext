@@ -4,9 +4,10 @@
  * API key. A Dewee Cloud profile connects once the person signed in and accepted the browser-use
  * policy, with a short-lived relay ticket from the Cloud BFF: the ticket key lives only in this
  * worker's memory until the `connect` frame, and a fresh ticket is fetched before it expires and on
- * every reconnect. A profile switch, sign-out or turning the preference off revokes the tabs the
- * person shared, closes the socket, cancels running commands and forgets grants and owned tabs, so
- * nothing carries over to another profile.
+ * every reconnect. A profile or workspace switch, sign-out, another person signing in or turning
+ * the preference off revokes the tabs the person shared, closes the socket, cancels running
+ * commands and forgets grants and owned tabs, so nothing carries over to another profile,
+ * workspace or person.
  *
  * This file starts, stops and routes; the parts live in `session/`:
  * - `relay-connection.ts`: the transport, the enrolled device, attach and its legacy fallback;
@@ -18,15 +19,17 @@
  * - `panel-projector.ts`: what the side panel and the tab markers show;
  * - `context.ts`: the state they share, read live.
  *
- * Kept in storage: the server-generated device id and name per profile, the ids of grants the
- * person created here, the person's last Pause/Stop/Resume and, for Cloud, when the person accepted
- * the browser-use policy (`storage.local`, not secrets), and,
- * for a worker restart, the owned-tab handles and the debugger opt-in (`storage.session`). Never
- * kept: page content, snapshots, screenshots, typed text, the API key, the Cloud relay ticket.
+ * Kept in storage, per scope (a self-hosted profile; on Cloud the profile, the signed-in person and
+ * the workspace, see `session/context.ts`): the server-generated device id and name, the ids of
+ * grants the person created here, the person's last Pause/Stop/Resume and, for Cloud, when that
+ * person accepted the browser-use policy (`storage.local`, not secrets), and, for a worker restart,
+ * the owned-tab handles and the debugger opt-in (`storage.session`). Never kept: page content,
+ * snapshots, screenshots, typed text, the API key, the Cloud relay ticket.
  */
 import { browser } from 'wxt/browser';
 import { z } from 'zod';
 import { readCredential } from '@/auth/credential-store';
+import { subjectFor } from '@/background/token-manager';
 import type { BackgroundResponse, BrowserRequest } from '@/protocol/messages';
 import { ADVANCED_BUILD } from '@/shared/build-profile';
 import { activeProfile, loadSettings, type Profile } from '@/shared/settings';
@@ -43,6 +46,8 @@ import { isValidDeviceName } from './protocol';
 import { CdpSessionGuard } from './session/cdp-session-guard';
 import { CloudTicket } from './session/cloud-ticket';
 import {
+  cloudPersonScope,
+  cloudScope,
   controlKey,
   debuggerKey,
   deviceKey,
@@ -65,11 +70,25 @@ import { RelayConnection } from './session/relay-connection';
 import { SharedTabController } from './session/shared-tab-controller';
 import { RelayError } from './transport';
 
-export { TICKET_MIN_RENEW_MS, TICKET_RENEW_MARGIN_MS } from './session/cloud-ticket';
-export { BROWSER_ALARM, controlKey, debuggerKey, deviceKey, grantsKey, policyKey, tabsKey, type PanelPort, type SessionDeps } from './session/context';
+export { TICKET_MAX_LIFETIME_MS, TICKET_MIN_RENEW_MS, TICKET_RENEW_MARGIN_MS } from './session/cloud-ticket';
+export {
+  BROWSER_ALARM,
+  cloudPersonScope,
+  cloudScope,
+  controlKey,
+  debuggerKey,
+  deviceKey,
+  grantsKey,
+  policyKey,
+  tabsKey,
+  type PanelPort,
+  type SessionDeps,
+} from './session/context';
 export { FEATURE_DISABLED } from './session/relay-connection';
 
 const policyRecord = z.object({ accepted_at: z.number() });
+/** Cloud: the person signed in could not be confirmed (offline); the next sync asks again. */
+export const IDENTITY_UNAVAILABLE = 'identity_unavailable';
 
 export class BrowserSession {
   private readonly s: SessionContext;
@@ -141,18 +160,27 @@ export class BrowserSession {
     const profile = activeProfile(settings);
     s.kind = profile?.kind ?? null;
     const workspace = profile?.kind === 'cloud' ? (settings.selections[profile.id]?.workspaceId ?? null) : null;
+    let user: string | null = null;
+    let unidentified = false;
     if (!settings.prefs.connectedBrowser || !profile) s.mode = 'off';
     else if (profile.kind === 'cloud') {
       if ((await readCredential(profile.id))?.kind !== 'oauth') s.mode = 'signed_out';
-      else s.mode = (await this.policyAccepted(profile.id)) ? 'ready' : 'policy';
+      else {
+        user = await this.cloudUser(profile.id);
+        // Without a confirmed person nothing stored may be used and no ticket is asked for.
+        unidentified = user === null;
+        if (user !== null) await this.adoptUnscopedRecords(profile.id, user, workspace);
+        s.mode = user === null || (await this.policyAccepted(profile.id, user)) ? 'ready' : 'policy';
+      }
     } else s.mode = (await readCredential(profile.id))?.kind === 'api_key' ? 'ready' : 'signed_out';
 
     const transport = s.relay.transport;
-    if (s.mode !== 'ready' || !profile) {
+    if (s.mode !== 'ready' || !profile || unidentified) {
       await this.stop();
-    } else if (s.profileId !== profile.id || s.origin !== profile.origin || s.workspaceId !== workspace) {
+      s.relay.error = unidentified ? IDENTITY_UNAVAILABLE : undefined;
+    } else if (s.profileId !== profile.id || s.origin !== profile.origin || s.workspaceId !== workspace || s.userId !== user) {
       await this.stop();
-      await this.start(profile, workspace);
+      await this.start(profile, workspace, user);
     } else if (transport && transport.currentState === 'stopped' && !s.relay.refused) {
       transport.start();
     } else if (transport?.isReady && s.device) {
@@ -161,26 +189,30 @@ export class BrowserSession {
     s.panel.broadcast();
   }
 
-  private async start(profile: Profile, workspace: string | null): Promise<void> {
+  private async start(profile: Profile, workspace: string | null, user: string | null): Promise<void> {
     const s = this.s;
     const epoch = ++s.epoch;
+    const scope = user === null ? profile.id : cloudScope(profile.id, user, workspace);
     s.profileId = profile.id;
     s.origin = profile.origin;
     s.workspaceId = workspace;
+    s.userId = user;
+    s.scope = scope;
     s.relay.refused = false;
+    s.relay.error = undefined;
     const [local, session, storedControl] = await Promise.all([
-      browser.storage.local.get([deviceKey(profile.id), grantsKey(profile.id)]),
-      browser.storage.session.get([tabsKey(profile.id), debuggerKey(profile.id)]),
-      browser.storage.local.get(controlKey(profile.id)).then(
-        (items) => ({ read: true as const, value: items[controlKey(profile.id)] }),
+      browser.storage.local.get([deviceKey(scope), grantsKey(scope)]),
+      browser.storage.session.get([tabsKey(scope), debuggerKey(scope)]),
+      browser.storage.local.get(controlKey(scope)).then(
+        (items) => ({ read: true as const, value: items[controlKey(scope)] }),
         () => ({ read: false as const, value: undefined }),
       ),
     ]);
     if (epoch !== s.epoch) return;
-    s.device = deviceRecord.safeParse(local[deviceKey(profile.id)]).data ?? null;
-    s.grants.own = ownGrantsRecord.safeParse(local[grantsKey(profile.id)]).data ?? [];
+    s.device = deviceRecord.safeParse(local[deviceKey(scope)]).data ?? null;
+    s.grants.own = ownGrantsRecord.safeParse(local[grantsKey(scope)]).data ?? [];
     s.control.restore(storedControl);
-    s.tabs.restore(session[tabsKey(profile.id)]);
+    s.tabs.restore(session[tabsKey(scope)]);
     // Shares do not survive a worker restart. Attach returns the authoritative active grants, so
     // every returned shared grant without a live local match is revoked before commands are admitted.
     for (const tab of s.tabs.all()) {
@@ -188,23 +220,60 @@ export class BrowserSession {
       s.tabs.releaseGrant(tab.grantId);
       s.grants.own = s.grants.own.filter((id) => id !== tab.grantId);
     }
-    s.cdp.restore(session[debuggerKey(profile.id)]);
+    s.cdp.restore(session[debuggerKey(scope)]);
     // A worker that restarted may have left the debugger attached to an agent's tab: let it go.
     for (const tab of s.tabs.all()) void s.router.forceDetach(tab.tabId).catch(() => undefined);
     s.panel.markTabs();
     s.relay.open(profile, epoch);
   }
 
-  private async policyAccepted(profileId: string): Promise<boolean> {
-    const items = await browser.storage.local.get(policyKey(profileId)).catch(() => ({}) as Record<string, unknown>);
-    return policyRecord.safeParse(items[policyKey(profileId)]).success;
+  /** The person signed in to a Cloud profile, or null while that cannot be confirmed. */
+  private async cloudUser(profileId: string): Promise<string | null> {
+    try {
+      return (await (this.s.deps.identity ?? subjectFor)(profileId)) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async policyAccepted(profileId: string, user: string): Promise<boolean> {
+    const key = policyKey(cloudPersonScope(profileId, user));
+    const items = await browser.storage.local.get(key).catch(() => ({}) as Record<string, unknown>);
+    return policyRecord.safeParse(items[key]).success;
+  }
+
+  /**
+   * Earlier versions kept a Cloud profile's records under the profile id alone. They are moved, once,
+   * to the person signed in and the workspace selected now (those earlier versions already dropped
+   * the device when another workspace refused it), and never read from the old place again.
+   */
+  private async adoptUnscopedRecords(profileId: string, user: string, workspace: string | null): Promise<void> {
+    const person = cloudPersonScope(profileId, user);
+    const scope = cloudScope(profileId, user, workspace);
+    const moves: [from: string, to: string][] = [
+      [policyKey(profileId), policyKey(person)],
+      [deviceKey(profileId), deviceKey(scope)],
+      [grantsKey(profileId), grantsKey(scope)],
+      [controlKey(profileId), controlKey(scope)],
+    ];
+    try {
+      const stored = await browser.storage.local.get(moves.flat());
+      const found = moves.filter(([from]) => stored[from] !== undefined);
+      if (!found.length) return;
+      const adopted = Object.fromEntries(found.filter(([, to]) => stored[to] === undefined).map(([from, to]) => [to, stored[from]]));
+      await browser.storage.local.set(adopted);
+      await browser.storage.local.remove(found.map(([from]) => from));
+      await browser.storage.session.remove([tabsKey(profileId), debuggerKey(profileId)]);
+    } catch {
+      // Left in place: the next sync tries again, and nothing reads the old keys meanwhile.
+    }
   }
 
   /** Fences the old profile locally, then makes a bounded attempt to revoke its shared tabs. */
   private async stop(): Promise<void> {
     const s = this.s;
-    const profileId = s.profileId;
-    if (!profileId) return;
+    const scope = s.scope;
+    if (!s.profileId || !scope) return;
     const shared = s.grants.sharedIds();
     const live = s.relay.transport;
     const liveReady = live?.isReady ?? false;
@@ -227,7 +296,7 @@ export class BrowserSession {
     if (shared.length && live && liveReady) {
       await withTimeout(Promise.allSettled(shared.map((grantId) => live.request('browser.grant.revoke', { grant_id: grantId }))), SHARE_REVOKE_WAIT_MS);
     }
-    s.profileId = s.origin = s.workspaceId = null;
+    s.profileId = s.origin = s.workspaceId = s.userId = s.scope = null;
     live?.stop();
     s.device = null;
     s.panel.reset();
@@ -236,9 +305,9 @@ export class BrowserSession {
     s.ticket.reset();
     s.relay.connection = 'offline';
     s.relay.error = undefined;
-    // The person's Pause/Stop stays in storage.local for when this profile comes back.
+    // The person's Pause/Stop stays in storage.local for when this scope comes back.
     s.control.reset();
-    await browser.storage.session.remove([tabsKey(profileId)]).catch(() => undefined);
+    await browser.storage.session.remove([tabsKey(scope)]).catch(() => undefined);
   }
 
   // ---------- Browser events ----------
@@ -325,7 +394,10 @@ export class BrowserSession {
         case 'browser.policy.accept': {
           const profileId = await this.cloudProfileId();
           if (!profileId) return { ok: false, code: 'invalid_request' };
-          await browser.storage.local.set({ [policyKey(profileId)]: { accepted_at: s.now() } });
+          // The acceptance is this person's: the next person on the profile is asked again.
+          const user = await this.cloudUser(profileId);
+          if (!user) return { ok: false, code: IDENTITY_UNAVAILABLE };
+          await browser.storage.local.set({ [policyKey(cloudPersonScope(profileId, user))]: { accepted_at: s.now() } });
           await this.sync();
           return { ok: true };
         }
@@ -365,9 +437,9 @@ export class BrowserSession {
         case 'browser.device.rename': {
           if (!isValidDeviceName(request.name.trim())) return { ok: false, code: 'invalid_device_name' };
           const { device } = await transport.request('browser.device.rename', { device_id: request.deviceId, name: request.name });
-          if (s.device && s.profileId && device.device_id === s.device.device_id) {
+          if (s.device && s.scope && device.device_id === s.device.device_id) {
             s.device = { device_id: s.device.device_id, name: device.name || request.name.trim() };
-            await browser.storage.local.set({ [deviceKey(s.profileId)]: s.device });
+            await browser.storage.local.set({ [deviceKey(s.scope)]: s.device });
             s.panel.broadcast();
           }
           return { ok: true };

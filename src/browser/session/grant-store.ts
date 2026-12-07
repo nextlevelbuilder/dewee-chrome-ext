@@ -53,17 +53,17 @@ export class GrantStore {
   }
 
   async remember(grantId: string): Promise<void> {
-    const profileId = this.s.profileId;
-    if (!profileId) return;
+    const scope = this.s.scope;
+    if (!scope) return;
     this.own = [...this.own.filter((id) => id !== grantId), grantId].slice(-OWN_GRANTS_MAX);
-    await browser.storage.local.set({ [grantsKey(profileId)]: this.own });
+    await browser.storage.local.set({ [grantsKey(scope)]: this.own });
   }
 
   forgetId(grantId: string): void {
-    const profileId = this.s.profileId;
-    if (!profileId || !this.own.includes(grantId)) return;
+    const scope = this.s.scope;
+    if (!scope || !this.own.includes(grantId)) return;
     this.own = this.own.filter((id) => id !== grantId);
-    void browser.storage.local.set({ [grantsKey(profileId)]: this.own }).catch(() => undefined);
+    void browser.storage.local.set({ [grantsKey(scope)]: this.own }).catch(() => undefined);
   }
 
   set(list: Grant[]): void {

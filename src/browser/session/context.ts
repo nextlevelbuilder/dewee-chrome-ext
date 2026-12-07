@@ -29,15 +29,24 @@ import type { RelayConnection } from './relay-connection';
 import type { SharedTabController } from './shared-tab-controller';
 
 export const BROWSER_ALARM = 'browser-relay';
-export const deviceKey = (profileId: string) => `browserDevice:${profileId}`;
-export const controlKey = (profileId: string) => `browserControl:${profileId}`;
-export const tabsKey = (profileId: string) => `browserTabs:${profileId}`;
+/**
+ * Stored browser-control records are kept per scope. A self-hosted profile is its own scope (the
+ * profile id): its API key names one person on one Gateway. A Dewee Cloud profile can hold several
+ * people over time and several workspaces, each with its own devices and grants on the Gateway, so
+ * its scope is `cloudScope(profile, person, workspace)` and the policy acceptance is per
+ * `cloudPersonScope(profile, person)`. Nothing kept for one scope is read under another.
+ */
+export const cloudPersonScope = (profileId: string, userId: string) => `${profileId}:${encodeURIComponent(userId)}`;
+export const cloudScope = (profileId: string, userId: string, workspaceId: string | null) => `${cloudPersonScope(profileId, userId)}:${encodeURIComponent(workspaceId ?? '')}`;
+export const deviceKey = (scope: string) => `browserDevice:${scope}`;
+export const controlKey = (scope: string) => `browserControl:${scope}`;
+export const tabsKey = (scope: string) => `browserTabs:${scope}`;
 /** Ids of the grants the person created in this browser (not secret). Grants are honoured only from this list. */
-export const grantsKey = (profileId: string) => `browserGrants:${profileId}`;
+export const grantsKey = (scope: string) => `browserGrants:${scope}`;
 /** The person's debugger choice (Advanced build). `storage.session`: it ends with the browser session. */
-export const debuggerKey = (profileId: string) => `browserDebugger:${profileId}`;
-/** Cloud: when the person accepted the browser-use policy on this profile (not secret). */
-export const policyKey = (profileId: string) => `browserPolicy:${profileId}`;
+export const debuggerKey = (scope: string) => `browserDebugger:${scope}`;
+/** Cloud: when this person accepted the browser-use policy on this profile (not secret). */
+export const policyKey = (personScope: string) => `browserPolicy:${personScope}`;
 /** How long a sign-out or profile switch waits for the Gateway to confirm shared tabs were revoked. */
 export const SHARE_REVOKE_WAIT_MS = 2_000;
 
@@ -53,6 +62,8 @@ export interface SessionDeps {
   presence?: PresenceApi | null;
   createSocket?: SocketFactory;
   token?(profileId: string): Promise<string>;
+  /** Dewee Cloud: the id of the person signed in to the profile. */
+  identity?(profileId: string): Promise<string>;
   /** Dewee Cloud BFF calls (relay ticket, workspace switch). */
   cloud?: CloudRelayApi;
   random?(): number;
@@ -105,6 +116,10 @@ export class SessionContext {
   kind: Profile['kind'] | null = null;
   /** Cloud: the workspace the side panel chats in; the relay ticket is minted for it. */
   workspaceId: string | null = null;
+  /** Cloud: the person the session was started for; a ticket is used only while they are still signed in. */
+  userId: string | null = null;
+  /** Where this session's records are stored (see `cloudScope`); null while stopped. */
+  scope: string | null = null;
   /** Moves on every start and stop: an async step that began under an older value must not act. */
   epoch = 0;
   mode: PanelState['mode'] = 'off';
@@ -133,7 +148,7 @@ export class SessionContext {
 
   persistTabs(): void {
     this.panel.markTabs();
-    if (!this.profileId) return;
-    void browser.storage.session.set({ [tabsKey(this.profileId)]: this.tabs.serialize() }).catch(() => undefined);
+    if (!this.scope) return;
+    void browser.storage.session.set({ [tabsKey(this.scope)]: this.tabs.serialize() }).catch(() => undefined);
   }
 }

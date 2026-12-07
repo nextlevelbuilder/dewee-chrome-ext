@@ -110,8 +110,8 @@ export class CdpSessionGuard {
       }, 'debugger_unavailable');
       await this.s.router.detachAll();
     }
-    const profileId = this.s.profileId;
-    if (profileId) await browser.storage.session.set({ [debuggerKey(profileId)]: prefs }).catch(() => undefined);
+    const scope = this.s.scope;
+    if (scope) await browser.storage.session.set({ [debuggerKey(scope)]: prefs }).catch(() => undefined);
     // Tell the Gateway on the attached socket (attach again only updates capabilities).
     const device = this.s.device;
     const transport = relay.transport;

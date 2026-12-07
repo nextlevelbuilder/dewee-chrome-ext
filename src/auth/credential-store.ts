@@ -17,6 +17,8 @@ const oauthCredential = z.object({
   refreshToken: z.string().min(1),
   refreshExpiresAt: z.number().optional(),
   scope: z.string().optional(),
+  /** The signed-in person's id from `GET /me` (not a secret): local browser-control state is kept per person. */
+  subject: z.string().min(1).optional(),
 });
 const credentialSchema = z.discriminatedUnion('kind', [apiKeyCredential, oauthCredential]);
 export type Credential = z.infer<typeof credentialSchema>;
