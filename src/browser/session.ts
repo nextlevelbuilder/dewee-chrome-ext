@@ -17,7 +17,7 @@
  * - `cdp-session-guard.ts`: the debugger opt-in and its per-command policy (Advanced build);
  * - `device-control.ts`: the person's Pause/Stop/Resume;
  * - `panel-projector.ts`: what the side panel and the tab markers show;
- * - `context.ts`: the state they share, read live.
+ * - `context.ts`: the state they share, read live, and which tabs the navigation fence holds.
  *
  * Kept in storage, per scope (a self-hosted profile; on Cloud the profile, the signed-in person and
  * the workspace, see `session/context.ts`): the server-generated device id and name, the ids of
@@ -128,6 +128,7 @@ export class BrowserSession {
       tabs: s.tabs,
       guard: s.guard,
       approvals: s.approvals,
+      fence: { hold: (tabId, origins) => s.fence.hold(tabId, origins), settle: () => void s.fence.sync().catch(() => undefined) },
       grant: (grantId) => s.grants.live.get(grantId),
       control: () => s.control.state,
       screenshots: () => s.router.advancedAvailable && s.cdp.prefs.enabled,
@@ -225,7 +226,8 @@ export class BrowserSession {
     s.cdp.restore(session[debuggerKey(scope)]);
     // A worker that restarted may have left the debugger attached to an agent's tab: let it go.
     for (const tab of s.tabs.all()) void s.router.forceDetach(tab.tabId).catch(() => undefined);
-    s.panel.markTabs();
+    // Also drops fence rules a worker that restarted left on tabs no longer held here.
+    s.tabsChanged();
     s.relay.open(profile, epoch);
   }
 
@@ -293,7 +295,7 @@ export class BrowserSession {
     s.grants.live.clear();
     s.grants.own = [];
     s.tabs.clear();
-    s.panel.markTabs();
+    s.tabsChanged();
     s.panel.broadcast();
     if (shared.length && live && liveReady) {
       await withTimeout(Promise.allSettled(shared.map((grantId) => live.request('browser.grant.revoke', { grant_id: grantId }))), SHARE_REVOKE_WAIT_MS);

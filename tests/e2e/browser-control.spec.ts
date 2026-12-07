@@ -6,6 +6,7 @@
 import { dumpStorage, expect, test } from './fixtures';
 import { BrowserRelay, startPageServer } from './support/browser-relay';
 import { connectedBrowser, refOf } from './support/connect-browser';
+import { expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
 
 let relay: BrowserRelay;
 let site: Awaited<ReturnType<typeof startPageServer>>;
@@ -31,6 +32,9 @@ test('the Standard build has no debugger permission and announces only standard'
   const manifest = await serviceWorker.evaluate(() => chrome.runtime.getManifest());
   expect(manifest.permissions ?? []).not.toContain('debugger');
   expect(manifest.optional_permissions ?? []).not.toContain('debugger');
+  // The navigation fence blocks with session rules; it needs no wider request or tab permission.
+  expect(manifest.permissions).toContain('declarativeNetRequest');
+  for (const permission of ['declarativeNetRequestWithHostAccess', 'webRequest', 'webNavigation', 'tabs']) expect(manifest.permissions ?? []).not.toContain(permission);
   const panel = await connectBrowser(serviceWorker, openPanel);
   expect(relay.capabilities.length).toBeGreaterThan(0);
   for (const announced of relay.capabilities) expect(announced).toEqual(['standard']);
@@ -69,6 +73,35 @@ test('sites outside the grant and restricted pages are refused', async ({ servic
   expect(await run('snapshot', { tab: 't9' })).toMatchObject({ ok: false, error: { code: 'tab_not_owned' } });
   expect(await run('tabs', {}, { agentId: '0f6b6d55-1b36-4e2e-9a39-5a1f6a0c0aff' })).toMatchObject({ ok: false, error: { code: 'no_grant' } });
   expect(await run('screenshot', { tab: 't1' })).toMatchObject({ ok: false, error: { code: 'unsupported_capability' } });
+});
+
+test('a redirect, a form, a link or a frame never takes an agent tab to a site outside the grant', async ({ serviceWorker, openPanel, context }) => {
+  await connectBrowser(serviceWorker, openPanel);
+  await expectOffGrantNavigationBlocked({ run, relay, site, siteOrigin, context, serviceWorker });
+});
+
+test('a link or a form the agent clicks in a shared tab never reaches a site outside the grant', async ({ serviceWorker, openPanel, context }) => {
+  const panel = await connectBrowser(serviceWorker, openPanel);
+  await expectSharedTabNavigationBlocked({ run, relay, site, siteOrigin, context, serviceWorker, panel });
+});
+
+test('the person can leave the grant in an agent tab once they paused the agent', async ({ serviceWorker, openPanel, context }) => {
+  const panel = await connectBrowser(serviceWorker, openPanel);
+  await openSite();
+  const drawer = panel.getByRole('dialog', { name: 'Browser control' });
+  const rules = () => serviceWorker.evaluate(async () => (await chrome.declarativeNetRequest.getSessionRules()).length);
+  expect(await rules()).toBe(2);
+
+  await drawer.getByRole('button', { name: 'Pause' }).click();
+  await expect.poll(rules).toBe(0);
+  const page = context.pages().find((p) => p.url().startsWith(siteOrigin))!;
+  await page.goto(`http://localhost:${site.port}/collect?by=person`);
+  expect(site.collected).toEqual([`localhost:${site.port}/collect?by=person`]);
+  await page.goto(`${siteOrigin}/account`);
+
+  await drawer.getByRole('button', { name: 'Resume' }).click();
+  await expect.poll(rules).toBe(2);
+  expect(await run('snapshot', { tab: 't1' })).toMatchObject({ ok: true });
 });
 
 test('a read-only grant cannot act on the page', async ({ serviceWorker, openPanel }) => {

@@ -22,7 +22,7 @@ function pendingId(approvals: ApprovalBroker): string {
   return first.id;
 }
 
-function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean } = {}) {
+function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean; fence?: () => Promise<void> } = {}) {
   const browserTabs = new Map<number, FakeTab>();
   let nextTabId = 100;
   const pageCalls: DriverRequest[] = [];
@@ -30,6 +30,17 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
   let clicks = 0;
   const sleeps: number[] = [];
   const statusListeners = new Map<number, Set<(status: string) => void>>();
+  /** Tabs `open` created that were not navigated yet. */
+  const opened = new Set<number>();
+  /** Fence and navigation calls, in the order they happened. */
+  const events: string[] = [];
+  const fence = {
+    hold: vi.fn(async (tabId: number, origins: readonly string[]) => {
+      await options.fence?.();
+      events.push(`hold:${tabId}:${origins.join(',')}`);
+    }),
+    settle: vi.fn(() => void events.push('settle')),
+  };
   const answer = (request: DriverRequest): DriverResponse => {
     if (options.page) return options.page(request);
     if (request.op === 'describe') return { ok: true, op: 'describe', role: 'button', name: 'Next', sensitive: false, editable: false } as const;
@@ -41,14 +52,17 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
   };
   const api: BrowserApi & { release: ReturnType<typeof vi.fn> } = {
     release: vi.fn(async () => undefined),
-    createTab: vi.fn(async (url: string) => {
+    createTab: vi.fn(async () => {
       const id = nextTabId++;
-      browserTabs.set(id, { id, url: options.redirect ?? url, title: 'Shop', status: 'complete', active: false });
+      browserTabs.set(id, { id, url: 'about:blank', title: 'Shop', status: 'complete', active: false });
+      opened.add(id);
       return id;
     }),
     updateTab: vi.fn(async (tabId: number, url: string) => {
       const tab = browserTabs.get(tabId);
-      if (tab) tab.url = url;
+      // `redirect`: where the first navigation of a tab the agent opened ends up.
+      if (tab) tab.url = opened.delete(tabId) ? (options.redirect ?? url) : url;
+      events.push(`navigate:${tabId}`);
     }),
     removeTab: vi.fn(async (tabId: number) => {
       browserTabs.delete(tabId);
@@ -100,6 +114,7 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     tabs,
     guard,
     approvals,
+    fence,
     grant: (id) => (current?.grant_id === id ? current : undefined),
     control: () => control,
     screenshots: () => options.screenshots ?? false,
@@ -134,6 +149,8 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     executor,
     tabs,
     approvals,
+    fence,
+    events,
     browserTabs,
     pageCalls,
     clicks: () => clicks,
@@ -190,6 +207,80 @@ describe('Executor: open', () => {
     await expect(t.run(command('open', { url: `${ORIGIN}/` })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
     expect(t.api.removeTab).toHaveBeenCalledWith(100);
     expect(t.tabs.get('t1')?.closed).toBe(true);
+  });
+});
+
+describe('Executor: navigation fence', () => {
+  it('opens a blank tab and navigates it only after Chrome holds it inside the grant', async () => {
+    const t = setup();
+    await t.run(command('open', { url: `${ORIGIN}/products` })).promise;
+    expect(t.api.createTab).toHaveBeenCalledWith();
+    expect(t.events).toEqual([`hold:100:${ORIGIN}`, 'navigate:100']);
+    expect(t.api.updateTab).toHaveBeenCalledWith(100, `${ORIGIN}/products`);
+  });
+
+  it('closes the new tab without navigating when it cannot be fenced', async () => {
+    const t = setup({ fence: () => Promise.reject(new Error('Chrome refused the rules')) });
+    await expect(t.run(command('open', { url: `${ORIGIN}/products` })).promise).rejects.toMatchObject({ code: 'internal' });
+    expect(t.api.updateTab).not.toHaveBeenCalled();
+    expect(t.api.removeTab).toHaveBeenCalledWith(100);
+    expect(t.tabs.get('t1')?.closed).toBe(true);
+  });
+
+  it('does not navigate a new tab when the grant was revoked while it was being fenced', async () => {
+    const t = setup({ fence: async () => void t.setGrant(grant({ revoked_at: new Date(NOW).toISOString() })) });
+    await expect(t.run(command('open', { url: `${ORIGIN}/products` })).promise).rejects.toMatchObject({ code: 'grant_revoked' });
+    expect(t.api.updateTab).not.toHaveBeenCalled();
+    expect(t.api.removeTab).toHaveBeenCalledWith(100);
+  });
+
+  it.each([
+    ['navigate', { tab: 't1', url: `${ORIGIN}/orders` }],
+    ['click', { tab: 't1', ref: 'e1', generation: 1 }],
+    ['type', { tab: 't1', ref: 'e1', generation: 1, text: 'hello' }],
+    ['press', { tab: 't1', key: 'Tab' }],
+  ] as const)('holds the tab inside the grant before %s, and lets the rules follow after', async (action, params) => {
+    const t = setup({ page: describing(() => ({ role: 'textbox', name: 'Search', editable: true })) });
+    t.ownTab();
+    await t.run(command(action, params as never)).promise;
+    expect(t.events[0]).toBe(`hold:7:${ORIGIN}`);
+    expect(t.events.at(-1)).toBe('settle');
+    // Held before anything reached the page or the tab.
+    expect(t.fence.hold.mock.invocationCallOrder[0]).toBeLessThan(Math.min(...vi.mocked(t.api.run).mock.invocationCallOrder, ...vi.mocked(t.api.updateTab).mock.invocationCallOrder));
+  });
+
+  it.each(['navigate', 'click', 'type', 'press'] as const)('refuses %s, with nothing sent, when the tab cannot be fenced', async (action) => {
+    const t = setup({ fence: () => Promise.reject(new Error('Chrome refused the rules')) });
+    t.ownTab();
+    const params = { navigate: { tab: 't1', url: `${ORIGIN}/orders` }, click: { tab: 't1', ref: 'e1', generation: 1 }, type: { tab: 't1', ref: 'e1', generation: 1, text: 'hello' }, press: { tab: 't1', key: 'Tab' } }[action];
+    const { promise, context } = t.run(command(action, params as never));
+    await expect(promise).rejects.toMatchObject({ code: 'internal' });
+    expect(context.sideEffect).toBe(false);
+    expect(t.api.run).not.toHaveBeenCalled();
+    expect(t.api.updateTab).not.toHaveBeenCalled();
+    // The tab is free again for the next command.
+    expect(t.tabs.lease('t1')).toBe(true);
+  });
+
+  it('marks the tab as acted in only while such a command runs', async () => {
+    let during: boolean | undefined;
+    const t = setup({ fence: async () => void (during = t.tabs.isActing('t1')) });
+    t.ownTab();
+    await t.run(command('press', { tab: 't1', key: 'Tab' })).promise;
+    expect(during).toBe(true);
+    expect(t.tabs.isActing('t1')).toBe(false);
+  });
+
+  it('asks for no fence to read, wait, scroll or close', async () => {
+    const t = setup();
+    t.ownTab();
+    await t.run(command('snapshot', { tab: 't1' })).promise;
+    await t.run(command('scroll', { tab: 't1', direction: 'down' })).promise;
+    await t.run(command('wait', { tab: 't1', ms: 10 })).promise;
+    await t.run(command('tabs', {})).promise;
+    await t.run(command('close', { tab: 't1' })).promise;
+    expect(t.fence.hold).not.toHaveBeenCalled();
+    expect(t.fence.settle).not.toHaveBeenCalled();
   });
 });
 
@@ -690,8 +781,8 @@ describe('Executor: leaving the grant', () => {
   it('closes a tab created after the command was cancelled', async () => {
     const t = setup();
     const controller = new AbortController();
-    vi.mocked(t.api.createTab).mockImplementationOnce(async (url: string) => {
-      t.browserTabs.set(100, { id: 100, url, title: 'Shop', status: 'complete', active: false });
+    vi.mocked(t.api.createTab).mockImplementationOnce(async () => {
+      t.browserTabs.set(100, { id: 100, url: 'about:blank', title: 'Shop', status: 'complete', active: false });
       controller.abort();
       return 100;
     });

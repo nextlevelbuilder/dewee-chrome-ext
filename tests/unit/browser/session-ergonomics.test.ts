@@ -6,6 +6,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { writeCredential } from '@/auth/credential-store';
 import type { DriverRequest, DriverResponse } from '@/browser/adapters/page-driver';
 import type { BrowserApi, TabInfo } from '@/browser/chrome-api';
+import { fenceRules, type FenceRule } from '@/browser/navigation-fence';
 import { panelStateSchema } from '@/browser/panel-state';
 import { GRANT_TTL } from '@/browser/protocol';
 import { BrowserSession, deviceKey, grantsKey } from '@/browser/session';
@@ -30,9 +31,9 @@ function setup(options: { expiresInSeconds?: number } = {}) {
   let page: Page = () => undefined;
   let permitted = true;
   const api: BrowserApi = {
-    createTab: async (url) => {
+    createTab: async () => {
       const id = next++;
-      tabs.set(id, { url, title: 'Shop', status: 'complete', active: false });
+      tabs.set(id, { url: 'about:blank', title: 'Shop', status: 'complete', active: false });
       return id;
     },
     updateTab: async (tabId, url) => {
@@ -315,5 +316,72 @@ describe('several agents at once', () => {
     await t.resultOf(first);
     await t.resultOf(second);
     expect(t.session.state().activities).toEqual([]);
+  });
+});
+
+describe('navigation fence', () => {
+  /** The tabs Chrome blocks off-grant documents in, and the origins it lets them load. */
+  const fenced = async () => {
+    const rules = (await fakeBrowser.declarativeNetRequest.getSessionRules()) as unknown as FenceRule[];
+    return { tabs: rules.find((rule) => rule.action.type === 'block')?.condition.tabIds ?? [], allowed: rules.filter((rule) => rule.action.type === 'allow').map((rule) => rule.condition.urlFilter) };
+  };
+
+  it('keeps a tab the agent opened inside its grant until the agent lets go of it', async () => {
+    const t = setup();
+    await t.ready();
+    expect(await fenced()).toEqual({ tabs: [], allowed: [] });
+
+    await expect(t.command('open', { url: `${ORIGIN}/` })).resolves.toMatchObject({ ok: true });
+    expect(await fenced()).toEqual({ tabs: [40], allowed: [`|${ORIGIN}/`] });
+
+    // Still fenced between commands: a page timer or a late redirect cannot leave the grant either.
+    await expect(t.command('snapshot', { tab: 't1' })).resolves.toMatchObject({ ok: true });
+    expect(await fenced()).toEqual({ tabs: [40], allowed: [`|${ORIGIN}/`] });
+
+    t.session.onTabRemoved(40);
+    await flush();
+    expect(await fenced()).toEqual({ tabs: [], allowed: [] });
+  });
+
+  it('lifts the fence while the person has control, and puts it back on Resume', async () => {
+    const t = setup();
+    await t.ready();
+    await t.command('open', { url: `${ORIGIN}/` });
+
+    void t.session.handleRequest({ type: 'browser.control', state: 'paused' });
+    await flush();
+    expect(await fenced()).toEqual({ tabs: [], allowed: [] });
+
+    void t.session.handleRequest({ type: 'browser.control', state: 'active' });
+    await flush();
+    expect(await fenced()).toEqual({ tabs: [40], allowed: [`|${ORIGIN}/`] });
+
+    void t.session.handleRequest({ type: 'browser.control', state: 'stopped' });
+    await flush();
+    expect(await fenced()).toEqual({ tabs: [], allowed: [] });
+  });
+
+  it('lets the tab go when its grant is revoked', async () => {
+    const t = setup();
+    await t.ready();
+    await t.command('open', { url: `${ORIGIN}/` });
+    t.socket().event('browser.grant.revoked', { grant_id: GRANT_ID });
+    await flush();
+    expect(await fenced()).toEqual({ tabs: [], allowed: [] });
+  });
+
+  it('removes rules a worker that restarted left on tabs it no longer holds', async () => {
+    await fakeBrowser.declarativeNetRequest.updateSessionRules({ addRules: fenceRules(new Map([[77, ['https://old.example.test']]])) as never });
+    const t = setup();
+    await t.ready();
+    expect(await fenced()).toEqual({ tabs: [], allowed: [] });
+  });
+
+  it('refuses to open a tab when Chrome will not take the rules', async () => {
+    const t = setup();
+    await t.ready();
+    fakeBrowser.declarativeNetRequest.updateSessionRules = (() => Promise.reject(new Error('refused'))) as never;
+    await expect(t.command('open', { url: `${ORIGIN}/` })).resolves.toMatchObject({ ok: false, error: { code: 'internal' } });
+    expect(t.session.state().tabs).toEqual([]);
   });
 });

@@ -9,6 +9,14 @@ describe('build profiles', () => {
     expect(() => profileFromEnv('pro')).toThrow(/Unknown DEWEE_PROFILE/);
   });
 
+  it('asks for exactly these permissions: a new one is a new install warning to decide on', () => {
+    expect([...BASE_PERMISSIONS]).toEqual(['sidePanel', 'storage', 'identity', 'alarms', 'scripting', 'activeTab', 'tabGroups', 'contextMenus', 'declarativeNetRequest']);
+    // Blocking needs neither of these, and each would widen what the extension can see or do.
+    for (const profile of ['standard', 'advanced'] as const) {
+      for (const permission of ['declarativeNetRequestWithHostAccess', 'declarativeNetRequestFeedback', 'webRequest', 'webNavigation', 'tabs', '<all_urls>']) expect(permissionsFor(profile)).not.toContain(permission);
+    }
+  });
+
   it('gives Standard no debugger permission, and Advanced exactly one more', () => {
     expect(permissionsFor('standard')).not.toContain('debugger');
     expect(permissionsFor('standard')).toEqual([...BASE_PERMISSIONS]);

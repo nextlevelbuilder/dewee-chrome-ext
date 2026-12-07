@@ -20,7 +20,8 @@ export interface TabInfo {
 }
 
 export interface BrowserApi extends PageDriver {
-  createTab(url: string): Promise<number>;
+  /** A blank background tab. The executor fences it to its grant before it navigates anywhere. */
+  createTab(): Promise<number>;
   updateTab(tabId: number, url: string): Promise<void>;
   removeTab(tabId: number): Promise<void>;
   /** null when the tab no longer exists. */
@@ -79,8 +80,8 @@ export async function focusChromeTab(tabId: number): Promise<void> {
 }
 
 export const chromeBrowserApi: BrowserApi = {
-  async createTab(url) {
-    const tab = await chrome.tabs.create({ url, active: false });
+  async createTab() {
+    const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
     if (tab.id === undefined) throw new Error('tab without id');
     return tab.id;
   },

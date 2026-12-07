@@ -11,6 +11,7 @@ import type { BrowserContext, Page, Worker } from '@playwright/test';
 import { dumpStorage, expect, test } from './fixtures';
 import { BrowserRelay, startPageServer } from './support/browser-relay';
 import { connectedBrowser, refOf } from './support/connect-browser';
+import { expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
 
 test.use({ buildProfile: 'advanced' });
 
@@ -71,6 +72,22 @@ async function siteAttached(worker: Worker): Promise<boolean> {
     await chrome.debugger.detach({ tabId: id });
     return false;
   }, tabId);
+}
+
+/**
+ * A cross-site frame does not load in a tab while its agent may act (the navigation fence). It can
+ * still be there: loaded while the person had paused the agent. This reloads the page that way.
+ */
+async function reloadWhilePaused(worker: Worker, panel: Page, page: Page): Promise<void> {
+  const drawer = panel.getByRole('dialog', { name: 'Browser control' });
+  await drawer.getByRole('button', { name: 'Pause' }).click();
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('paused');
+  // Chrome drops the rules a moment after the pause is announced.
+  await expect.poll(() => worker.evaluate(() => chrome.declarativeNetRequest.getSessionRules())).toEqual([]);
+  await page.reload();
+  await expect.poll(() => page.frames().some((f) => f.url().includes('/foreign'))).toBe(true);
+  await drawer.getByRole('button', { name: 'Resume' }).click();
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('active');
 }
 
 async function siteTabId(worker: Worker): Promise<number> {
@@ -158,6 +175,16 @@ async function unfocused(context: BrowserContext, page: Page): Promise<void> {
   await (await context.newCDPSession(page)).send('Emulation.setFocusEmulationEnabled', { enabled: false });
 }
 
+test('a link or a form the agent clicks in a shared tab never reaches a site outside the grant, with debugger input too', async ({ serviceWorker, openPanel, context }) => {
+  const panel = await connectAdvanced(serviceWorker, openPanel);
+  await expectSharedTabNavigationBlocked({ run, relay, site, siteOrigin, context, serviceWorker, panel });
+});
+
+test('a redirect, a form, a link or a frame never takes an agent tab to a site outside the grant, with debugger input too', async ({ serviceWorker, openPanel, context }) => {
+  await connectAdvanced(serviceWorker, openPanel);
+  await expectOffGrantNavigationBlocked({ run, relay, site, siteOrigin, context, serviceWorker });
+});
+
 test('presses keys in a background agent tab where nothing has focus', async ({ serviceWorker, openPanel, context }) => {
   await connectAdvanced(serviceWorker, openPanel);
   await openSite();
@@ -188,9 +215,10 @@ test('presses keys in a background agent tab whose page holds a blank editor fra
 });
 
 test('sends no key to a background tab with a cross-site frame, where focus may be unseen', async ({ serviceWorker, openPanel, context }) => {
-  await connectAdvanced(serviceWorker, openPanel);
+  const panel = await connectAdvanced(serviceWorker, openPanel);
   await openSite('/frames', 'E2E Frames');
   const page = context.pages().find((p) => p.url().startsWith(siteOrigin))!;
+  await reloadWhilePaused(serviceWorker, panel, page);
   await unfocused(context, page);
   const answer = await run('press', { tab: 't1', key: 'Tab' });
   expect(answer).toMatchObject({ ok: false, error: { code: 'origin_not_granted', message: expect.stringContaining('focus may be inside a frame the grant does not cover') } });
@@ -200,9 +228,10 @@ test('sends no key to a background tab with a cross-site frame, where focus may 
 });
 
 test('sends no key while focus is inside a cross-site frame', async ({ serviceWorker, openPanel, context }) => {
-  await connectAdvanced(serviceWorker, openPanel);
+  const panel = await connectAdvanced(serviceWorker, openPanel);
   await openSite('/frames', 'E2E Frames');
   const page = context.pages().find((p) => p.url().startsWith(siteOrigin));
+  await reloadWhilePaused(serviceWorker, panel, page!);
   await page!.bringToFront();
   await page!.frameLocator('iframe[title="Other site"]').getByRole('button', { name: 'Foreign button' }).focus();
   // The window may not hold OS focus in this run, so focus is read from the documents, not `:focus`.
@@ -217,9 +246,10 @@ test('sends no key while focus is inside a cross-site frame', async ({ serviceWo
 });
 
 test('sends no key while focus is inside a cross-site frame hidden in a closed shadow root', async ({ serviceWorker, openPanel, context }) => {
-  await connectAdvanced(serviceWorker, openPanel);
+  const panel = await connectAdvanced(serviceWorker, openPanel);
   await openSite('/shadow-frame', 'E2E Shadow Frame');
   const page = context.pages().find((p) => p.url().startsWith(siteOrigin));
+  await reloadWhilePaused(serviceWorker, panel, page!);
   await page!.bringToFront();
   // Locators do not reach into a closed shadow root; the frame itself is still a Playwright frame.
   await expect.poll(() => page!.frames().some((f) => f.url().includes('/foreign'))).toBe(true);

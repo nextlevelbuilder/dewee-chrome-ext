@@ -60,6 +60,8 @@ export class DeviceControl {
       this.s.approvals.denyAll();
       void this.s.router.detachAll();
     }
+    // Paused or stopped, no agent acts: its tabs are the person's to take anywhere. Resumed, they are fenced again.
+    this.s.tabsChanged();
     await this.persist();
     // Stop also ends the agent's hold on its tabs; they stay open for the person. Shared tabs end on the Gateway too.
     if (state === 'stopped') {

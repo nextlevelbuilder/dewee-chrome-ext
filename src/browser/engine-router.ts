@@ -59,8 +59,8 @@ export class EngineRouter implements BrowserApi {
     return this.cdp?.attachedTabs ?? [];
   }
 
-  createTab(url: string): Promise<number> {
-    return this.standard.createTab(url);
+  createTab(): Promise<number> {
+    return this.standard.createTab();
   }
 
   updateTab(tabId: number, url: string): Promise<void> {
