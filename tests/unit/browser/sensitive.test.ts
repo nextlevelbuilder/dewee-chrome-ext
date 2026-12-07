@@ -1,4 +1,4 @@
-import { isEditableField, isSensitiveField, type FieldAttributes } from '@/browser/sensitive';
+import { isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from '@/browser/sensitive';
 import { pageRun } from '@/browser/snapshot';
 
 /** Fields covering every rule: type, autocomplete, name/id words, payment patterns, and look-alikes that are not secrets. */
@@ -54,6 +54,28 @@ describe('sensitive field rule', () => {
     }
     // The rule really splits both ways in this list.
     expect(FIELDS.filter((f) => isSensitiveField(f)).length).toBe(11);
+  });
+
+  it('reads what names a field only for an editable element that is not a form control', () => {
+    const hints = ['Card number'];
+    expect(isSensitiveField({ tag: 'DIV', contenteditable: 'true', hints })).toBe(true);
+    expect(isSensitiveField({ tag: 'DIV', contenteditable: 'plaintext-only', hints })).toBe(true);
+    expect(isSensitiveField({ tag: 'SPAN', role: 'textbox', hints })).toBe(true);
+    expect(isSensitiveField({ tag: 'DIV', role: 'Combobox listbox', hints: ['otp'] })).toBe(true);
+    // Not editable, or switched off: its text is page content.
+    expect(isSensitiveField({ tag: 'DIV', hints })).toBe(false);
+    expect(isSensitiveField({ tag: 'DIV', contenteditable: 'false', hints })).toBe(false);
+    expect(isSensitiveField({ tag: 'DIV', role: 'button', hints })).toBe(false);
+    // Form controls keep the rule they had: type, autocomplete, name and id.
+    expect(isSensitiveField({ tag: 'INPUT', type: 'text', hints })).toBe(false);
+    expect(isSensitiveField({ tag: 'TEXTAREA', role: 'textbox', hints })).toBe(false);
+    // Each hint is matched on its own.
+    expect(isSensitiveField({ tag: 'DIV', contenteditable: '', hints: ['Card', 'Number'] })).toBe(false);
+    expect(isSensitiveField({ tag: 'DIV', contenteditable: '', hints: ['Message', 'Add a comment', 'Search'] })).toBe(false);
+    expect(isTextEntryField({ tag: 'DIV', contenteditable: '' })).toBe(true);
+    expect(isTextEntryField({ tag: 'DIV', role: 'searchbox' })).toBe(true);
+    expect(isTextEntryField({ tag: 'DIV', role: 'slider' })).toBe(false);
+    expect(isTextEntryField({ tag: 'INPUT', contenteditable: '' })).toBe(false);
   });
 
   it('knows which fields take typed text', () => {

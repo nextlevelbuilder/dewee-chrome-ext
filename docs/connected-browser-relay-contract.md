@@ -190,7 +190,11 @@ Snapshot text is a compact accessibility outline, one element per line:
 for the `generation` they came from; a navigation, reload or large DOM change
 bumps it and stale refs fail with `stale_ref`. Password fields, hidden inputs and
 `autocomplete="cc-*|one-time-code"` values are never included (`value=[redacted]`).
-`type` into a password or payment field is refused (`sensitive_field`) in v1.
+The same holds for a password, payment or one-time-code field built without an
+`<input>` (a `contenteditable` element or `role="textbox"`), recognised by its
+label: it is one `value=[redacted]` line and its text is not included.
+`type` into a password, payment or one-time-code field is refused
+(`sensitive_field`) in v1.
 
 ## Error codes
 

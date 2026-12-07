@@ -22,7 +22,7 @@ import type { PressKey } from '../../protocol';
 import { urlOrigin } from '../../policy';
 import type { DriverErrorCode, DriverRequest, DriverResponse, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
-import { formatOutline, indexDom, isEditableNode, isSensitiveNode, nameOf, property, roleOf, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
+import { formatOutline, indexDom, isEditableNode, isSensitiveNode, isTextEntryNode, nameOf, property, roleOf, shownName, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
 import { bytesToBase64, fitScreenshot, quadsToRects, type DecodedImage, type ImageCodec } from './screenshot';
 
 /** How long trusted input from the debugger is not taken for the person's own input. */
@@ -210,7 +210,9 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         const ax = await this.axNode(tabId, target);
         const dom = await this.describeDom(tabId, target);
-        return { ok: true, op: 'describe', role: roleOf(ax), name: nameOf(ax), sensitive: isSensitiveNode(dom), editable: isEditableNode(dom) };
+        // An element the document no longer lists cannot be checked: it is treated like a secret field.
+        const sensitive = dom === undefined || isSensitiveNode(dom, nameOf(ax));
+        return { ok: true, op: 'describe', role: roleOf(ax), name: sensitive ? shownName(ax, dom) : nameOf(ax), sensitive, editable: isEditableNode(dom) };
       }
       case 'highlight': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
@@ -239,9 +241,9 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       }
       case 'type': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
-        await this.axNode(tabId, target);
+        const ax = await this.axNode(tabId, target);
         const dom = await this.describeDom(tabId, target);
-        if (isSensitiveNode(dom)) return fail('sensitive_field');
+        if (dom === undefined || isSensitiveNode(dom, nameOf(ax))) return fail('sensitive_field');
         if (!isEditableNode(dom)) return fail('element_not_interactable');
         await this.reachable(tabId, target);
         await this.send(tabId, 'DOM.focus', { backendNodeId: target.backend });
@@ -354,13 +356,22 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     return node;
   }
 
-  private async describeDom(tabId: number, target: RefTarget): Promise<DomInfo> {
+  /**
+   * The element's DOM record. A form control is judged by its own attributes. Anything else is read
+   * from the whole document: an editable div is sensitive by its label, its group or the editable
+   * it sits in, which the node alone does not show. Undefined when the document does not list it.
+   */
+  private async describeDom(tabId: number, target: RefTarget): Promise<DomInfo | undefined> {
+    let own: DomInfo;
     try {
       const { node } = await this.send<{ node: DomNode }>(tabId, 'DOM.describeNode', { backendNodeId: target.backend });
-      return indexDom(node, target.frame).get(node.backendNodeId) ?? { tag: node.nodeName.toUpperCase(), attrs: new Map(), frame: target.frame };
+      own = indexDom(node, target.frame).get(node.backendNodeId) ?? { tag: node.nodeName.toUpperCase(), attrs: new Map(), frame: target.frame };
     } catch (error) {
       throw this.nodeError(error);
     }
+    if (own.tag === 'INPUT' || own.tag === 'TEXTAREA' || own.tag === 'SELECT') return own;
+    const frames = await this.frames(tabId);
+    return (await this.document(tabId, frames.main)).get(target.backend);
   }
 
   private nodeError(error: unknown): CdpFailure {
@@ -486,7 +497,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     const backend = focus.node.backendDOMNodeId;
     const info = backend === undefined ? undefined : (await this.document(tabId, frames.main)).get(backend);
     // A focused node the DOM read cannot place is treated like a secret field.
-    if (info === undefined || isSensitiveNode(info)) throw new CdpFailure('sensitive_field', false);
+    if (info === undefined || isSensitiveNode(info, nameOf(focus.node))) throw new CdpFailure('sensitive_field', false);
     // Focus on a frame element means keys go into a document no tree here showed.
     if (isFrameOwner(info)) throw new CdpFailure('origin_not_granted', false, '', FOCUS_MAY_BE_IN_FRAME);
     return backend;
@@ -613,7 +624,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     const mainOrigin = frames.origins.get(frames.main) ?? null;
     const targets: number[] = [];
     for (const [backend, info] of dom) {
-      const field = info.tag === 'INPUT' || info.tag === 'TEXTAREA' || info.tag === 'SELECT' || info.attrs.has('contenteditable');
+      const field = info.tag === 'INPUT' || info.tag === 'TEXTAREA' || info.tag === 'SELECT' || info.attrs.has('contenteditable') || isTextEntryNode(info);
       if (field && isSensitiveNode(info)) {
         targets.push(backend);
       } else if (isFrameOwner(info) && !ownsReadableFrame(info, frames, mainOrigin, origins)) {

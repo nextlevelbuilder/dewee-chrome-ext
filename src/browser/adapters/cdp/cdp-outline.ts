@@ -5,12 +5,14 @@
  *
  * The rules match the page script: values of sensitive fields (password, PIN, payment card,
  * one-time code; see sensitive.ts) are written as `value=[redacted]` whatever role the page gives
- * them, and so is the value of any node whose DOM attributes could not be read; ignored nodes
- * (hidden, `aria-hidden`) are skipped; a frame is walked only when its origin
+ * them, and so is the value of any node whose DOM attributes could not be read; a sensitive
+ * editable that is not a form control (content-editable, or `role="textbox"`) is one redacted line
+ * and nothing below it is read; ignored nodes (hidden, `aria-hidden`) are skipped; a frame is walked only when its origin
  * is in the grant and Chrome could read its tree here (in-process frames). Out-of-process frames
  * are left out, like cross-origin frames in Standard.
  */
-import { isEditableField, isSensitiveField, type FieldAttributes } from '../../sensitive';
+import { isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from '../../sensitive';
+import { collectFieldHints } from './field-hints';
 
 export interface AXValue {
   type: string;
@@ -35,6 +37,8 @@ export interface DomNode {
   backendNodeId: number;
   nodeType: number;
   nodeName: string;
+  /** The text of a text node. */
+  nodeValue?: string;
   attributes?: string[];
   children?: DomNode[];
   contentDocument?: DomNode;
@@ -53,6 +57,10 @@ export interface DomInfo {
   childFrame?: string;
   /** For frame owners: Chrome returned the frame's document here (an in-process frame), so its fields are indexed. */
   contentIndexed?: boolean;
+  /** For an editable element that is not a form control: what names it (see field-hints.ts). */
+  hints?: string[];
+  /** The node is, or is inside, a sensitive editable that is not a form control. */
+  secretEditable?: boolean;
 }
 
 const TEXT_LINE_MAX = 300;
@@ -66,6 +74,9 @@ const INTERACTIVE_ROLES = new Set([
 const ROLE_ALIASES: Record<string, string> = { PopUpButton: 'combobox', MenuListOption: 'option', ToggleButton: 'button', image: 'img' };
 const VALUE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'slider']);
 const CHECK_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio']);
+/** Roles Chrome never names from the element's own text. Under any other, a secret editable's name could be its value. */
+const NAME_NOT_FROM_TEXT = new Set([...VALUE_ROLES, 'generic']);
+const FORM_CONTROLS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
 const collapse = (text: unknown) => (typeof text === 'string' ? text : text === undefined || text === null ? '' : String(text)).replace(/\s+/g, ' ').trim();
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -104,10 +115,25 @@ export function indexDom(root: DomNode, mainFrame: string): Map<number, DomInfo>
     if (node.contentDocument) visit(node.contentDocument, node.backendNodeId, node.frameId ?? frame);
   };
   visit(root, undefined, mainFrame);
+  for (const [backend, hints] of collectFieldHints(root)) {
+    const info = index.get(backend);
+    if (info) info.hints = hints;
+  }
+  // Everything inside a sensitive editable is part of its value: focus there takes no keys either.
+  const mark = (node: DomNode, inside: boolean) => {
+    const info = index.get(node.backendNodeId);
+    const secret = inside || (info?.hints !== undefined && isSensitiveField(fieldOf(info)));
+    if (secret && info) info.secretEditable = true;
+    for (const child of node.children ?? []) mark(child, secret);
+    for (const shadow of node.shadowRoots ?? []) mark(shadow, secret);
+    if (node.contentDocument) mark(node.contentDocument, false);
+  };
+  mark(root, false);
   return index;
 }
 
-export function fieldOf(info: DomInfo | undefined): FieldAttributes & { readonly: boolean; contenteditable: string | null } {
+/** `name`: the accessible name Chrome computed, one more hint for an editable that is not a form control. */
+export function fieldOf(info: DomInfo | undefined, name = ''): FieldAttributes & { readonly: boolean; contenteditable: string | null } {
   const attrs = info?.attrs ?? new Map<string, string>();
   return {
     tag: info?.tag ?? '',
@@ -115,13 +141,27 @@ export function fieldOf(info: DomInfo | undefined): FieldAttributes & { readonly
     autocomplete: attrs.get('autocomplete') ?? '',
     name: attrs.get('name') ?? '',
     id: attrs.get('id') ?? '',
+    role: attrs.get('role') ?? '',
     readonly: attrs.has('readonly'),
     contenteditable: attrs.has('contenteditable') ? (attrs.get('contenteditable') ?? '') : null,
+    hints: [...(info?.hints ?? []), ...(name ? [name] : [])],
   };
 }
 
-export const isSensitiveNode = (info: DomInfo | undefined): boolean => info !== undefined && isSensitiveField(fieldOf(info));
-export const isEditableNode = (info: DomInfo | undefined): boolean => info !== undefined && isEditableField(fieldOf(info));
+export const isSensitiveNode = (info: DomInfo | undefined, name = ''): boolean => info !== undefined && (info.secretEditable === true || isSensitiveField(fieldOf(info, name)));
+/** An editable element that is not a form control: content-editable, or given a text-entry role. */
+export const isTextEntryNode = (info: DomInfo | undefined): boolean => info !== undefined && isTextEntryField(fieldOf(info));
+
+/**
+ * The name written for a sensitive node. For an editable that is not a form control (or a node
+ * inside one) it is never a name Chrome may have taken from the element's text, which is the value.
+ */
+export function shownName(node: Pick<AXNode, 'role' | 'name'>, info: DomInfo | undefined): string {
+  if (info === undefined || !(info.secretEditable || isTextEntryNode(info))) return nameOf(node);
+  return NAME_NOT_FROM_TEXT.has(roleOf(node)) ? nameOf(node) : clip(collapse(info.attrs.get('aria-label')), TEXT_LINE_MAX);
+}
+
+export const isEditableNode =(info: DomInfo | undefined): boolean => info !== undefined && isEditableField(fieldOf(info));
 
 export interface OutlineInput {
   /** Accessibility trees by frame id; the main frame's must be present. */
@@ -168,9 +208,26 @@ export function formatOutline(input: OutlineInput): { text: string; title: strin
     const children = () => {
       for (const id of node.childIds ?? []) walk(map, map.get(id), frame, indent);
     };
-    if (node.ignored) return children();
     const role = roleOf(node);
     const info = node.backendDOMNodeId === undefined ? undefined : input.dom.get(node.backendDOMNodeId);
+    // Before anything else, ignored or not: nothing below a secret field is read, whatever role Chrome
+    // gives it (the accessibility tree lists a field's text as its children).
+    if (info !== undefined && isSensitiveNode(info, collapse(node.name?.value))) {
+      const shown = !node.ignored && node.backendDOMNodeId !== undefined;
+      if (isTextEntryNode(info)) {
+        // A secret editable that is not a form control is one redacted line.
+        if (!shown) return;
+        const name = shownName(node, info);
+        const disabled = property(node, 'disabled') === true ? ' disabled' : '';
+        push(`${indent}[${input.refFor(node.backendDOMNodeId as number, frame)}] ${INTERACTIVE_ROLES.has(role) ? role : 'textbox'} ${JSON.stringify(name)} value=[redacted]${disabled}`);
+        return;
+      }
+      // A node from inside a secret editable (moved here by `aria-owns`) is part of its value.
+      if (info.secretEditable) return;
+      // A secret form control under a role that gets no ref: like the page script, nothing of it is written.
+      if (FORM_CONTROLS.has(info.tag) && (!shown || !INTERACTIVE_ROLES.has(role))) return;
+    }
+    if (node.ignored) return children();
     if (role === 'StaticText') {
       const text = collapse(node.name?.value);
       if (text) push(`${indent}text ${JSON.stringify(clip(text, TEXT_LINE_MAX))}`);

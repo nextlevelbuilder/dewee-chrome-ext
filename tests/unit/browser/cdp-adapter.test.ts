@@ -7,6 +7,10 @@ import { ORIGIN } from './fixtures';
 
 const ADS = 'https://ads.example.test';
 const SECRET = 'hunter2-e2e-secret';
+const CARD = '4111 1111 1111 1111';
+const CODE = '492817';
+
+const text = (backendNodeId: number, nodeValue: string): DomNode => ({ nodeId: backendNodeId, backendNodeId, nodeType: 3, nodeName: '#text', nodeValue });
 
 const el = (backendNodeId: number, nodeName: string, attributes: string[] = [], extra: Partial<DomNode> = {}): DomNode => ({ nodeId: backendNodeId, backendNodeId, nodeType: 1, nodeName, attributes, ...extra });
 const ax = (nodeId: string, role: string, name: string, backend?: number, extra: Partial<AXNode> = {}): AXNode => ({
@@ -25,6 +29,12 @@ interface PageOptions {
   innerOutOfProcess?: boolean;
   /** Extra password fields in the main document. */
   passwords?: number;
+  /**
+   * Fields built from divs: a content-editable card number named by a `<label for>` (node 31, its
+   * text in a focusable span, node 32), a `role="textbox"` one-time code (node 33) and an ordinary
+   * message editor (node 28).
+   */
+  widgets?: boolean;
   /**
    * Where the cross-site ad (node 9) sits: an `<iframe>` in the page (the default), an `<iframe>`
    * inside a closed shadow root, an `<object>` or `<embed>`, or `'none'` for a page without one.
@@ -81,6 +91,14 @@ function page(options: PageOptions = {}) {
               ...ad(),
               ...(options.secrets ? [el(12, 'SECRET-BOX', [], { shadowRoots: [{ nodeId: 13, backendNodeId: 13, nodeType: 11, nodeName: '#document-fragment', children: [el(14, 'INPUT', ['type', 'password'])] }] })] : []),
               ...extraPasswords,
+              ...(options.widgets
+                ? [
+                    el(30, 'LABEL', ['for', 'card'], { children: [text(34, 'Card number')] }),
+                    el(31, 'DIV', ['id', 'card', 'contenteditable', 'true'], { children: [el(32, 'SPAN', ['tabindex', '0'], { children: [text(35, CARD)] })] }),
+                    el(33, 'DIV', ['role', 'textbox', 'aria-label', 'One-time code']),
+                    el(28, 'DIV', ['role', 'textbox', 'contenteditable', 'true', 'aria-label', 'Message']),
+                  ]
+                : []),
             ],
           }),
         ],
@@ -88,7 +106,7 @@ function page(options: PageOptions = {}) {
     ],
   });
   const main: AXNode[] = [
-    ax('1', 'RootWebArea', 'E2E Shop', 1, { childIds: ['2', '3', '4', '5', '6', '7', '8', ...(options.secrets ? ['14'] : [])] }),
+    ax('1', 'RootWebArea', 'E2E Shop', 1, { childIds: ['2', '3', '4', '5', '6', '7', '8', ...(options.secrets ? ['14'] : []), ...(options.widgets ? ['31', '33', '36'] : [])] }),
     ax('2', 'heading', 'Cart', 4, { properties: [{ name: 'level', value: { type: 'integer', value: 1 } }], parentId: '1' }),
     ax('3', 'textbox', 'Email', 5, { value: { type: 'string', value: 'a@b.test' }, parentId: '1' }),
     ax('4', 'textbox', 'Password', 6, { value: { type: 'string', value: SECRET }, parentId: '1' }),
@@ -98,6 +116,16 @@ function page(options: PageOptions = {}) {
     { nodeId: '8', ignored: true, parentId: '1', childIds: ['9'] },
     ax('9', 'StaticText', 'Free shipping', undefined, { parentId: '8' }),
     ...(options.secrets ? [ax('14', 'textbox', 'Secret', 14, { parentId: '1' })] : []),
+    ...(options.widgets
+      ? [
+          // Chrome gives the bare editable div no interactive role and lists its text below it.
+          ax('31', 'generic', '', 31, { parentId: '1', childIds: ['32'] }),
+          ax('32', 'generic', '', 32, { parentId: '31', childIds: ['35'] }),
+          ax('35', 'StaticText', CARD, undefined, { parentId: '32' }),
+          ax('33', 'textbox', 'One-time code', 33, { value: { type: 'string', value: CODE }, parentId: '1' }),
+          ax('36', 'textbox', 'Message', 28, { value: { type: 'string', value: 'hello' }, parentId: '1' }),
+        ]
+      : []),
   ];
   const inner: AXNode[] = [
     ax('100', 'RootWebArea', 'Coupons', 20, { childIds: ['101', ...(options.secrets ? ['102'] : [])] }),
@@ -283,6 +311,14 @@ describe('CdpAdapter: snapshot', () => {
     expect(result.text).not.toContain('492817');
   });
 
+  it('redacts a card number or one-time code typed into a field built from divs', async () => {
+    const t = setup({ widgets: true });
+    const result = await snapshot(t);
+    expect(result.text.split('\n').slice(-3)).toEqual(['[e5] textbox "" value=[redacted]', '[e6] textbox "One-time code" value=[redacted]', '[e7] textbox "Message" value="hello"']);
+    expect(result.text).not.toContain(CARD);
+    expect(result.text).not.toContain(CODE);
+  });
+
   it('refuses a page outside the grant', async () => {
     const t = setup();
     await expect(t.adapter.run(1, { op: 'snapshot', origins: ['https://other.example.test'], generation: 1, maxChars: 20_000 })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
@@ -372,6 +408,48 @@ describe('CdpAdapter: click, type and press', () => {
     await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e2', text: 'guess', submit: false })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
     expect(t.methods()).not.toContain('Input.insertText');
     expect(t.methods()).not.toContain('DOM.focus');
+  });
+
+  it('never types into a card number or one-time code field built from divs, and says so when describing it', async () => {
+    const t = setup({ widgets: true });
+    await snapshot(t);
+    // The card field is named only by a label elsewhere in the document, which the node alone does not show.
+    await expect(t.adapter.run(1, { op: 'describe', origins, generation: 1, ref: 'e5' })).resolves.toEqual({ ok: true, op: 'describe', role: 'generic', name: '', sensitive: true, editable: true });
+    await expect(t.adapter.run(1, { op: 'describe', origins, generation: 1, ref: 'e6' })).resolves.toEqual({ ok: true, op: 'describe', role: 'textbox', name: 'One-time code', sensitive: true, editable: false });
+    await expect(t.adapter.run(1, { op: 'describe', origins, generation: 1, ref: 'e7' })).resolves.toEqual({ ok: true, op: 'describe', role: 'textbox', name: 'Message', sensitive: false, editable: true });
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e5', text: 'guess', submit: false })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e6', text: 'guess', submit: false })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
+    expect(t.inputs()).toEqual([]);
+    expect(t.methods()).not.toContain('DOM.focus');
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e7', text: 'hi', submit: false })).resolves.toEqual({ ok: true, op: 'type' });
+  });
+
+  it('sends no key while focus is on, or inside, a secret field built from divs', async () => {
+    for (const focus of [31, 32, 33]) {
+      const t = setup({ widgets: true, focus });
+      await expect(t.adapter.run(1, { op: 'press', origins, key: 'Backspace' })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
+      expect(t.inputs()).toEqual([]);
+    }
+    const editor = setup({ widgets: true, focus: 28 });
+    await expect(editor.adapter.run(1, { op: 'press', origins, key: 'Backspace' })).resolves.toEqual({ ok: true, op: 'press' });
+  });
+
+  it('treats an element the document no longer lists as a secret field', async () => {
+    const t = setup({ widgets: true });
+    await snapshot(t);
+    const dom = t.page.dom;
+    let reads = 0;
+    // Each step reads the node on its own first, then the document: the page removes the field in between.
+    t.page.dom = () => {
+      const root = dom();
+      reads += 1;
+      const body = root.children?.[0]?.children?.[0];
+      if (reads % 2 === 0 && body) body.children = body.children?.filter((node) => node.backendNodeId !== 28);
+      return root;
+    };
+    await expect(t.adapter.run(1, { op: 'describe', origins, generation: 1, ref: 'e7' })).resolves.toMatchObject({ ok: true, sensitive: true, editable: false });
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e7', text: 'hi', submit: false })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
+    expect(t.inputs()).toEqual([]);
   });
 
   it('replaces the text of a field and submits with Enter when asked', async () => {
@@ -618,6 +696,14 @@ describe('CdpAdapter: screenshot', () => {
       { x: 16, y: 236, width: 208, height: 28 },
       { x: 16, y: 356, width: 208, height: 28 },
     ]);
+  });
+
+  it('blacks out a secret field built from divs, content-editable or not, and leaves an ordinary editor visible', async () => {
+    const t = setup({ widgets: true });
+    await expect(t.adapter.run(1, { op: 'screenshot', origins })).resolves.toMatchObject({ ok: true, op: 'screenshot' });
+    const measured = new Set(t.sent.filter((s) => s.method === 'DOM.getContentQuads').map((s) => s.params?.backendNodeId));
+    // The password field, the ad frame, the card field (its box covers the text inside it) and the one-time code.
+    expect([...measured].sort((a, b) => Number(a) - Number(b))).toEqual([6, 9, 31, 33]);
   });
 
   it('measures the boxes before and after the capture', async () => {
