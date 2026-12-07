@@ -169,12 +169,16 @@ sends later commands on that tab under that grant only; a tab no grant opened is
 Every `url` (requested and after navigation/redirect) must match a grant origin;
 otherwise `origin_not_granted`. `url` is required in the `open`, `navigate`,
 `snapshot`, `click`, `type`, `screenshot`, `webmcp_discover` and `webmcp_invoke` results; the Gateway withholds a
-result without it (`internal`). `chrome://`, `chrome-extension://`, the Chrome
-Web Store, `file:`, `data:`, `javascript:`, `about:` (except `about:blank` while
-opening) are always refused (`restricted_page`).
+result without it (`internal`). Only `http:` and `https:` pages are driven. Every
+other scheme (`chrome://`, `chrome-extension://`, `file:`, `data:`, `javascript:`,
+every `about:` page including `about:blank`), a URL with credentials, and the
+Chrome Web Store (`chromewebstore.google.com`, `chrome.google.com/webstore`) are
+always refused (`restricted_page`). A tab is opened directly on the granted URL,
+never on a blank page first.
 
 WebMCP actions run strictly in the top-level document's default **isolated content-script world**
-(`chrome.scripting.executeScript` with `frameIds: [0]`, after `lockLocalStorage()`) — never via
+(`chrome.scripting.executeScript` with `frameIds: [0]`, after `lockLocalStorage()`; the bundled
+`webmcp-runtime.js` file plus a fixed dispatcher that passes data only) — never via
 `chrome.debugger`, `world: "MAIN"`, or `Runtime.evaluate`. Every `webmcp_invoke` requires explicit
 per-action side-panel user confirmation (denied if no panel is open), re-verifies grant, origin,
 host permission, `generation`, and live canonical `schema_hash` after confirmation immediately
@@ -191,12 +195,16 @@ bumps it and stale refs fail with `stale_ref`. Password fields, hidden inputs an
 ## Error codes
 
 `permission_denied`, `device_offline`, `device_paused`, `device_unresponsive`,
-`no_grant`, `grant_expired`, `grant_revoked`, `origin_not_granted`, `capability_not_granted`,
+`no_grant`, `grant_expired`, `grant_revoked`, `origin_not_granted`, `origin_not_allowed`
+(reported by the device: a shared tab no longer shows its grant's origin), `capability_not_granted`,
 `unsupported_capability`, `restricted_page`, `tab_not_owned`, `tab_closed`,
 `stale_ref`, `element_not_found`, `element_not_interactable`, `sensitive_field`,
 `approval_denied`, `invalid_params`, `timeout`, `outcome_unknown`, `cancelled`,
 `busy` (another command holds the tab's single-writer lease), `debugger_unavailable`
 (advanced only), `internal`.
+
+The list is checked against the Gateway's declarations: `tests/contract-fixtures/connected-browser-relay-v1`
+(see [development.md](development.md#contract-sync)).
 
 ## Agent tool surface
 

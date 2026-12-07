@@ -221,24 +221,22 @@ Behind the `/api/extension/v1` guard chain, for the workspace the side panel cha
 | `POST /workspaces/{id}/browser/enable` `{}` (scope `browser`) | `{connected:true}` | 403 `admin_required` for members |
 | `POST /workspaces/{id}/browser/ticket` `{}` (scope `browser`, chat.use) | `{key, expires_at, ws_url}` | 409 `browser_disabled`, 403 (no chat.use), 503 `runtime_unavailable` (retried) |
 
-The ticket is fetched by the service worker before every socket and again a minute before `expires_at`; `ws_url` must be `wss://` (`ws://` only on loopback). The key is sent only as `token` in the `connect` frame and is never stored, put in panel state or logged. The extension requests the `browser` OAuth scope at sign-in; a session without it is asked to sign in again from the browser-use step. Policy acceptance is per person and kept in `storage.local` (`browserPolicy:<profile>`, not a secret).
+The ticket is fetched by the service worker before every socket and renewed before it expires: a minute before `expires_at`, but never earlier than half the ticket's lifetime or 30 seconds after it was issued. A running command delays the renewal until about 10 seconds before `expires_at`, and the socket is replaced only by a ticket that expires later; `ws_url` must be `wss://` (`ws://` only on loopback). The key is sent only as `token` in the `connect` frame and is never stored, put in panel state or logged. The extension requests the `browser` OAuth scope at sign-in; a session without it is asked to sign in again from the browser-use step. Policy acceptance is per person and kept in `storage.local` (`browserPolicy:<profile>`, not a secret).
 
 ## Backend status
 
-Already on Dewee `dev`: runtime SSE frames including `ui_action`, the UI action store with respond, appliers, human-actor gate and continuation, `GET /v1/auth/token/status`, and owner-bound API keys.
+Everything the extension depends on is merged into Dewee `dev`: runtime SSE frames including `ui_action`, the UI action store with respond, appliers, human-actor gate and continuation, `GET /v1/auth/token/status`, owner-bound API keys, and the pull requests below.
 
-The extension depends on these open Dewee pull requests. They target `dev`; stacked PRs are retargeted after their base merges.
-
-| Capability | Pull request | Notes |
+| Capability | Pull request (merged) | Notes |
 |---|---|---|
 | Workspace chat runtime: deltas, run registration for status/abort, busy guard, one terminal frame, serialized SSE writes | [dewee#1021](https://github.com/nextlevelbuilder/dewee/pull/1021) | Closes #991 and #1001 |
-| Gateway `/v1/extension/*` for personal API keys (streaming, abort, status, actions, CORS), tenant-scoped run lookups, a separate respond rate limit, `continuation_in_progress` vs `continuation_sent` | [dewee#1022](https://github.com/nextlevelbuilder/dewee/pull/1022) | Closes #956, #1036 and #1047; stacked on #1021 |
+| Gateway `/v1/extension/*` for personal API keys (streaming, abort, status, actions, CORS), tenant-scoped run lookups, a separate respond rate limit, `continuation_in_progress` vs `continuation_sent` | [dewee#1022](https://github.com/nextlevelbuilder/dewee/pull/1022) | Closes #956, #1036 and #1047 |
 | `credential_request` capability for non-setup agents, the kept `credential_policy_revoked` reason, and policy writes refused without a human actor | [dewee#1019](https://github.com/nextlevelbuilder/dewee/pull/1019) | Closes #958 and #1035 |
 | First-turn session visible to its owner during the run; a stopped run keeps the user turn in history, followed by an injected `[Stopped before replying]` marker | [dewee#1045](https://github.com/nextlevelbuilder/dewee/pull/1045) | Closes #1033 and #1034 |
 | Extension OAuth client (PKCE, rotation, revoke) and CCP BFF `/api/extension/v1/*` | [dewee#1014](https://github.com/nextlevelbuilder/dewee/pull/1014) | Closes #957 |
-| Own-session filter in the Gateway for the BFF sessions list | [dewee#1015](https://github.com/nextlevelbuilder/dewee/pull/1015) | Closes #992; stacked on #1014 |
+| Own-session filter in the Gateway for the BFF sessions list | [dewee#1015](https://github.com/nextlevelbuilder/dewee/pull/1015) | Closes #992 |
 | 160 KiB respond body cap on the browser route | [dewee#1011](https://github.com/nextlevelbuilder/dewee/pull/1011) | Closes #993 |
 | Tenant-scoped run lookups for status and abort | [dewee#1010](https://github.com/nextlevelbuilder/dewee/pull/1010) | Closes #1000 |
-| Key the router session-run index by tenant | [dewee#1028](https://github.com/nextlevelbuilder/dewee/pull/1028) | Closes #1008; stacked on #1021 |
-| Scope run-ID abort, scheduler session queues and activity by tenant | [dewee#1031](https://github.com/nextlevelbuilder/dewee/pull/1031) | Closes #1029; stacked on #1028 |
-| Scope the heartbeat busy check and throttle estimate by tenant; clear only the finishing run's activity | [dewee#1040](https://github.com/nextlevelbuilder/dewee/pull/1040) | Closes #1032; stacked on #1031 |
+| Key the router session-run index by tenant | [dewee#1028](https://github.com/nextlevelbuilder/dewee/pull/1028) | Closes #1008 |
+| Scope run-ID abort, scheduler session queues and activity by tenant | [dewee#1031](https://github.com/nextlevelbuilder/dewee/pull/1031) | Closes #1029 |
+| Scope the heartbeat busy check and throttle estimate by tenant; clear only the finishing run's activity | [dewee#1040](https://github.com/nextlevelbuilder/dewee/pull/1040) | Closes #1032 |
