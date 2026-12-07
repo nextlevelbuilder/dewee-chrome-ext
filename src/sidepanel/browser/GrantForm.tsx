@@ -15,23 +15,63 @@ import { checkOrigin, originPermissionPattern } from '@/shared/origin';
 const TTL_OPTIONS = [900, 3600, 14400, 28800] as const;
 type Ttl = (typeof TTL_OPTIONS)[number];
 
-/** Parses one site per line into exact origins, or explains the first problem. */
-export function parseOrigins(text: string, t: Translate): { ok: true; origins: string[] } | { ok: false; error: string } {
-  const lines = text
+type SiteCheck = { ok: true; typed: string; origin: string } | { ok: false; typed: string; reason: 'invalid' | 'restricted' };
+
+/** `scheme://host[:port]` with an optional trailing slash and nothing else. */
+const SITE_SHAPE = /^(https?):\/\/([^/?#@:[\]\\%\s]+)(:\d+)?\/?$/i;
+const NON_ASCII = /\P{ASCII}/u;
+
+function splitSites(text: string): string[] {
+  return text
     .split(/[\s,]+/)
     .map((line) => line.trim())
     .filter(Boolean);
+}
+
+/**
+ * One typed site as the exact origin the relay accepts. Only an international host is converted
+ * (to punycode, the form `URL.origin` gives); scheme, port and the absence of a path, query or
+ * fragment must be typed exactly, so no other spelling is quietly turned into a different site.
+ * Unicode that only spells an ASCII host or an IP address (full-width letters or digits) has no
+ * punycode label and stays refused, like its other non-canonical spellings.
+ */
+function checkSite(typed: string): SiteCheck {
+  const checked = checkOrigin(typed);
+  if (!checked.ok || !isExactOrigin(checked.origin)) return { ok: false, typed, reason: 'invalid' };
+  const host = new URL(checked.origin).hostname;
+  const shape = SITE_SHAPE.exec(typed);
+  const unicode = shape && NON_ASCII.test(shape[2]!) && host.split('.').some((label) => label.startsWith('xn--')) ? shape : null;
+  const written = unicode ? `${unicode[1]!.toLowerCase()}://${host}${unicode[3] ?? ''}` : typed.replace(/\/$/, '').toLowerCase();
+  if (written !== checked.origin) return { ok: false, typed, reason: 'invalid' };
+  if (isRestrictedUrl(checked.origin)) return { ok: false, typed, reason: 'restricted' };
+  return { ok: true, typed, origin: checked.origin };
+}
+
+/** Parses one site per line into exact origins, or explains the first problem. */
+export function parseOrigins(text: string, t: Translate): { ok: true; origins: string[] } | { ok: false; error: string } {
+  const lines = splitSites(text);
   if (!lines.length) return { ok: false, error: t('browser.allow.originsRequired') };
   const origins: string[] = [];
   for (const line of lines) {
-    const checked = checkOrigin(line);
-    // An exact site: no wildcard, path, query or fragment beyond an optional trailing slash.
-    if (!checked.ok || !isExactOrigin(checked.origin) || line.replace(/\/$/, '').toLowerCase() !== checked.origin.toLowerCase()) return { ok: false, error: t('browser.allow.originInvalid', { origin: line }) };
-    if (isRestrictedUrl(checked.origin)) return { ok: false, error: t('browser.allow.originRestricted', { origin: line }) };
-    if (!origins.includes(checked.origin)) origins.push(checked.origin);
+    const site = checkSite(line);
+    if (!site.ok) return { ok: false, error: t(site.reason === 'restricted' ? 'browser.allow.originRestricted' : 'browser.allow.originInvalid', { origin: line }) };
+    if (!origins.includes(site.origin)) origins.push(site.origin);
   }
   if (origins.length > GRANT_MAX_ORIGINS) return { ok: false, error: t('browser.allow.tooMany') };
   return { ok: true, origins };
+}
+
+/** Valid sites whose allowed origin is not spelled the way the person typed it, once per spelling. */
+export function rewrittenOrigins(text: string): { typed: string; origin: string }[] {
+  const seen = new Set<string>();
+  const rewritten: { typed: string; origin: string }[] = [];
+  for (const line of splitSites(text)) {
+    const site = checkSite(line);
+    if (!site.ok || seen.has(site.typed) || site.typed.replace(/\/$/, '') === site.origin) continue;
+    seen.add(site.typed);
+    rewritten.push({ typed: site.typed, origin: site.origin });
+  }
+  return rewritten;
 }
 
 export function GrantForm({ agents, call }: { agents: Agent[]; call(request: BrowserRequest): Promise<BackgroundResponse> }) {
@@ -44,6 +84,8 @@ export function GrantForm({ agents, call }: { agents: Agent[]; call(request: Bro
   const [ttl, setTtl] = useState<Ttl>(3600);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Shown while typing, before the click: a successful Allow clears the box.
+  const rewritten = rewrittenOrigins(originsText);
 
   const submit = async () => {
     setError(null);
@@ -126,13 +168,20 @@ export function GrantForm({ agents, call }: { agents: Agent[]; call(request: Bro
           placeholder="https://example.com"
           spellCheck={false}
           autoCapitalize="off"
-          aria-describedby={`${id}-origins-hint`}
+          aria-describedby={rewritten.length ? `${id}-origins-hint ${id}-origins-rewrites` : `${id}-origins-hint`}
           onChange={(event) => setOriginsText(event.target.value)}
         />
         <span className="muted small" id={`${id}-origins-hint`}>
           {t('browser.allow.originsHint')}
         </span>
       </label>
+      {rewritten.length ? (
+        <ul className="browser-origin-rewrites small" id={`${id}-origins-rewrites`}>
+          {rewritten.map(({ typed, origin }) => (
+            <li key={typed}>{t('browser.allow.originRewritten', { typed, origin })}</li>
+          ))}
+        </ul>
+      ) : null}
       <fieldset className="browser-fieldset">
         <legend className="small muted">{t('browser.allow.capability')}</legend>
         <label className="checkbox">
