@@ -225,7 +225,9 @@ The ticket is fetched by the service worker before every socket and renewed befo
 
 ## Backend status
 
-Everything the extension depends on is merged into Dewee `dev`: runtime SSE frames including `ui_action`, the UI action store with respond, appliers, human-actor gate and continuation, `GET /v1/auth/token/status`, owner-bound API keys, and the pull requests below.
+Already on Dewee `dev`: runtime SSE frames including `ui_action`, the UI action store with respond, appliers, human-actor gate and continuation, `GET /v1/auth/token/status`, and owner-bound API keys.
+
+The pull requests below, which the extension depends on, are all merged into Dewee `dev`.
 
 | Capability | Pull request (merged) | Notes |
 |---|---|---|
