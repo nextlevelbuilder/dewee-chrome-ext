@@ -193,7 +193,7 @@ for the `generation` they came from; a navigation or reload bumps it and stale r
 fail with `stale_ref`. Each ref also remembers the element it named (role, name, whether it takes text, whether it is a sensitive field, and the origin of its frame): a
 ref whose element was replaced by a different one fails with `stale_ref` on its own, and the
 generation is bumped only when more than 60% of the elements the last snapshot named are gone, so a
-feed or chat that keeps adding content elsewhere no longer invalidates every ref. A ref exists, and its element is remembered, only from the moment a
+feed or chat that keeps adding content elsewhere no longer invalidates every ref. In Standard mode a ref exists, and its element is remembered, only from the moment a
 snapshot prints its line: an element that a snapshot read but did not print (`read` or `outline`
 mode, off screen with `viewport_only`, cut for `max_chars`) gets no ref, and one that already has a
 ref keeps the element it was last printed with, so the ref still fails with `stale_ref` if the page

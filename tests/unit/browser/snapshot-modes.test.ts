@@ -360,9 +360,12 @@ describe('a ref stands for what a snapshot last showed', () => {
       if (!response.ok || response.op !== 'snapshot') throw new Error('snapshot failed');
       return response.text;
     };
-    const ref = refOf(v1(200_000), 'button "More options"');
+    const whole = v1(200_000);
+    const ref = refOf(whole, 'button "More options"');
     reuse();
-    const text = v1(2000);
+    // Just short enough that the button's own line is the first one left out.
+    const text = v1(whole.indexOf(`[${ref}] `) + 33);
+    expect(text).toContain('checkbox "Newsletter"');
     expect(text).toMatch(/… \(truncated\)$/);
     expect(text).not.toContain('Delete account');
     expect(click(ref)).toEqual(stale);
