@@ -44,6 +44,8 @@ interface PageOptions {
   secrets?: boolean;
   /** The same-site frame runs out of process: Chrome returns no document for it. */
   innerOutOfProcess?: boolean;
+  /** A plain text field (node 23) in the same-site frame. */
+  innerField?: boolean;
   /** Extra password fields in the main document. */
   passwords?: number;
   /**
@@ -100,7 +102,7 @@ function page(options: PageOptions = {}) {
     if (!x) return undefined;
     return { root: 300 + x.n, nodes: [ax(`x${x.n}`, 'RootWebArea', '', 300 + x.n, { childIds: [`b${x.n}`] }), ax(`b${x.n}`, 'generic', 'Draft', 500 + x.n, { parentId: `x${x.n}` })] };
   };
-  const innerChildren = [el(21, 'BUTTON'), ...(options.secrets ? [el(22, 'INPUT', ['type', 'password', 'name', 'pin'])] : []), ...extraOwners('F2')];
+  const innerChildren = [el(21, 'BUTTON'), ...(options.secrets ? [el(22, 'INPUT', ['type', 'password', 'name', 'pin'])] : []), ...(options.innerField ? [el(23, 'INPUT', ['type', 'text', 'name', 'coupon'])] : []), ...extraOwners('F2')];
   const extraPasswords = Array.from({ length: options.passwords ?? 0 }, (_, i) => el(1000 + i, 'INPUT', ['type', 'password']));
   const adPlacement = options.ad ?? 'iframe';
   const adFrame = () => el(9, 'IFRAME', ['title', 'Ad'], { frameId: 'F3' });
@@ -181,9 +183,10 @@ function page(options: PageOptions = {}) {
       : []),
   ];
   const inner: AXNode[] = [
-    ax('100', 'RootWebArea', 'Coupons', 20, { childIds: ['101', ...(options.secrets ? ['102'] : [])] }),
+    ax('100', 'RootWebArea', 'Coupons', 20, { childIds: ['101', ...(options.secrets ? ['102'] : []), ...(options.innerField ? ['103'] : [])] }),
     ax('101', 'button', 'Apply coupon', 21, { parentId: '100' }),
     ...(options.secrets ? [ax('102', 'textbox', 'PIN', 22, { parentId: '100' })] : []),
+    ...(options.innerField ? [ax('103', 'textbox', 'Coupon code', 23, { parentId: '100' })] : []),
   ];
   return { frames, dom, main, inner, editor, extraTree, extraAx };
 }
@@ -725,6 +728,23 @@ describe('CdpAdapter: click, type and press', () => {
     expect(t.adapter.isDispatching(1)).toBe(true);
     t.setNow(hooks.now + DISPATCH_GRACE_MS + 1);
     expect(t.adapter.isDispatching(1)).toBe(false);
+  });
+
+  it('takes the focus it moves into a same-site frame for its own, not for the person stepping into the frame', async () => {
+    const during: Array<[string, boolean]> = [];
+    const hooks = { adapter: null as CdpAdapter | null };
+    const t = setup({ innerField: true, onSend: (method) => during.push([method, hooks.adapter?.isDispatching(1) ?? false]) });
+    hooks.adapter = t.adapter;
+    const { text } = await snapshot(t);
+    const ref = (name: string) => text.split('\n').find((line) => line.includes(`"${name}"`))?.match(/\[(e\d+)\]/)?.[1] ?? '';
+    await t.adapter.run(1, { op: 'type', origins, generation: 1, ref: ref('Coupon code'), text: 'SAVE10', submit: false });
+    expect(during.filter(([method]) => method === 'DOM.focus')).toEqual([['DOM.focus', true]]);
+
+    // Focus set in the top document moves nothing between frames: the person's input still counts there.
+    during.length = 0;
+    t.setNow(1_000_000);
+    await t.adapter.run(1, { op: 'type', origins, generation: 1, ref: ref('Email'), text: 'ada', submit: false });
+    expect(during.filter(([method]) => method === 'DOM.focus')).toEqual([['DOM.focus', false]]);
   });
 
   it('sends no key to a secret field in a shadow root or in a granted frame', async () => {

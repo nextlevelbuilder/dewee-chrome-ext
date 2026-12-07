@@ -45,6 +45,31 @@ describe('runtime message routing', () => {
     expect(handled).not.toHaveBeenCalled();
   });
 
+  it('passes the input notice from a child frame of the tab too, and nothing else from it', async () => {
+    const input = vi.spyOn(BrowserSession.prototype, 'onUserInput').mockImplementation(() => undefined);
+    const stop = vi.spyOn(BrowserSession.prototype, 'onPageStop').mockImplementation(() => undefined);
+    const frame = pageSender({ frameId: 4, url: 'https://pay.example.net/card' });
+    expect(onRuntimeMessage({ type: 'browser.userInput' }, frame, vi.fn())).toBe(false);
+    expect(input).toHaveBeenCalledWith(7);
+
+    // The notice has no fields: anything added to it is not a notice.
+    input.mockClear();
+    const sendResponse = vi.fn();
+    expect(onRuntimeMessage({ type: 'browser.userInput', text: 'typed' }, frame, sendResponse)).toBe(true);
+    expect(onRuntimeMessage({ type: 'browser.pageStop' }, frame, sendResponse)).toBe(true);
+    await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledTimes(2));
+    expect(sendResponse).toHaveBeenCalledWith({ ok: false, code: 'forbidden' });
+    expect(input).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('takes no input notice from an extension page or another extension', async () => {
+    const input = vi.spyOn(BrowserSession.prototype, 'onUserInput').mockImplementation(() => undefined);
+    onRuntimeMessage({ type: 'browser.userInput' }, panelSender(), vi.fn());
+    onRuntimeMessage({ type: 'browser.userInput' }, pageSender({ id: 'another-extension' }), vi.fn());
+    expect(input).not.toHaveBeenCalled();
+  });
+
   it('passes Stop from the in-page frame of a tab to the session only', () => {
     const stop = vi.spyOn(BrowserSession.prototype, 'onPageStop').mockImplementation(() => undefined);
     const handled = vi.spyOn(BrowserSession.prototype, 'handleRequest');

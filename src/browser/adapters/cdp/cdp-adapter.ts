@@ -56,6 +56,11 @@ interface RefTarget {
   container?: boolean;
 }
 
+/** A ref looked up for an action, with whether its element sits in a child frame of the page. */
+interface ActionTarget extends RefTarget {
+  childFrame: boolean;
+}
+
 interface TabRefs {
   generation: number;
   next: number;
@@ -329,6 +334,9 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         if (dom === undefined || isSensitiveNode(dom, nameOf(ax))) return fail('sensitive_field');
         if (!isEditableNode(dom)) return fail('element_not_interactable');
         await this.reachable(tabId, target);
+        // Focusing a field in a same-site frame moves focus out of the top document; the input
+        // watcher must not take that for the person stepping into the frame.
+        if (target.childFrame) this.dispatching.set(tabId, this.now() + DISPATCH_GRACE_MS);
         await this.send(tabId, 'DOM.focus', { backendNodeId: target.backend });
         // A focus handler may have moved focus (to a password field, say): type only into the element itself.
         await this.expectFocus(tabId, request.origins, target, dom);
@@ -397,7 +405,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   }
 
   /** Resolves a ref of this generation and checks the page and the element's frame are in the grant. */
-  private async target(tabId: number, origins: string[], generation: number, ref: string): Promise<RefTarget> {
+  private async target(tabId: number, origins: string[], generation: number, ref: string): Promise<ActionTarget> {
     const state = this.refs.get(tabId);
     if (!state || state.generation !== generation) throw new CdpFailure('stale_ref', false);
     const target = state.byRef.get(ref);
@@ -408,7 +416,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     if (!origins.includes(frames.origins.get(frames.main) ?? '')) throw new CdpFailure('origin_not_granted', false);
     // The frame the element lives in must still exist and still show a granted origin.
     if (!origins.includes(frames.origins.get(target.frame) ?? '')) throw new CdpFailure('origin_not_granted', false);
-    return target;
+    return { ...target, childFrame: target.frame !== frames.main };
   }
 
   private async frames(tabId: number): Promise<Frames> {

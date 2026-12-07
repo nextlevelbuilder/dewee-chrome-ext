@@ -14,12 +14,12 @@ import { QUICK_PORT } from '@/protocol/quick-port';
 import { SETTINGS_KEY } from '@/shared/settings';
 import { onAskMenuClicked, syncAskMenu } from './ask-context-menu';
 import { connectQuickPort, forgetQuickTab } from './ask-quick-runner';
-import { handleAskActionsList, handleAskOpenOptions, handleAskOpenSidePanel, handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, lockLocalStorage, syncAskScript } from './ask-selection';
+import { handleAskActionsList, handleAskOpenOptions, handleAskOpenSidePanel, handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebFrame, isFromWebPage, lockLocalStorage, syncAskScript } from './ask-selection';
 import { BADGE_ALARM, refreshPendingBadge } from './pending-badge';
 import { authorizationFor, renewFor, signIn, signOut } from './token-manager';
 
 const browserSession = new BrowserSession();
-/** Sent by the bundled watcher in an owned tab when the person clicks or types there. */
+/** Sent by the bundled watcher in an owned tab when the person clicks or types there, in any of its frames. */
 const userInputSchema = z.object({ type: z.literal('browser.userInput') }).strict();
 /** Sent by the in-page indicator of a controlled tab: the person's Pause or Stop, and "is this tab still controlled?". */
 const pageStopSchema = z.object({ type: z.literal(PAGE_STOP) }).strict();
@@ -64,15 +64,20 @@ async function handle(message: unknown, sender: chrome.runtime.MessageSender): P
 /**
  * Routes one `runtime.onMessage` message. A web page's content script may only send `ask.selection`,
  * `ask.openSidePanelWithContext`, `ask.openOptions`, the two read-only `ask.position` and
- * `ask.actions.list` requests, the owned-tab input notice, or the in-page indicator's Pause, Stop
- * and "still controlled?" (answered only with yes or no); it never reaches the auth or
- * `browser.*` handlers. Returns true when `sendResponse` will be called later.
+ * `ask.actions.list` requests, the owned-tab input notice (the only message a child frame may
+ * send), or the in-page indicator's Pause, Stop and "still controlled?" (answered only with yes or
+ * no); it never reaches the auth or `browser.*` handlers. Returns true when `sendResponse` will be
+ * called later.
  */
 export function onRuntimeMessage(message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: BackgroundResponse) => void): boolean {
+  // The input notice carries no data and may come from any frame of the tab: the person typing in
+  // an embedded frame of an agent tab takes the tab back too. The session ignores tabs it does not own.
+  if (isFromWebFrame(sender) && userInputSchema.safeParse(message).success) {
+    if (sender.tab.id !== undefined) browserSession.onUserInput(sender.tab.id);
+    return false;
+  }
   if (isFromWebPage(sender)) {
-    if (userInputSchema.safeParse(message).success) {
-      if (sender.tab.id !== undefined) browserSession.onUserInput(sender.tab.id);
-    } else if (pageStopSchema.safeParse(message).success) {
+    if (pageStopSchema.safeParse(message).success) {
       if (sender.tab.id !== undefined) browserSession.onPageStop(sender.tab.id);
     } else if (pagePauseSchema.safeParse(message).success) {
       if (sender.tab.id !== undefined) browserSession.onPagePause(sender.tab.id);

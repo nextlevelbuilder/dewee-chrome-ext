@@ -69,6 +69,11 @@ export function isFromWebPage(sender: chrome.runtime.MessageSender): sender is c
   return frameType ? frameType === 'outermost_frame' : sender.frameId === 0;
 }
 
+/** A message sent by a content script in any frame of a tab's web page, child frames included. */
+export function isFromWebFrame(sender: chrome.runtime.MessageSender): sender is chrome.runtime.MessageSender & { tab: chrome.tabs.Tab } {
+  return sender.id === browser.runtime.id && !!sender.tab && !!sender.url && !isFromExtensionPage(sender);
+}
+
 /**
  * Handles the button click from a web page. The panel must open while the click still counts as a
  * user gesture, so `sidePanel.open` runs before anything is awaited; the draft is saved after.

@@ -26,7 +26,8 @@
 import { TYPED_VALUE_MAX } from './limits';
 import type { PressKey } from './protocol';
 import { editorText, replaceEditableText, setValue } from './editable-write';
-import { OVERLAY_SLOT, type Box } from './indicator/overlay-view';
+import type { Box } from './indicator/overlay-view';
+import { markAgentInput, watchInput } from './input-watch';
 import { isHighRiskTarget, riskRole } from './risk';
 import { isEditableField } from './sensitive';
 import { isSecretField, isSensitive, isTextEntry } from './sensitive-dom';
@@ -650,6 +651,8 @@ export function pageRun(request: PageRequest, byPerson: (event: Event) => boolea
 
   try {
     if (!topGranted()) return { ok: false, code: 'origin_not_granted' };
+    // Focus this step moves into a same-site frame is the agent's, not the person taking the tab back.
+    if (request.op === 'click' || request.op === 'clickOrDescribe' || request.op === 'type' || request.op === 'press') markAgentInput();
     switch (request.op) {
       case 'snapshot':
         if (request.mode === undefined) return snapshot(request.generation, request.maxChars);
@@ -772,24 +775,7 @@ export function pageRun(request: PageRequest, byPerson: (event: Event) => boolea
         return { ok: true, op: 'findText', found: text.includes(request.text) };
       }
       case 'watch': {
-        // Clicks and key presses made by the person (trusted events only; the executor's own events
-        // are synthetic) stop the agent's current command in this tab.
-        const WATCH_KEY = '__deweeBrowserWatch';
-        if (!holder[WATCH_KEY]) {
-          holder[WATCH_KEY] = true;
-          let last = 0;
-          const notify = (event: Event) => {
-            if (!byPerson(event) || Date.now() - last < 500) return;
-            // Pause and Stop on the extension's own indicator are the person's choice, not a takeover
-            // (its host is compared by identity, which a page cannot imitate).
-            const indicator = (holder[OVERLAY_SLOT] as { host?: Element } | undefined)?.host;
-            if (indicator && event.target === indicator) return;
-            last = Date.now();
-            void chrome.runtime.sendMessage({ type: 'browser.userInput' }).catch(() => undefined);
-          };
-          window.addEventListener('pointerdown', notify, true);
-          window.addEventListener('keydown', notify, true);
-        }
+        watchInput(request.origins, byPerson);
         return { ok: true, op: 'watch' };
       }
     }

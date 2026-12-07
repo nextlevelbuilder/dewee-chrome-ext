@@ -10,6 +10,7 @@ import { browser } from 'wxt/browser';
 import { lockLocalStorage } from '@/background/ask-selection';
 import { patternCoversExactHost } from '@/shared/origin';
 import type { DriverRequest, DriverResponse, PageDriver } from './adapters/page-driver';
+import { watchInput } from './input-watch';
 import { dispatchRuntime, isRuntimeMissing, RUNTIME_FILES, RUNTIME_SLOT, type RuntimeName } from './page-runtime';
 
 export interface TabInfo {
@@ -40,7 +41,7 @@ const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'clickOrDe
 
 /**
  * Calls a bundled page script in the tab's top frame, in Chrome's default ISOLATED world (never
- * `world: "MAIN"`, never `chrome.debugger`). The script file is loaded the first time a document
+ * `world: "MAIN"`, never `chrome.debugger`). Only the person-input watcher also runs in child frames. The script file is loaded the first time a document
  * is asked for it; a document that already has it answers in one call. With `load` false a document
  * without the script is left without it, and the answer is the "missing" one.
  */
@@ -51,6 +52,16 @@ export async function callRuntime(tabId: number, name: RuntimeName, request: unk
   if (!isRuntimeMissing(first) || !load) return first;
   await chrome.scripting.executeScript({ target, files: [RUNTIME_FILES[name]] });
   return call();
+}
+
+/**
+ * Installs the person-input watcher in the child frames of an agent tab (best effort). Chrome runs
+ * it only in frames the extension has site access to, and the watcher installs itself only where
+ * the frame's own origin is in the grant; any other frame is covered by the focus check of the
+ * frame around it (see input-watch.ts). It reads nothing from the page.
+ */
+async function watchChildFrames(tabId: number, origins: string[]): Promise<void> {
+  await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: watchInput, args: [origins] }).catch(() => undefined);
 }
 
 /** Runs one request through the bundled page script (the Standard adapter). */
@@ -67,7 +78,9 @@ export async function runPageScript(tabId: number, request: DriverRequest): Prom
     const result = await callRuntime(tabId, name, request);
     // The document changed between loading the script and calling it: the request never ran.
     if (isRuntimeMissing(result)) return { ok: false, code: 'internal' };
-    return (result as DriverResponse | undefined) ?? { ok: false, code: 'internal', ...unknown };
+    const response = (result as DriverResponse | undefined) ?? { ok: false, code: 'internal', ...unknown };
+    if (request.op === 'watch' && response.ok) await watchChildFrames(tabId, request.origins);
+    return response;
   } catch {
     // Chrome refuses injection into pages without host access (or restricted pages), or the tab went away.
     return { ok: false, code: 'origin_not_granted', ...unknown };
