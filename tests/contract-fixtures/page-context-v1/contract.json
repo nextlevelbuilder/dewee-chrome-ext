@@ -1,0 +1,36 @@
+{
+  "versions": [
+    1
+  ],
+  "limits": {
+    "encoded_bytes": 65536,
+    "url_bytes": 2048,
+    "title_chars": 300,
+    "description_chars": 1000,
+    "selection_chars": 2000,
+    "content_chars": 12000
+  },
+  "content_formats": [
+    "text",
+    "markdown"
+  ],
+  "reasons": [
+    "page_context_invalid",
+    "page_context_unsupported"
+  ],
+  "example": {
+    "version": 1,
+    "url": "https://shop.example/products/blue-mug?ref=home",
+    "title": "Blue mug — Shop",
+    "description": "Hand-made ceramic mug",
+    "captured_at": "2026-11-08T07:00:00Z",
+    "selection": "Ships in 3–5 days",
+    "content": {
+      "format": "markdown",
+      "text": "# Blue mug\nPrice: 12 USD …",
+      "truncated": true
+    },
+    "source": "embedded_webchat",
+    "trust_level": "untrusted"
+  }
+}

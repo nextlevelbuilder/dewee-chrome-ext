@@ -1225,3 +1225,48 @@
     animation: none;
   }
 }
+
+/* Which page goes with the next message, above the composer. */
+.page-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 12px 0;
+  min-width: 0;
+}
+.page-context-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.page-context-label {
+  font-size: 12px;
+  min-width: 0;
+}
+.page-context-detail {
+  width: 100%;
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+.page-context-fields {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 0;
+}
+.page-context-fields dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.page-context-text {
+  max-height: 180px;
+  overflow: auto;
+}
+.page-attached {
+  margin: 2px 0 0;
+}

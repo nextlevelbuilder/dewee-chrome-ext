@@ -1,6 +1,6 @@
 # Dewee Chrome Extension privacy policy
 
-Last updated: 1 November 2026
+Last updated: 8 December 2026
 
 This policy covers the Dewee Chrome extension ("the extension"). The Dewee service you connect it to is covered by the
 [Dewee privacy policy](https://dewee.sh/privacy).
@@ -21,7 +21,10 @@ share your data.
 | Text you typed in the chat box and have not sent yet | Never, until you press Send | Nowhere | `chrome.storage.session` (cleared when the browser closes), per conversation; removed when you send it or sign out |
 | Values you type into a credential card (for example an API key an agent asks for) | When you submit the card | Only that card's answer endpoint on your Dewee server | Not stored; kept only in the form until it is sent |
 | Text you select on a page, with that page's title and address ("Ask Dewee", off by default) | Only when you press Ask Dewee and then Send | Your Dewee server, as a chat message | A draft in `chrome.storage.session` until you send or discard it |
+| Visible text of the page you are viewing, with its title and address ("Attach the page you are viewing", off by default) | Only for a page you chose (the tab you opened Dewee on, a page you pressed "Use this page" for, or a site you allowed), and only with a message you send. You can preview and remove it first | Your Dewee server, in that one chat request, after text that looks like a password, key, token or card number is removed | Not stored: kept in the side panel's memory until the tab changes or the panel closes. The list of sites you allowed is kept in `chrome.storage.local` |
 | Page content of tabs an agent operates ("connected browser", off by default) | Only for tabs the agent opened on sites you granted, or the one tab you shared, while the grant is valid | Your Dewee server, so the agent can read and act on the page | Device id, grants, pause state and, on Dewee Cloud, when you accepted the browser-use policy in `chrome.storage.local`, filed under your profile, Dewee user id and workspace; tab list in `chrome.storage.session` |
+
+Attaching the page never reads form fields, what you typed, passwords, hidden content, frames or your other tabs.
 
 The connected browser never reads your other tabs. Password, payment and one-time-code field values are never read
 out, and the agent cannot type into those fields. Actions that look like submit, publish, delete or payment ask you
@@ -34,16 +37,17 @@ first. You can pause, stop or revoke access in the side panel at any time.
 - `identity`: opens the Dewee Cloud sign-in page.
 - `alarms`: refreshes the pending-request badge and sign-in tokens in the background.
 - `tabGroups`: names and colours the "Dewee AI" group that holds the tabs an agent opened, so you can see them on the tab strip.
-- `activeTab`: lets the side panel see the address of the tab in front when you open Dewee, so it can offer "Let the agent use this tab". Nothing is read until you press it.
+- `activeTab`: lets the side panel see the address of the tab in front when you open Dewee, so it can offer "Let the agent use this tab". Nothing is read until you press it, unless you turned on "Attach the page you are viewing", which reads the visible text of that tab.
 - `scripting`: runs the extension's own bundled script, only in tabs an approved agent opened on sites you granted or the tab you shared, and
-  for the optional Ask Dewee button. The extension does not run code it receives from the network.
+  in the page you chose to attach, and for the optional Ask Dewee button. The extension does not run code it receives from the network.
 - Site access is optional and asked for one site at a time: your Dewee server, the sites you grant to the connected
-  browser, and all `https` sites only if you turn on Ask Dewee.
+  browser, a site you choose to always attach, and all `https` sites only if you turn on Ask Dewee.
 
 ## Your choices
 
 - Sign out or remove a profile in Settings to delete its credential from the browser.
-- Turn Ask Dewee and the connected browser on or off in Settings and the side panel; revoke a site grant at any time.
+- Turn Ask Dewee, attaching the page and the connected browser on or off in Settings and the side panel; revoke a site grant at any time.
+- Remove the page from a message before you send it, and remove a site you allowed for attaching in Settings.
 - Remove the extension to delete everything it stored in the browser.
 - To access or delete data held by the Dewee service, see the [Dewee privacy policy](https://dewee.sh/privacy).
 

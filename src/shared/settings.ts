@@ -80,8 +80,12 @@ const settingsSchema = z.object({
       askButtonPosition: z.enum(ASK_BUTTON_POSITIONS).catch('auto').default('auto'),
       /** Offer "Ask Dewee" inside text fields too, never in sensitive ones. */
       askInEditable: z.boolean().default(false),
+      /** Attach the page in the tab in front to messages the person sends (needs a server that accepts it). Off: no tab is read. */
+      pageContext: z.boolean().default(false),
+      /** Origins whose pages may always be attached while `pageContext` is on; any other page is asked about. */
+      pageContextSites: z.array(z.string().max(300)).max(200).catch([]).default([]),
     })
-    .default({ theme: 'system', locale: 'auto', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false }),
+    .default({ theme: 'system', locale: 'auto', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false, pageContext: false, pageContextSites: [] }),
   quickActions: storedQuickActions,
 });
 export type Settings = z.infer<typeof settingsSchema>;

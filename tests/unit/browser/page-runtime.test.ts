@@ -44,7 +44,7 @@ describe('dispatchRuntime', () => {
 
 describe('bundled page scripts', () => {
   it('names one extension file per runtime', () => {
-    expect(RUNTIME_FILES).toEqual({ page: 'page-runtime.js', webmcp: 'webmcp-runtime.js' });
+    expect(RUNTIME_FILES).toEqual({ page: 'page-runtime.js', webmcp: 'webmcp-runtime.js', context: 'page-context-runtime.js' });
   });
 
   it('page-runtime registers the page script, reached through the dispatcher', () => {

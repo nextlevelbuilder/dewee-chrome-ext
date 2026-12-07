@@ -5,6 +5,7 @@
  */
 import type { Continuation, HistoryMessage } from '@/api/schemas';
 import type { ChatEvent, MediaItem, RecoveryAction, RecoveryCode } from '@/protocol/chat-events';
+import type { PageContextEnvelope } from '@/protocol/page-context';
 import type { UiActionCard } from '@/protocol/ui-action';
 import { formatToolInput, formatToolText } from './tool-detail';
 
@@ -39,6 +40,13 @@ export interface ChatMessage {
   media?: MediaItem[];
   /** User text that can be re-sent from the error state. */
   retryText?: string;
+  /**
+   * The page attachment that went with `retryText`, frozen when it was first sent. Memory only: it
+   * goes out again with "Send again" only while the person still allows that page.
+   */
+  retryPageContext?: PageContextEnvelope;
+  /** A user message that carried a page attachment: where it was from, never its text. */
+  page?: AttachedPage;
   /** A card continuation not proven delivered; the Gateway sends each at most once, so "Continue" is safe. */
   retryContinuation?: Continuation;
   /**
@@ -58,6 +66,16 @@ export const MEDIA_MAX_ITEMS = 20;
 
 /** `injected_kind` of the assistant turn stored after a user turn whose run was stopped before any reply. */
 export const INJECTED_KIND_STOPPED_TURN = 'stopped_turn';
+
+/** What the transcript says about a page attachment. */
+export interface AttachedPage {
+  host: string;
+  title?: string;
+}
+
+export function attachedPage(envelope: PageContextEnvelope): AttachedPage {
+  return { host: new URL(envelope.url).host, ...(envelope.title ? { title: envelope.title } : {}) };
+}
 
 export type ChatPhase = 'idle' | 'loading' | 'streaming' | 'reconciling';
 
@@ -90,7 +108,7 @@ export type ChatAction =
   | { type: 'history'; messages: HistoryMessage[]; sessionKey?: string }
   | { type: 'older' }
   | { type: 'loadFailed'; message: string }
-  | { type: 'send'; text?: string; localId: string }
+  | { type: 'send'; text?: string; localId: string; page?: AttachedPage }
   | { type: 'event'; event: ChatEvent }
   | {
       type: 'streamFailed';
@@ -98,6 +116,7 @@ export type ChatAction =
       message: string;
       reconcile: boolean;
       retryText?: string;
+      retryPageContext?: PageContextEnvelope;
       retryContinuation?: Continuation;
       recover?: 'reload' | 'sessions';
       retryAfterSeconds?: number;
@@ -256,8 +275,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, phase: 'idle', loadError: action.message };
     case 'send': {
       // A new send supersedes an earlier "Send again"; reload and "Continue" actions stay.
-      const messages = state.messages.map((m) => (m.retryText ? { ...m, retryText: undefined } : m));
-      if (action.text !== undefined) messages.push({ id: action.localId, role: 'user', content: action.text });
+      const messages = state.messages.map((m) => (m.retryText ? { ...m, retryText: undefined, retryPageContext: undefined } : m));
+      if (action.text !== undefined) messages.push({ id: action.localId, role: 'user', content: action.text, ...(action.page ? { page: action.page } : {}) });
       messages.push({ id: `${action.localId}-reply`, role: 'assistant', content: '', streaming: true });
       return { ...state, messages, phase: 'streaming', loadError: undefined };
     }
@@ -273,6 +292,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         activity: undefined,
         error: { code: action.code, message: action.message, retryAfterSeconds: action.retryAfterSeconds },
         retryText: action.reconcile ? undefined : action.retryText,
+        retryPageContext: action.reconcile || !action.retryText ? undefined : action.retryPageContext,
         retryContinuation: action.reconcile ? undefined : action.retryContinuation,
         recover: action.reconcile ? undefined : action.recover,
         local: action.local || undefined,
@@ -291,6 +311,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         local: true,
         error: { code: action.code, message: action.message },
         retryText: undefined,
+        retryPageContext: undefined,
         retryContinuation: action.continuation,
         recover: action.continuation ? undefined : 'reload',
       };

@@ -65,13 +65,19 @@ export function useWorkspaces(client: DeweeClient | null, onAuthError: (e: Dewee
   return useLoad<Workspace[]>(client, '', client ? () => client.workspaces() : null, onAuthError);
 }
 
+export interface AgentDirectory {
+  agents: Agent[];
+  /** Page-context envelope versions this workspace accepts on `chat/stream`; empty when it accepts none. */
+  pageContextVersions: number[];
+}
+
 export function useAgents(client: DeweeClient | null, workspaceId: string | undefined, onAuthError: (e: DeweeApiError) => void) {
-  return useLoad<Agent[]>(
+  return useLoad<AgentDirectory>(
     client,
     workspaceId ?? '',
     client && workspaceId ? async () => {
       const result = await client.agents(workspaceId);
-      return sortAgents(result.agents, result.super_agent_key ?? SUPER_AGENT_KEY);
+      return { agents: sortAgents(result.agents, result.super_agent_key ?? SUPER_AGENT_KEY), pageContextVersions: result.page_context_versions ?? [] };
     } : null,
     onAuthError,
   );

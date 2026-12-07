@@ -7,6 +7,7 @@
  * `background_unavailable`. Messages never contain request bodies or credentials.
  */
 import { z } from 'zod';
+import { PAGE_CONTEXT_REASONS } from '@/protocol/page-context';
 
 export type ErrorKind = 'auth' | 'forbidden' | 'not_found' | 'conflict' | 'rate_limited' | 'invalid' | 'server' | 'network';
 
@@ -55,7 +56,7 @@ const envelope = z.object({
 const detailsReason = z.object({ reason: z.string() });
 
 /** `error.details.reason` values that name the refusal more precisely than `error.code`. */
-const specificReasons = new Set(['credential_policy_revoked']);
+const specificReasons = new Set<string>(['credential_policy_revoked', ...PAGE_CONTEXT_REASONS]);
 
 const statusCodes: Record<number, string> = {
   400: 'invalid_request',

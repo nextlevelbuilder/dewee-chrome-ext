@@ -22,6 +22,7 @@ First MVP of the Dewee Chrome extension.
 - Browser control: "Add current page" in the allow form; "+1 hour" for a grant; the line of a tab an agent uses brings that tab to the front; a "Share with the agent" chip next to the composer; one status line per agent when several work at once.
 - Browser control: when an agent reaches a step only you can do (a password, payment or code field today; a sign-in or CAPTCHA once the relay reports `human_step_required`), a "Your turn" card offers "Open tab" and "I'm done — Continue".
 - Dewee Cloud: the drawer shows the device, the access you gave and, in the Advanced build, the Advanced mode section.
+- "Attach the page you are viewing" (off by default): the side panel can send the visible text of the page you chose with a message, so the agent can answer about it. You see and can remove what is attached before sending; form fields, typed text, passwords, hidden content, frames and other tabs are never read, and nothing is stored. It stays dormant until the Dewee server accepts page content on the Extension API ([dewee#3853](https://github.com/nextlevelbuilder/dewee/issues/3853)). See [docs/page-context-threat-model.md](docs/page-context-threat-model.md).
 
 ### Changed
 
