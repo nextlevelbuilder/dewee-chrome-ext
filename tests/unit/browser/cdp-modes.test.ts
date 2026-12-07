@@ -64,9 +64,10 @@ function describe_(state: PageState) {
       ]),
     ],
   };
-  const row = (id: number, name: string): AXNode[] => [
-    ax(`${id}`, 'row', '', id, [`${id + 1}`, `${id + 2}`, `${id + 3}`]),
-    ax(`${id + 1}`, 'cell', name, id + 1, [`${id + 5}`]),
+  // Chrome takes a table without header cells for layout and names its rows and cells accordingly.
+  const row = (id: number, name: string, layout = false): AXNode[] => [
+    ax(`${id}`, layout ? 'LayoutTableRow' : 'row', '', id, [`${id + 1}`, `${id + 2}`, `${id + 3}`]),
+    ax(`${id + 1}`, layout ? 'LayoutTableCell' : 'cell', name, id + 1, [`${id + 5}`]),
     ax(`${id + 5}`, 'StaticText', name, undefined),
     ax(`${id + 2}`, 'button', 'Edit', id + 2),
     ax(`${id + 3}`, 'button', '', id + 3),
@@ -80,7 +81,7 @@ function describe_(state: PageState) {
     ax('21', 'heading', 'Open invoices', 21, [], { properties: [{ name: 'level', value: { type: 'integer', value: 1 } }] }),
     ...paragraphIds.flatMap((id) => [ax(`${id}`, 'paragraph', '', id, [`${id + 1}`]), ax(`${id + 1}`, 'StaticText', paragraph, undefined)]),
     ...row(30, 'Invoice #1041'),
-    ...row(40, 'Invoice #1042'),
+    ...row(40, 'Invoice #1042', true),
     ax('50', 'textbox', 'Password', 50, [], { value: { type: 'string', value: SECRET } }),
     ax('51', 'textbox', 'Email', 51, [], { value: { type: 'string', value: state.email }, properties: [prop('required', true)] }),
     ax('52', 'textbox', 'Mã OTP', 52, [], { value: { type: 'string', value: '492817' } }),

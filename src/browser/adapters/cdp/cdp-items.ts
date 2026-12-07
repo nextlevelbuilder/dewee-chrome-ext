@@ -43,7 +43,9 @@ interface Env {
 }
 
 const TEXT_LINE_MAX = 300;
-const ROW_ROLES = new Set(['row', 'listitem', 'article']);
+/** Chrome calls the row of a table it takes for layout (no header cells) `LayoutTableRow`. */
+const ROW_ROLES = new Set(['row', 'LayoutTableRow', 'listitem', 'article']);
+const ROW_TAGS = new Set(['TR', 'LI', 'ARTICLE']);
 /** How many nodes of a row are looked at for what it is called. */
 const ROW_NODES = 80;
 /** How far above an icon the control it belongs to is looked for. */
@@ -192,7 +194,7 @@ export function collectAxItems(input: ItemsInput): OutlineItem[] {
       inside = { ...env, depth: env.depth + 1, parents: [...env.parents, ref], inDialog: dialog, inMain: env.inMain || landmark === 'main', boilerplate: env.boilerplate || BOILERPLATE.has(landmark) };
     }
     if (role === 'article') inside = { ...inside, article: inside.article || (articles += 1) };
-    if (ROW_ROLES.has(role)) inside = { ...inside, row: node };
+    if (ROW_ROLES.has(role) || (info !== undefined && ROW_TAGS.has(info.tag))) inside = { ...inside, row: node };
     const below = () => {
       children(inside);
       if (blockTag) block += 1;

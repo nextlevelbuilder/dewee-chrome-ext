@@ -4,6 +4,10 @@
  * and the `/ws` relay (connect, device enroll/attach/list/rename/revoke, grants, command
  * ack/result, control state). It listens on 127.0.0.1 only, on a random port.
  *
+ * By default it behaves like a Gateway in service today: relay contract 1, which refuses an
+ * attach that carries the `relay_contract` field in the Gateway's own words. With
+ * `{ relayContract: 2 }` it accepts the field, as a Gateway with relay contract 2 will.
+ *
  * The WebSocket side is a minimal RFC 6455 server (text frames, ping/pong, close), written here so
  * the test needs no extra dependency. It is not a general-purpose implementation.
  */
@@ -113,12 +117,16 @@ export class BrowserRelay {
   readonly outcomes = new Map<string, CommandOutcome>();
   readonly controlStates: string[] = [];
   readonly methods: string[] = [];
-  /** Capabilities the device announced, per enroll or attach, in order. */
+  /** Capabilities the device announced, per enroll or accepted attach, in order. */
   readonly capabilities: string[][] = [];
+  /** The params of every attach request, refused ones included, in order. */
+  readonly attaches: Array<Record<string, unknown>> = [];
   private readonly connections = new Set<Connection>();
   private readonly waiters = new Map<string, (outcome: CommandOutcome) => void>();
   private server: Server | null = null;
   origin = '';
+
+  constructor(private readonly options: { relayContract?: 1 | 2 } = {}) {}
 
   async start(): Promise<void> {
     const server = createServer((req, res) => this.http(req, res));
@@ -273,6 +281,11 @@ export class BrowserRelay {
     }
     if (!connection.ready) return fail('UNAUTHORIZED', 'connect first');
     const deviceId = typeof params.device_id === 'string' ? params.device_id : '';
+    // A contract 1 Gateway decodes the params strictly and names the first field it does not know.
+    if (method === 'browser.device.attach') {
+      this.attaches.push(params);
+      if ('relay_contract' in params && (this.options.relayContract ?? 1) < 2) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "relay_contract"');
+    }
     if ((method === 'browser.device.enroll' || method === 'browser.device.attach') && Array.isArray(params.capabilities)) this.capabilities.push(params.capabilities.map(String));
     switch (method) {
       case 'browser.device.enroll': {
@@ -286,7 +299,7 @@ export class BrowserRelay {
         if (!device || device.revoked_at) return fail('NOT_FOUND', 'unknown device');
         device.online = true;
         connection.deviceId = deviceId;
-        return ok({ device_id: deviceId, grants: this.grantsFor(deviceId) });
+        return ok({ device_id: deviceId, grants: this.grantsFor(deviceId), ...('relay_contract' in params ? { relay_contract: 2 } : {}) });
       }
       case 'browser.device.heartbeat':
         return this.devices.has(deviceId) ? ok({}) : fail('NOT_FOUND', 'unknown device');
@@ -412,6 +425,55 @@ export async function startPageServer(): Promise<{ port: number; stop(): Promise
   <h1>Slow</h1>
   <button type="button" onmousedown="const end = Date.now() + 12000; while (Date.now() < end) {} this.textContent = 'Slow done'">Slow button</button>
 </body></html>`;
+  // `/app` is a longer page: navigation, a table of look-alike buttons, a form with a Vietnamese
+  // password field, a menu, a dialog, a feed that rewrites itself, a link to another site and a
+  // long article that pushes the footer off screen.
+  const paragraph = 'Connected browsing lets an agent read and use the pages a person opened for it, one step at a time.';
+  const app = (port: number) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E App</title></head>
+<body>
+  <header><nav aria-label="Primary">${Array.from({ length: 12 }, (_, i) => `<a href="/section/${i}?utm=1#top">Section ${i}</a> `).join('')}</nav></header>
+  <main>
+    <section aria-label="Invoices">
+      <table><tbody>
+        <tr><td>Invoice #1041</td><td><button type="button">Edit</button> <button type="button" class="btn" style="width:32px;height:24px"><i class="fa fa-trash"></i></button></td></tr>
+        <tr><td>Invoice #1042</td><td><button type="button">Edit</button> <button type="button" class="btn" style="width:32px;height:24px"><i class="fa fa-trash"></i></button></td></tr>
+      </tbody></table>
+    </section>
+    <form aria-label="Profile" onsubmit="return false">
+      <label for="name">Name</label> <input id="name" value="Ada" autocomplete="off">
+      <label for="mk">Mật khẩu</label> <input id="mk" name="mat_khau" type="text" value="bi-mat-e2e" autocomplete="off">
+      <button type="button" id="more" aria-expanded="false" onclick="const open = this.getAttribute('aria-expanded') !== 'true'; this.setAttribute('aria-expanded', String(open)); document.getElementById('menu').hidden = !open;">More options</button>
+      <div id="menu" role="menu" hidden><button type="button" role="menuitem">Export</button></div>
+      <button type="button" onclick="document.getElementById('dlg').hidden = false">Open dialog</button>
+      <button type="button" onclick="startFeed()">Start feed</button>
+    </form>
+    <a href="http://localhost:${port}/foreign">Partner site</a>
+    <p id="status">Ready</p>
+    <div id="feed"></div>
+    <article>
+      <h1>Release notes</h1>
+      ${Array.from({ length: 40 }, (_, i) => `<p>${paragraph} Paragraph ${i}.</p>`).join('')}
+      <h2>Known issues</h2>
+      <p>None so far.</p>
+    </article>
+  </main>
+  <footer>${Array.from({ length: 8 }, (_, i) => `<a href="/legal/${i}">Legal ${i}</a> `).join('')}<p>Copyright Example Ltd.</p></footer>
+  <div id="dlg" role="dialog" aria-modal="true" aria-label="Invoice options" hidden><p>Choose what to do.</p><button type="button">Archive</button> <button type="button">Cancel</button></div>
+  <script>
+    // A live feed: 400 rows come and go, as on a chat or a dashboard.
+    function startFeed() {
+      const feed = document.getElementById('feed');
+      for (let i = 0; i < 400; i += 1) {
+        const row = document.createElement('p');
+        row.textContent = 'tick ' + i;
+        feed.appendChild(row);
+        if (feed.childElementCount > 5) feed.firstElementChild.remove();
+      }
+      document.getElementById('status').textContent = 'Feed 400';
+    }
+  </script>
+</body></html>`;
   let port = 0;
   const server = createServer((req, res) => {
     const html = (body: string) => res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(body);
@@ -422,6 +484,7 @@ export async function startPageServer(): Promise<{ port: number; stop(): Promise
     if (req.url === '/shadow-frame') return void html(shadowFrame(port));
     if (req.url === '/blank-editor') return void html(blankEditor);
     if (req.url === '/slow') return void html(slow);
+    if (req.url === '/app') return void html(app(port));
     html(page);
   });
   // Loopback only; Chrome tries 127.0.0.1 for `localhost` when ::1 refuses, so the cross-site frame loads too.
