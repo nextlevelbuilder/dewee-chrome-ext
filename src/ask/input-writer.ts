@@ -6,7 +6,7 @@
  * a key. A change is made only after its undo step is kept, in memory in this page and nowhere else.
  */
 import { editorText, insertEditableText, replaceEditableText, setValue } from '@/browser/editable-write';
-import { isSensitiveElement } from '@/browser/sensitive-dom';
+import { isSensitiveElement, isSensitiveToRead } from '@/browser/sensitive-dom';
 import { deepActiveElement, tagOf } from './dom-utils';
 
 export type WriteMode = 'replace_selection' | 'replace_all' | 'insert_after';
@@ -86,13 +86,22 @@ function editorSelection(el: Element): Range | null {
 }
 
 /**
+ * The text field that has focus, when Ask Dewee may work on it. Null when focus is elsewhere or the
+ * field is held back by either guard: what the read side redacts is never captured for writing.
+ */
+export function focusedEditable(doc: Document): Element | null {
+  const active = deepActiveElement(doc);
+  const el = active ? editableHost(active) : null;
+  return el && el.isConnected && !isSensitiveElement(el) && !isSensitiveToRead(el) ? el : null;
+}
+
+/**
  * Remembers the field that has focus and where the selection is in it. Null when focus is not in an
  * editable field or the field is sensitive; a sensitive field's value is never read.
  */
 export function captureEditableTarget(doc: Document): EditableTarget | null {
-  const active = deepActiveElement(doc);
-  const el = active ? editableHost(active) : null;
-  if (!el || !el.isConnected || isSensitiveElement(el)) return null;
+  const el = focusedEditable(doc);
+  if (!el) return null;
   const onEdit = () => {
     if (writing === 0) target.version += 1;
   };

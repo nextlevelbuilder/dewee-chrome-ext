@@ -26,7 +26,7 @@ export function isHiddenElement(el: Element): boolean {
 }
 
 /** Tags of the elements this extension adds to a page; they are never a target. */
-const OWN_TAGS = new Set(['DEWEE-ASK', 'DEWEE-INSPECTOR']);
+const OWN_TAGS = new Set(['DEWEE-ASK', 'DEWEE-INSPECTOR', 'DEWEE-ASK-MENU', 'DEWEE-ASK-RESULT', 'DEWEE-ASK-BADGE', 'DEWEE-ASK-TOAST', 'DEWEE-ASK-TARGET']);
 export const isOwnUi = (node: EventTarget | null | undefined): boolean => node instanceof Element && OWN_TAGS.has(tagOf(node));
 
 /** The innermost element an event happened on, through open shadow roots; null inside this extension's own UI. */

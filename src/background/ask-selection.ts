@@ -7,6 +7,7 @@ import { browser } from 'wxt/browser';
 import { askActionsRequestSchema, NO_PAGE_ACTIONS, pageQuickActions, type AskActionsResponse } from '@/protocol/ask-actions';
 import { ASK_DRAFT_KEY, ASK_ORIGINS, askPositionRequestSchema, askSelectionSchema, type AskButtonPosition, formatAskDraft, type AskDraft } from '@/protocol/ask-selection';
 import { resolveQuickActions } from '@/protocol/quick-action-registry';
+import { askOpenOptionsSchema, askOpenSidePanelSchema } from '@/protocol/quick-port';
 import { resolveLocale } from '@/shared/locale';
 import { loadSettings } from '@/shared/settings';
 
@@ -52,6 +53,9 @@ export function syncAskScript(): Promise<boolean> {
   return run;
 }
 
+/** False once this worker knows the page script is off; a page loaded earlier may still hold a stale copy. */
+export const isAskActive = (): boolean => active !== false;
+
 /** A message from one of this extension's own pages (side panel, options). Only these reach the auth handlers. */
 export function isFromExtensionPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === browser.runtime.id && Boolean(sender.url?.startsWith(browser.runtime.getURL('/')));
@@ -77,12 +81,40 @@ export function handleAskSelection(message: unknown, sender: chrome.runtime.Mess
   if (!parsed.success || active === false) return false;
   const windowId = sender.tab.windowId;
   void chrome.sidePanel.open({ windowId }).catch(() => undefined);
+  keepDraft(parsed.data.text, parsed.data.title, sender.tab.url ?? parsed.data.url, windowId);
+  return true;
+}
+
+/** Puts a quote of page text in the side panel's composer for `windowId`, once the feature is confirmed on. */
+function keepDraft(text: string, title: string, url: string, windowId: number): void {
   void (async () => {
     // The worker may have just started and not synced yet: check the preference before keeping the draft.
     if (!(await loadSettings()).prefs.askOnSelection) return;
-    const draft: AskDraft = { id: crypto.randomUUID(), text: formatAskDraft({ ...parsed.data, url: sender.tab.url ?? parsed.data.url }), createdAt: Date.now(), windowId };
+    const draft: AskDraft = { id: crypto.randomUUID(), text: formatAskDraft({ text, url, title }), createdAt: Date.now(), windowId };
     await browser.storage.session.set({ [ASK_DRAFT_KEY]: draft });
   })().catch(() => undefined);
+}
+
+/**
+ * "Continue in the side panel" from the in-page menu, a result or a verdict: opens the panel while
+ * the click still counts as a gesture and quotes the text there. The address and title come from
+ * the tab, never from the message. Returns false for anything else.
+ */
+export function handleAskOpenSidePanel(message: unknown, sender: chrome.runtime.MessageSender): boolean {
+  if (!isFromWebPage(sender)) return false;
+  const parsed = askOpenSidePanelSchema.safeParse(message);
+  if (!parsed.success) return false;
+  if (active === false || !sender.tab.url) return true;
+  const windowId = sender.tab.windowId;
+  void chrome.sidePanel.open({ windowId }).catch(() => undefined);
+  if (parsed.data.text) keepDraft(parsed.data.text, sender.tab.title ?? '', sender.tab.url, windowId);
+  return true;
+}
+
+/** "Customize" in the in-page menu: opens Settings, where quick actions are edited. Returns false for anything else. */
+export function handleAskOpenOptions(message: unknown, sender: chrome.runtime.MessageSender): boolean {
+  if (!isFromWebPage(sender) || !askOpenOptionsSchema.safeParse(message).success) return false;
+  if (active !== false) void browser.runtime.openOptionsPage().catch(() => undefined);
   return true;
 }
 
@@ -96,7 +128,7 @@ export function handleAskPosition(message: unknown, sender: chrome.runtime.Messa
   return true;
 }
 
-function hostOf(url: string | undefined): string | undefined {
+export function hostOf(url: string | undefined): string | undefined {
   try {
     return url ? new URL(url).hostname : undefined;
   } catch {
@@ -115,8 +147,9 @@ export function handleAskActionsList(message: unknown, sender: chrome.runtime.Me
     (settings) => {
       // A page loaded while the feature was on keeps its script after it is turned off.
       if (active === false || !settings.prefs.askOnSelection) return sendResponse(NO_PAGE_ACTIONS);
-      const actions = resolveQuickActions(settings.quickActions, resolveLocale(settings.prefs.locale));
-      sendResponse({ askInEditable: settings.prefs.askInEditable, actions: pageQuickActions(actions, hostOf(sender.tab.url ?? sender.url)) });
+      const locale = resolveLocale(settings.prefs.locale);
+      const actions = resolveQuickActions(settings.quickActions, locale);
+      sendResponse({ askInEditable: settings.prefs.askInEditable, locale, actions: pageQuickActions(actions, hostOf(sender.tab.url ?? sender.url)) });
     },
     () => sendResponse(NO_PAGE_ACTIONS),
   );

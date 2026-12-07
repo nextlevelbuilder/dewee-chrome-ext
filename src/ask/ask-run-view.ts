@@ -1,0 +1,142 @@
+/**
+ * Runs one quick action for a target and shows its result where the action says: a popover that
+ * streams the answer, a verdict badge on the post, or a short notice. Text is written into a field
+ * only through the input writer, which keeps an Undo step and refuses sensitive fields.
+ */
+import type { PageQuickAction } from '@/protocol/ask-actions';
+import { REPLACING_OUTPUTS } from '@/protocol/quick-actions';
+import type { GuardStatus, QuickPortEvent } from '@/protocol/quick-port';
+import type { Locale } from '@/shared/locale';
+import { askErrorText, type AskStrings } from './ask-strings';
+import { collectContext, targetRect, type AskTarget } from './ask-target';
+import { showToast } from './ask-toast';
+import type { ByPerson } from './ask-ui';
+import { autoReplace, undoLastWrite, writeToTarget, type WriteMode } from './input-writer';
+import { startQuickRun, type QuickPortLike, type QuickRun, type QuickRunRequest } from './quick-run-client';
+import { openResultPopover, type ResultPopover } from './result-popover';
+import { attachBadge } from './verdict-badge';
+
+export interface RunEnvironment {
+  doc: Document;
+  strings: AskStrings;
+  locale: Locale;
+  byPerson?: ByPerson;
+  connect(name: string): QuickPortLike;
+  /** Continue with this target in the side panel. */
+  openSidePanel(target: AskTarget): void;
+}
+
+export interface RunSpec {
+  target: AskTarget;
+  /** The action to run, or a prompt typed into the menu. */
+  action?: PageQuickAction;
+  prompt?: string;
+  params?: Record<string, string>;
+  mediaUrls: readonly string[];
+  /** Where the pill or the menu was. */
+  at: { top: number; left: number };
+}
+
+/** Stops showing and running; for when the page script is turned off under the page. */
+export type StopRun = () => void;
+
+export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInjectionOverride = false): StopRun {
+  const { doc, strings } = env;
+  const { target, action } = spec;
+  const output = action?.output ?? 'popover';
+  const editable = target.kind === 'editable' ? target.editable : null;
+  const request: QuickRunRequest = {
+    ...(action ? { actionId: action.id } : { customPrompt: spec.prompt }),
+    ...(spec.params && Object.keys(spec.params).length > 0 ? { params: spec.params } : {}),
+    context: collectContext(target, action ? action.context : null, spec.mediaUrls),
+    ...(confirmedInjectionOverride ? { confirmedInjectionOverride: true } : {}),
+  };
+  let run: QuickRun | null = null;
+  let popover: ResultPopover | null = null;
+  let guard: GuardStatus | null = null;
+  const again = (override = false) => {
+    run?.dispose();
+    popover?.close();
+    badge?.remove();
+    stop = runQuickAction(env, spec, override);
+  };
+  const errorText = (event: Extract<QuickPortEvent, { type: 'quick.error' }>) => askErrorText(env.locale, event.code);
+
+  const ensurePopover = (): ResultPopover =>
+    (popover ??= openResultPopover(doc, {
+      at: spec.at,
+      title: action?.name ?? strings.ask,
+      strings,
+      editable: editable !== null,
+      byPerson: env.byPerson,
+      onStop: () => run?.stop(),
+      onRetry: () => again(),
+      onSidePanel: () => env.openSidePanel(target),
+      onWrite: (mode, text) => editable !== null && writeToTarget(editable, mode, text).ok,
+      onUndo: () => editable !== null && undoLastWrite(editable).ok,
+      onConfirmGuard: () => again(true),
+      onClose: () => {
+        run?.dispose();
+        editable?.release();
+      },
+    }));
+
+  const badge =
+    output === 'badge'
+      ? attachBadge(doc, target.kind === 'element' ? target.element : (targetRect(target) ?? { top: spec.at.top, bottom: spec.at.top, left: spec.at.left, right: spec.at.left }), {
+          strings,
+          byPerson: env.byPerson,
+          onCancel: () => run?.dispose(),
+          onRetry: () => again(),
+          onSidePanel: () => env.openSidePanel(target),
+        })
+      : null;
+  if (output !== 'badge' && output !== 'toast') ensurePopover();
+  else if (output === 'toast') showToast(doc, strings.working, { byPerson: env.byPerson });
+
+  /** Replaces the field's text without a preview when the action asks for it and every condition holds. */
+  const settle = (text: string) => {
+    if (!action?.autoReplace || !editable || !REPLACING_OUTPUTS.includes(output) || text === '') return;
+    const mode: WriteMode = output === 'replace_input' ? 'replace_all' : 'replace_selection';
+    // Only a guard that answered "clean" clears the content; no answer counts as flagged.
+    const result = autoReplace(editable, mode, text, { injectionFlagged: guard !== 'clean' });
+    if (!result.ok) return popover?.note(strings.preview);
+    popover?.wrote();
+    showToast(doc, strings.replaced, { byPerson: env.byPerson, action: { label: strings.undo, run: () => void undoLastWrite(editable) } });
+  };
+
+  const onEvent = (event: QuickPortEvent) => {
+    switch (event.type) {
+      case 'quick.started':
+        return popover?.started(event.transport === 'chat_stream');
+      case 'quick.guard':
+        guard = event.status;
+        // A warning that needs an answer is shown even for an action that has no popover of its own.
+        if (event.confirmationRequired) ensurePopover();
+        return popover?.guard(event.status, event.confirmationRequired);
+      case 'message.delta':
+        return popover?.append(event.delta);
+      case 'message.completed':
+        popover?.complete(event.text);
+        return settle(event.text);
+      case 'quick.verdict':
+        return badge?.verdict(event);
+      case 'quick.memorized':
+        return void showToast(doc, strings.memorized, { byPerson: env.byPerson });
+      case 'quick.stopped':
+        if (badge) badge.remove();
+        return popover?.stopped();
+      case 'quick.error':
+        if (badge) return badge.fail(errorText(event));
+        if (popover) return popover.fail(errorText(event));
+        return void showToast(doc, errorText(event), { byPerson: env.byPerson });
+    }
+  };
+  run = startQuickRun(env.connect, request, onEvent);
+  let stop: StopRun = () => {
+    run?.dispose();
+    popover?.close();
+    badge?.remove();
+  };
+  return () => stop();
+}
