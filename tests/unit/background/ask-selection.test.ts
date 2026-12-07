@@ -1,7 +1,10 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
-import { handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, syncAskScript } from '../../../src/background/ask-selection';
+import { handleAskActionsList, handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, syncAskScript } from '../../../src/background/ask-selection';
+import { askActionsResponseSchema, type AskActionsResponse } from '../../../src/protocol/ask-actions';
 import { ASK_DRAFT_KEY } from '../../../src/protocol/ask-selection';
-import { saveSettings, defaultSettings } from '../../../src/shared/settings';
+import { builtInQuickActions, PRESET_IDS } from '../../../src/protocol/quick-action-presets';
+import { customActionSchema } from '../../../src/protocol/quick-actions';
+import { saveSettings, defaultSettings, type Settings } from '../../../src/shared/settings';
 
 const registered = new Set<string>();
 const setAccessLevel = vi.fn(async () => {});
@@ -130,5 +133,90 @@ describe('handleAskPosition', () => {
     expect(handleAskPosition({ type: 'ask.position' }, pageSender({ frameId: 2 }), reply)).toBe(false);
     expect(handleAskPosition({ type: 'settings' }, pageSender(), reply)).toBe(false);
     expect(reply).not.toHaveBeenCalled();
+  });
+});
+
+describe('handleAskActionsList', () => {
+  const request = { type: 'ask.actions.list' };
+  const ask = (sender = pageSender()) => new Promise<AskActionsResponse>((resolve) => expect(handleAskActionsList(request, sender, resolve)).toBe(true));
+  const custom = (id: string, patch: Record<string, unknown> = {}) =>
+    customActionSchema.parse({ id, name: id, triggers: ['selection'], output: 'popover', execution: { kind: 'quick_generate', promptTemplate: 'SECRET PROMPT', systemHint: 'SECRET HINT' }, ...patch });
+
+  async function turnOn(patch: Partial<Settings> = {}) {
+    vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(true as never);
+    const settings = defaultSettings();
+    await saveSettings({ ...settings, ...patch, prefs: { ...settings.prefs, locale: 'en', ...patch.prefs, askOnSelection: true } });
+    expect(await syncAskScript()).toBe(true);
+  }
+
+  it('answers a top-level page with the built-in actions and nothing else about the settings', async () => {
+    await turnOn({ profiles: [{ id: 'p_gw', name: 'Gateway', kind: 'gateway', origin: 'https://gw.example.test', remember: true }], activeProfileId: 'p_gw' });
+    const answer = await ask();
+    expect(Object.keys(answer).sort()).toEqual(['actions', 'askInEditable']);
+    expect(answer.askInEditable).toBe(false);
+    expect(answer.actions.map((action) => action.id)).toEqual(Object.values(PRESET_IDS));
+    expect(askActionsResponseSchema.safeParse(answer).success).toBe(true);
+    expect(JSON.stringify(answer)).not.toMatch(/gw\.example\.test|p_gw|profile|authorization|credential/i);
+  });
+
+  it('sends a menu\'s worth of each action: no prompt, policy, site list or agent key', async () => {
+    await turnOn({
+      prefs: { ...defaultSettings().prefs, askInEditable: true },
+      quickActions: [
+        custom('qa_gen', { order: 20, siteFilter: { mode: 'only', hosts: ['example.com', 'intranet.corp.test'] }, context: { selection: true, pageMeta: true, mediaUrls: false } }),
+        custom('qa_agent', { order: 21, execution: { kind: 'agent', agentKey: 'secret-agent', promptTemplate: 'SECRET PROMPT' }, output: 'sidepanel' }),
+      ],
+    });
+    const answer = await ask();
+    expect(answer.askInEditable).toBe(true);
+    const generated = answer.actions.find((action) => action.id === 'qa_gen')!;
+    expect(Object.keys(generated).sort()).toEqual(['autoReplace', 'context', 'icon', 'id', 'kind', 'name', 'order', 'output', 'params', 'pinned', 'triggers']);
+    expect(generated).toMatchObject({ kind: 'quick_generate', context: ['selection', 'pageMeta'], params: [] });
+    expect(answer.actions.find((action) => action.id === PRESET_IDS.translate)!.params).toEqual([expect.objectContaining({ key: 'lang', default: 'English' })]);
+    const wire = JSON.stringify(answer);
+    for (const hidden of ['SECRET', 'secret-agent', 'intranet.corp.test', 'siteFilter', 'promptTemplate', 'rules', 'verdicts', 'Opens with a generic']) expect(wire).not.toContain(hidden);
+  });
+
+  it('applies the site filter for the tab it came from and leaves out disabled actions', async () => {
+    await turnOn({
+      quickActions: [
+        custom('qa_only_fb', { order: 20, siteFilter: { mode: 'only', hosts: ['*.facebook.com'] } }),
+        custom('qa_not_here', { order: 21, siteFilter: { mode: 'exclude', hosts: ['example.com'] } }),
+        custom('qa_off', { order: 22, enabled: false }),
+        { ...builtInQuickActions('en')[1]!, enabled: false },
+      ],
+    });
+    const here = (await ask()).actions.map((action) => action.id);
+    expect(here).not.toContain('qa_only_fb');
+    expect(here).not.toContain('qa_not_here');
+    expect(here).not.toContain('qa_off');
+    expect(here).not.toContain(PRESET_IDS.translate);
+    expect(here).toContain(PRESET_IDS.slopDetect);
+
+    const facebook = { ...tab, url: 'https://www.facebook.com/feed' } as chrome.tabs.Tab;
+    const there = (await ask(pageSender({ tab: facebook, url: facebook.url }))).actions.map((action) => action.id);
+    expect(there).toEqual(expect.arrayContaining(['qa_only_fb', 'qa_not_here']));
+  });
+
+  it('answers in the interface language', async () => {
+    await turnOn({ prefs: { ...defaultSettings().prefs, locale: 'vi' } });
+    expect((await ask()).actions.find((action) => action.id === PRESET_IDS.translate)!.name).toBe('Dịch');
+  });
+
+  it('ignores other senders and messages', () => {
+    const reply = vi.fn();
+    expect(handleAskActionsList(request, pageSender({ frameId: 2 }), reply)).toBe(false);
+    expect(handleAskActionsList(request, { id: fakeBrowser.runtime.id, url: fakeBrowser.runtime.getURL('/options.html') }, reply)).toBe(false);
+    expect(handleAskActionsList({ ...request, extra: true }, pageSender(), reply)).toBe(false);
+    expect(handleAskActionsList({ type: 'ask.position' }, pageSender(), reply)).toBe(false);
+    expect(reply).not.toHaveBeenCalled();
+  });
+
+  it('gives an empty list once the feature is off, even to a page that still has the script', async () => {
+    await turnOn();
+    await setAsk(false);
+    expect(await ask()).toEqual({ askInEditable: false, actions: [] });
+    expect(await syncAskScript()).toBe(false);
+    expect(await ask()).toEqual({ askInEditable: false, actions: [] });
   });
 });

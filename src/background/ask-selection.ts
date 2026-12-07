@@ -4,7 +4,10 @@
  * extension runs nothing in web pages.
  */
 import { browser } from 'wxt/browser';
+import { askActionsRequestSchema, NO_PAGE_ACTIONS, pageQuickActions, type AskActionsResponse } from '@/protocol/ask-actions';
 import { ASK_DRAFT_KEY, ASK_ORIGINS, askPositionRequestSchema, askSelectionSchema, type AskButtonPosition, formatAskDraft, type AskDraft } from '@/protocol/ask-selection';
+import { resolveQuickActions } from '@/protocol/quick-action-registry';
+import { resolveLocale } from '@/shared/locale';
 import { loadSettings } from '@/shared/settings';
 
 export const ASK_SCRIPT_ID = 'ask-dewee';
@@ -89,6 +92,33 @@ export function handleAskPosition(message: unknown, sender: chrome.runtime.Messa
   void loadSettings().then(
     (s) => sendResponse(s.prefs.askButtonPosition),
     () => sendResponse('auto'),
+  );
+  return true;
+}
+
+function hostOf(url: string | undefined): string | undefined {
+  try {
+    return url ? new URL(url).hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Answers the page script's `ask.actions.list` request with the quick actions it may offer on that
+ * page. Only a menu's worth of each action is sent (see `ask-actions.ts`); a script left behind
+ * after the feature was turned off gets an empty list. Returns false for anything else.
+ */
+export function handleAskActionsList(message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: AskActionsResponse) => void): boolean {
+  if (!isFromWebPage(sender) || !askActionsRequestSchema.safeParse(message).success) return false;
+  void loadSettings().then(
+    (settings) => {
+      // A page loaded while the feature was on keeps its script after it is turned off.
+      if (active === false || !settings.prefs.askOnSelection) return sendResponse(NO_PAGE_ACTIONS);
+      const actions = resolveQuickActions(settings.quickActions, resolveLocale(settings.prefs.locale));
+      sendResponse({ askInEditable: settings.prefs.askInEditable, actions: pageQuickActions(actions, hostOf(sender.tab.url ?? sender.url)) });
+    },
+    () => sendResponse(NO_PAGE_ACTIONS),
   );
   return true;
 }

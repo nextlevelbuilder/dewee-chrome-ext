@@ -6,6 +6,8 @@
 import { browser } from 'wxt/browser';
 import { z } from 'zod';
 import { ASK_BUTTON_POSITIONS } from '@/protocol/ask-selection';
+import { QUICK_ACTION_LIMITS } from '@/protocol/quick-action-limits';
+import { customActionSchema, type CustomAction } from '@/protocol/quick-actions';
 
 export const SETTINGS_KEY = 'settings';
 
@@ -36,6 +38,27 @@ export const localePrefs = ['auto', 'en', 'vi'] as const;
 export type ThemePref = (typeof themes)[number];
 export type LocalePref = (typeof localePrefs)[number];
 
+/**
+ * The quick actions the person changed or added (see `quick-action-registry.ts`). Each entry is
+ * checked on its own: one that no longer parses is dropped, and never takes the profiles or the
+ * other actions down with it.
+ */
+const storedQuickActions = z
+  .unknown()
+  .transform((value): CustomAction[] | undefined => {
+    if (!Array.isArray(value)) return undefined;
+    const seen = new Set<string>();
+    const actions: CustomAction[] = [];
+    for (const entry of value) {
+      const parsed = customActionSchema.safeParse(entry);
+      if (!parsed.success || seen.has(parsed.data.id) || actions.length >= QUICK_ACTION_LIMITS.actions) continue;
+      seen.add(parsed.data.id);
+      actions.push(parsed.data);
+    }
+    return actions;
+  })
+  .optional();
+
 const settingsSchema = z.object({
   version: z.literal(1).default(1),
   profiles: z.array(profileSchema).default([]),
@@ -55,8 +78,11 @@ const settingsSchema = z.object({
       connectedBrowser: z.boolean().default(false),
       /** Where the "Ask Dewee" button sits around the selection; a fixed side avoids other extensions' popups. */
       askButtonPosition: z.enum(ASK_BUTTON_POSITIONS).catch('auto').default('auto'),
+      /** Offer "Ask Dewee" inside text fields too, never in sensitive ones. */
+      askInEditable: z.boolean().default(false),
     })
-    .default({ theme: 'system', locale: 'auto', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto' }),
+    .default({ theme: 'system', locale: 'auto', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false }),
+  quickActions: storedQuickActions,
 });
 export type Settings = z.infer<typeof settingsSchema>;
 

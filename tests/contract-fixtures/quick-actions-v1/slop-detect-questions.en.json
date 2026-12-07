@@ -1,0 +1,68 @@
+{
+  "r1": {
+    "type": "noul",
+    "instructions": "Does the content match this condition? Condition: Opens with a generic, clichéd hook instead of a specific point.",
+    "criteria": {
+      "true": "The content clearly matches the condition.",
+      "false": "The content does not match the condition, or there is too little evidence to tell."
+    }
+  },
+  "r2": {
+    "type": "noul",
+    "instructions": "Does the content match this condition? Condition: Uses emoji as decorative bullet markers or section headers in a templated way.",
+    "criteria": {
+      "true": "The content clearly matches the condition.",
+      "false": "The content does not match the condition, or there is too little evidence to tell."
+    }
+  },
+  "r3": {
+    "type": "noul",
+    "instructions": "Does the content match this condition? Condition: Repeats the same formulaic sentence pattern, such as stacked parallel phrases or \"not X, but Y\" contrasts.",
+    "criteria": {
+      "true": "The content clearly matches the condition.",
+      "false": "The content does not match the condition, or there is too little evidence to tell."
+    }
+  },
+  "r4": {
+    "type": "noul",
+    "instructions": "Does the content match this condition? Condition: Makes broad claims without concrete evidence, named examples or first-hand experience.",
+    "criteria": {
+      "true": "The content clearly matches the condition.",
+      "false": "The content does not match the condition, or there is too little evidence to tell."
+    }
+  },
+  "r5": {
+    "type": "noul",
+    "instructions": "Does the content match this condition? Condition: Ends with an engagement-bait question or call to action that does not follow from the content.",
+    "criteria": {
+      "true": "The content clearly matches the condition.",
+      "false": "The content does not match the condition, or there is too little evidence to tell."
+    }
+  },
+  "r6": {
+    "type": "noul",
+    "instructions": "Does the content match this condition? Condition: Uses inflated buzzwords and filler phrases where plain words would do.",
+    "criteria": {
+      "true": "The content clearly matches the condition.",
+      "false": "The content does not match the condition, or there is too little evidence to tell."
+    }
+  },
+  "r7": {
+    "type": "noul",
+    "instructions": "Does the content match this condition? Condition: Reads as impersonal: no individual voice, opinion or detail that only the author would know.",
+    "criteria": {
+      "true": "The content clearly matches the condition.",
+      "false": "The content does not match the condition, or there is too little evidence to tell."
+    }
+  },
+  "overall": {
+    "type": "score",
+    "instructions": "Taking the content as a whole, which level describes it best for \"AI Slop\"?",
+    "criteria": [
+      "Clean / Human",
+      "Mildly AI-assisted",
+      "Likely AI Slop",
+      "Pure AI Slop"
+    ]
+  }
+}

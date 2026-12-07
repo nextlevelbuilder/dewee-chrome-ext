@@ -1,6 +1,6 @@
 /**
- * Options page: manage connection profiles (add, verify, use, sign out, remove) and client
- * preferences. Workspace settings stay in Dewee; these are only this browser's preferences.
+ * Options page: manage connection profiles (add, verify, use, sign out, remove), client
+ * preferences and the Ask Dewee quick actions. Workspace settings stay in Dewee; these are only this browser's preferences.
  */
 import { useState } from 'react';
 import { browser } from 'wxt/browser';
@@ -11,6 +11,7 @@ import { errorText, I18nContext, useI18n } from '@/shared/i18n';
 import { BrandMark, IconLock, IconPlus } from '@/shared/icons';
 import { localePrefs, themes, type Profile, type Settings as StoredSettings } from '@/shared/settings';
 import { useSettings, type SettingsState } from '@/shared/use-settings';
+import { QuickActionsEditor } from './QuickActionsEditor';
 import './options.css';
 
 function ProfileRow({ profile, active, connected, update }: { profile: Profile; active: boolean; connected: boolean; update: SettingsState['update'] }) {
@@ -253,6 +254,7 @@ export function Settings() {
             {t('settings.privacy')}
           </p>
         </section>
+        <section aria-labelledby="qa-heading">{settings ? <QuickActionsEditor settings={settings} update={update} /> : null}</section>
       </main>
     </I18nContext.Provider>
   );
