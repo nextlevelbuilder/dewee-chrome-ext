@@ -3,7 +3,7 @@ import type { BrowserApi, TabInfo } from '@/browser/chrome-api';
 import { Executor, type ExecutionContext } from '@/browser/executor';
 import { isHighRiskTarget, LocalGuard, type ControlState } from '@/browser/policy';
 import type { DriverRequest, DriverResponse } from '@/browser/adapters/page-driver';
-import { actionParamsSchemas, type BrowserCommand, type Grant } from '@/browser/protocol';
+import { actionParamsSchemas, actionResultSchemas, type BrowserCommand, type Grant } from '@/browser/protocol';
 import { TabRegistry } from '@/browser/tabs';
 
 type PageRequest = DriverRequest;
@@ -22,7 +22,7 @@ function pendingId(approvals: ApprovalBroker): string {
   return first.id;
 }
 
-function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
+function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean } = {}) {
   const browserTabs = new Map<number, FakeTab>();
   let nextTabId = 100;
   const pageCalls: DriverRequest[] = [];
@@ -103,6 +103,8 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     grant: (id) => (current?.grant_id === id ? current : undefined),
     control: () => control,
     screenshots: () => options.screenshots ?? false,
+    relayContract: () => options.relayContract ?? 1,
+    webmcp: () => options.webmcp ?? false,
     onActivity: (activity, running) => activities.push(`${running ? 'start' : 'end'}:${activity.action}`),
     onTabsChanged: () => undefined,
     now: () => NOW,
@@ -792,5 +794,178 @@ describe('Executor: shared-tab grant', () => {
     const t = sharedSetup();
     await expect(t.run(command('tabs', { tab: SHARED }, { grant_tab: SHARED })).promise).resolves.toEqual({ tabs: [{ tab: SHARED, url: `${ORIGIN}/cart`, title: 'Cart', active: true }] });
     await expect(t.run(command('tabs', { tab: 't1' }, { grant_tab: SHARED })).promise).rejects.toMatchObject({ code: 'tab_not_owned' });
+  });
+});
+
+describe('Executor: relay contract 2', () => {
+  /** A page that answers a mode snapshot as the adapters do. */
+  const modePage = (overrides: (request: DriverRequest) => DriverResponse | undefined = () => undefined) => (request: DriverRequest): DriverResponse => {
+    const custom = overrides(request);
+    if (custom) return custom;
+    if (request.op === 'describe') return { ok: true, op: 'describe', role: 'textbox', name: 'Search', sensitive: false, editable: true };
+    if (request.op === 'focused') return { ok: true, op: 'describe', role: 'textbox', name: 'Message', sensitive: false, editable: true };
+    if (request.op === 'probe') return { ok: true, op: 'probe', webmcp: true };
+    if (request.op === 'type') return { ok: true, op: 'type', value: 'shoes', submitted: false } as DriverResponse;
+    if (request.op === 'snapshot') {
+      if (request.mode === undefined) return { ok: true, op: 'snapshot', text: '[e1] button "Next"', url: `${ORIGIN}/cart`, title: 'Cart' };
+      if (request.mode === 'delta') return { ok: true, op: 'snapshot', text: '+ [e9] button "Undo"', url: `${ORIGIN}/cart`, title: 'Cart', mode: 'delta' };
+      return { ok: true, op: 'snapshot', text: '[e1] main', url: `${ORIGIN}/cart`, title: 'Cart', mode: request.mode };
+    }
+    return { ok: true, op: request.op } as DriverResponse;
+  };
+
+  it('refuses snapshot modes and inline snapshots on a connection that did not negotiate them, before touching the page', async () => {
+    const t = setup({ page: modePage() });
+    t.ownTab();
+    const cases: BrowserCommand[] = [
+      command('snapshot', { tab: 't1', mode: 'interactive' }),
+      command('snapshot', { tab: 't1', scope: 'e1' }),
+      command('snapshot', { tab: 't1', viewport_only: true }),
+      command('click', { tab: 't1', ref: 'e1', generation: 1, return_snapshot: 'delta' }),
+      command('type', { tab: 't1', ref: 'e1', generation: 1, text: 'shoes', return_snapshot: 'interactive' }),
+      command('press', { tab: 't1', key: 'Tab', return_snapshot: 'none' }),
+      command('navigate', { tab: 't1', url: `${ORIGIN}/a`, return_snapshot: 'interactive' }),
+      command('open', { url: `${ORIGIN}/a`, return_snapshot: 'interactive' }),
+    ];
+    for (const cmd of cases) {
+      const { promise, context } = t.run(cmd);
+      await expect(promise, cmd.action).rejects.toMatchObject({ code: 'unsupported_capability' });
+      expect(context.sideEffect).toBe(false);
+    }
+    expect(t.pageCalls).toEqual([]);
+    expect(t.api.createTab).not.toHaveBeenCalled();
+  });
+
+  it('answers a v1 snapshot exactly as before on a contract 2 connection, and never probes on contract 1', async () => {
+    const v2 = setup({ page: modePage(), relayContract: 2, webmcp: true });
+    v2.ownTab();
+    await expect(v2.run(command('snapshot', { tab: 't1' })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', generation: 1, text: '[e1] button "Next"' });
+    expect(v2.pageCalls).toEqual([{ op: 'snapshot', origins: [ORIGIN], generation: 1, maxChars: 20_000 }]);
+
+    const v1 = setup({ page: modePage(), webmcp: true });
+    await expect(v1.run(command('open', { url: `${ORIGIN}/products` })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/products`, title: 'Shop' });
+    expect(opsOf(v1.pageCalls)).not.toContain('probe');
+  });
+
+  it('passes mode, scope and viewport_only to the page and reports the mode it answered in', async () => {
+    const t = setup({ page: modePage(), relayContract: 2 });
+    t.ownTab();
+    await expect(t.run(command('snapshot', { tab: 't1', mode: 'interactive', scope: 'e3', viewport_only: true, max_chars: 4000 })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', generation: 1, text: '[e1] main', mode: 'interactive' });
+    expect(t.pageCalls).toEqual([{ op: 'snapshot', origins: [ORIGIN], generation: 1, maxChars: 4000, mode: 'interactive', scope: 'e3', viewportOnly: true }]);
+  });
+
+  it('reports a delta that fell back to the whole outline', async () => {
+    const t = setup({ relayContract: 2, page: modePage((request) => (request.op === 'snapshot' ? { ok: true, op: 'snapshot', text: '[e1] main', url: `${ORIGIN}/cart`, title: 'Cart', mode: 'interactive', deltaFallback: true } : undefined)) });
+    t.ownTab();
+    await expect(t.run(command('snapshot', { tab: 't1', mode: 'delta' })).promise).resolves.toMatchObject({ mode: 'interactive', delta_fallback: true });
+  });
+
+  it('starts a new generation when the refs went stale, but not for a scoped snapshot', async () => {
+    let stale = true;
+    const t = setup({ relayContract: 2, page: modePage((request) => (request.op === 'snapshot' && stale ? ((stale = false), { ok: false, code: 'stale_ref' }) : undefined)) });
+    t.ownTab();
+    await expect(t.run(command('snapshot', { tab: 't1', mode: 'interactive' })).promise).resolves.toMatchObject({ generation: 2, mode: 'interactive' });
+
+    stale = true;
+    await expect(t.run(command('snapshot', { tab: 't1', mode: 'interactive', scope: 'e3' })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(t.tabs.get('t1')?.generation).toBe(3);
+  });
+
+  it('brings a snapshot back with click, type, press and navigate in the same result', async () => {
+    const t = setup({ page: modePage(), relayContract: 2 });
+    t.ownTab();
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1, return_snapshot: 'delta' })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', generation: 1, snapshot_text: '+ [e9] button "Undo"', snapshot_mode: 'delta' });
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'snapshot', origins: [ORIGIN], generation: 1, maxChars: 20_000, mode: 'delta' });
+
+    await expect(t.run(command('type', { tab: 't1', ref: 'e1', generation: 1, text: 'shoes', return_snapshot: 'interactive' })).promise).resolves.toMatchObject({ value: 'shoes', generation: 1, snapshot_text: '[e1] main', snapshot_mode: 'interactive' });
+
+    // A key press alone returns no address; with a snapshot it comes along so the Gateway can check it.
+    await expect(t.run(command('press', { tab: 't1', key: 'Tab' })).promise).resolves.toEqual({ tab: 't1' });
+    await expect(t.run(command('press', { tab: 't1', key: 'Tab', return_snapshot: 'interactive' })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', generation: 1, snapshot_text: '[e1] main', snapshot_mode: 'interactive' });
+
+    const navigated = await t.run(command('navigate', { tab: 't1', url: `${ORIGIN}/orders`, return_snapshot: 'interactive' })).promise;
+    expect(navigated).toMatchObject({ tab: 't1', snapshot_text: '[e1] main', snapshot_mode: 'interactive' });
+    expect((navigated as { generation: number }).generation).toBe(t.tabs.get('t1')?.generation);
+  });
+
+  it('brings no snapshot back for none, and says so when a delta fell back', async () => {
+    const t = setup({ relayContract: 2, page: modePage((request) => (request.op === 'snapshot' && request.mode === 'delta' ? { ok: true, op: 'snapshot', text: '[e1] main', url: `${ORIGIN}/cart`, title: 'Cart', mode: 'interactive', deltaFallback: true } : undefined)) });
+    t.ownTab();
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1, return_snapshot: 'none' })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart' });
+    expect(opsOf(t.pageCalls)).not.toContain('snapshot');
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1, return_snapshot: 'delta' })).promise).resolves.toMatchObject({ snapshot_mode: 'interactive', delta_fallback: true });
+  });
+
+  it('returns the action without any page text when the page it reads is outside the grant', async () => {
+    const elsewhere = 'https://elsewhere.example.test/landing';
+    const t = setup({ relayContract: 2, page: modePage((request) => (request.op === 'snapshot' ? { ok: true, op: 'snapshot', text: 'heading "Secret of another site"', url: elsewhere, title: 'Elsewhere', mode: 'interactive' } : undefined)) });
+    t.ownTab();
+    const result = await t.run(command('press', { tab: 't1', key: 'Tab', return_snapshot: 'interactive' })).promise;
+    expect(result).toEqual({ tab: 't1' });
+    expect(JSON.stringify(result)).not.toContain('Secret');
+  });
+
+  it('returns the action without a snapshot when the grant cannot read, or the read fails', async () => {
+    const controlOnly = setup({ relayContract: 2, page: modePage(), grant: grant({ capabilities: ['browser.control'] }) });
+    controlOnly.ownTab();
+    await expect(controlOnly.run(command('press', { tab: 't1', key: 'Tab', return_snapshot: 'interactive' })).promise).resolves.toEqual({ tab: 't1' });
+    expect(opsOf(controlOnly.pageCalls)).not.toContain('snapshot');
+
+    const failing = setup({ relayContract: 2, page: modePage((request) => (request.op === 'snapshot' ? { ok: false, code: 'internal' } : undefined)) });
+    failing.ownTab();
+    const { promise, context } = failing.run(command('press', { tab: 't1', key: 'Tab', return_snapshot: 'delta' }));
+    await expect(promise).resolves.toEqual({ tab: 't1' });
+    expect(context.sideEffect).toBe(true);
+  });
+
+  it('returns the action without a snapshot once the person paused', async () => {
+    const t = setup({ relayContract: 2, page: modePage((request) => (request.op === 'press' ? (t.setControl('paused'), undefined) : undefined)) });
+    t.ownTab();
+    await expect(t.run(command('press', { tab: 't1', key: 'Tab', return_snapshot: 'interactive' })).promise).resolves.toEqual({ tab: 't1' });
+    expect(opsOf(t.pageCalls)).not.toContain('snapshot');
+  });
+
+  it('says whether the page offers WebMCP tools after open and navigate, only when both contracts were agreed', async () => {
+    const t = setup({ page: modePage(), relayContract: 2, webmcp: true });
+    await expect(t.run(command('open', { url: `${ORIGIN}/products` })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/products`, title: 'Shop', webmcp_available: true });
+    await expect(t.run(command('navigate', { tab: 't1', url: `${ORIGIN}/orders` })).promise).resolves.toMatchObject({ webmcp_available: true });
+    expect(t.pageCalls.filter((call) => call.op === 'probe')).toEqual([{ op: 'probe', origins: [ORIGIN] }, { op: 'probe', origins: [ORIGIN] }]);
+
+    const noWebmcp = setup({ page: modePage(), relayContract: 2 });
+    await expect(noWebmcp.run(command('open', { url: `${ORIGIN}/products` })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/products`, title: 'Shop' });
+    expect(opsOf(noWebmcp.pageCalls)).not.toContain('probe');
+
+    const failing = setup({ relayContract: 2, webmcp: true, page: modePage((request) => (request.op === 'probe' ? { ok: false, code: 'internal' } : undefined)) });
+    await expect(failing.run(command('open', { url: `${ORIGIN}/products` })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/products`, title: 'Shop' });
+  });
+
+  it('keeps the generation when only one ref is out of date', async () => {
+    const t = setup({ relayContract: 2, page: modePage((request) => (request.op === 'clickOrDescribe' || request.op === 'describe' ? { ok: false, code: 'stale_ref', refOnly: true } : undefined)) });
+    t.ownTab();
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(t.tabs.get('t1')?.generation).toBe(1);
+
+    const rebuilt = setup({ page: (request) => (request.op === 'clickOrDescribe' || request.op === 'describe' ? { ok: false, code: 'stale_ref' } : ({ ok: true, op: request.op } as DriverResponse)) });
+    rebuilt.ownTab();
+    await expect(rebuilt.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(rebuilt.tabs.get('t1')?.generation).toBe(2);
+  });
+
+  it('accepts every result it returns', async () => {
+    const t = setup({ page: modePage(), relayContract: 2, webmcp: true });
+    t.ownTab();
+    const cases: BrowserCommand[] = [
+      command('snapshot', { tab: 't1', mode: 'delta' }),
+      command('click', { tab: 't1', ref: 'e1', generation: 1, return_snapshot: 'delta' }),
+      command('type', { tab: 't1', ref: 'e1', generation: 1, text: 'shoes', return_snapshot: 'interactive' }),
+      command('press', { tab: 't1', key: 'Tab', return_snapshot: 'interactive' }),
+      command('navigate', { tab: 't1', url: `${ORIGIN}/orders`, return_snapshot: 'interactive' }),
+      command('open', { url: `${ORIGIN}/a`, return_snapshot: 'delta' }),
+    ];
+    for (const cmd of cases) {
+      expect(actionParamsSchemas[cmd.action].safeParse(cmd.params).success, cmd.action).toBe(true);
+      const result = await t.run(cmd).promise;
+      expect(actionResultSchemas[cmd.action].safeParse(result), cmd.action).toMatchObject({ success: true });
+    }
   });
 });

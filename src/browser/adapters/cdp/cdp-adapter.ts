@@ -4,7 +4,9 @@
  * approvals and redaction rules; this adapter only carries the action out, through `CdpClient`
  * (whitelisted methods, policy check before every command).
  *
- * - snapshot: Chrome's accessibility tree, written in the Standard outline format (cdp-outline.ts).
+ * - snapshot: Chrome's accessibility tree, written in the Standard outline format (cdp-outline.ts),
+ *   or in one of the modes of relay contract 2 (cdp-items.ts, outline/). Where things are on screen
+ *   is measured only when a mode needs it (`viewport_only`, or an outline too long to send whole).
  * - refs: `eN` handles bound to a DOM backend node id, the frame it lives in, and the tab's
  *   snapshot generation. Navigation moves the generation; a node that no longer exists is
  *   `element_not_found`. Refs are never shared with the Standard adapter.
@@ -29,7 +31,10 @@ import { urlOrigin } from '../../policy';
 import { isHighRiskTarget, riskRole } from '../../risk';
 import type { DriverErrorCode, DriverRequest, DriverResponse, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
-import { formatOutline, indexDom, isEditableNode, isSensitiveNode, isTextEntryNode, nameOf, property, roleOf, shownName, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
+import { overflows, type OutlineItem, type OutlineMode } from '../../outline/items';
+import { render, type Baseline } from '../../outline/render';
+import { collectAxItems } from './cdp-items';
+import { formatOutline, indexDom, isEditableNode, isSensitiveNode, isTextEntryNode, nameOf, property, roleOf, shownName, titleOf, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
 import { bytesToBase64, fitScreenshot, quadsToRects, type DecodedImage, type ImageCodec } from './screenshot';
 
 /** How long trusted input from the debugger is not taken for the person's own input. */
@@ -38,12 +43,16 @@ export const DISPATCH_GRACE_MS = 600;
 const MAX_FRAMES = 10;
 /** Most boxes a screenshot blacks out; a page with more is refused rather than sent half redacted. */
 export const MAX_REDACTIONS = 64;
-/** Boxes of a screenshot measured at the same time. */
+/** Most outline items measured against the viewport for one snapshot; the rest count as off screen. */
+export const MAX_MEASURED = 400;
+/** Boxes of a screenshot, or items of a snapshot, measured at the same time. */
 const QUAD_CONCURRENCY = 8;
 
 interface RefTarget {
   backend: number;
   frame: string;
+  /** A landmark: its ref names a snapshot `scope` and takes no input. */
+  container?: boolean;
 }
 
 interface TabRefs {
@@ -51,6 +60,15 @@ interface TabRefs {
   next: number;
   byRef: Map<string, RefTarget>;
   byBackend: Map<number, string>;
+  /** What the next `delta` snapshot is compared with. */
+  baseline?: Baseline;
+}
+
+/** The snapshot modes of relay contract 2, as a request names them. */
+interface ModeRequest {
+  mode: OutlineMode;
+  scope?: string;
+  viewportOnly: boolean;
 }
 
 interface FrameTreeNode {
@@ -270,7 +288,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   private async perform(tabId: number, request: DriverRequest): Promise<DriverResponse> {
     switch (request.op) {
       case 'snapshot':
-        return this.snapshot(tabId, request.origins, request.generation, request.maxChars);
+        return this.snapshot(tabId, request.origins, request.generation, request.maxChars, request.mode === undefined ? undefined : { mode: request.mode, scope: request.scope, viewportOnly: request.viewportOnly === true });
       case 'describe': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         const { described } = await this.describe(tabId, target);
@@ -382,6 +400,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     if (!state || state.generation !== generation) throw new CdpFailure('stale_ref', false);
     const target = state.byRef.get(ref);
     if (!target) throw new CdpFailure('element_not_found', false);
+    // A landmark's ref only names what a snapshot is scoped to.
+    if (target.container) throw new CdpFailure('element_not_interactable', false);
     const frames = await this.frames(tabId);
     if (!origins.includes(frames.origins.get(frames.main) ?? '')) throw new CdpFailure('origin_not_granted', false);
     // The frame the element lives in must still exist and still show a granted origin.
@@ -721,7 +741,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
 
   // ---------- Snapshot ----------
 
-  private async snapshot(tabId: number, origins: string[], generation: number, maxChars: number): Promise<DriverResponse> {
+  private async snapshot(tabId: number, origins: string[], generation: number, maxChars: number, modes?: ModeRequest): Promise<DriverResponse> {
     const frames = await this.frames(tabId);
     if (!origins.includes(frames.origins.get(frames.main) ?? '')) return fail('origin_not_granted');
     // The two reads do not depend on each other: both go out at once.
@@ -739,25 +759,84 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       }
     }
     const state = this.refsFor(tabId, generation);
-    const outline = formatOutline({
-      trees,
-      mainFrame: frames.main,
-      dom,
-      grantedFrames: granted,
-      maxChars,
-      refFor: (backend, frame) => {
-        const known = state.byBackend.get(backend);
-        if (known) return known;
-        const ref = `e${state.next++}`;
-        state.byBackend.set(backend, ref);
-        state.byRef.set(ref, { backend, frame });
-        return ref;
-      },
-    });
+    const refFor = (backend: number, frame: string, container = false): string => {
+      const known = state.byBackend.get(backend);
+      if (known) return known;
+      const ref = `e${state.next++}`;
+      state.byBackend.set(backend, ref);
+      state.byRef.set(ref, { backend, frame, ...(container ? { container: true } : {}) });
+      return ref;
+    };
+    let written: { text: string; title: string; mode?: OutlineMode; deltaFallback?: true };
+    if (modes === undefined) {
+      written = formatOutline({ trees, mainFrame: frames.main, dom, grantedFrames: granted, maxChars, refFor });
+    } else {
+      const scope = modes.scope === undefined ? undefined : state.byRef.get(modes.scope);
+      // A scope must be a ref of this generation, in a frame that is still granted and readable here.
+      if (modes.scope !== undefined && (!scope || !trees.has(scope.frame) || !dom.has(scope.backend))) return fail('element_not_found');
+      const items = collectAxItems({
+        trees,
+        mainFrame: frames.main,
+        dom,
+        grantedFrames: granted,
+        baseUrl: frames.mainUrl,
+        text: modes.mode === 'full' || modes.mode === 'read' || modes.mode === 'outline',
+        scope,
+        refFor,
+        landmarkRef: (backend) => {
+          const ref = state.byBackend.get(backend);
+          return ref !== undefined && state.byRef.get(ref)?.container ? ref : undefined;
+        },
+      });
+      const lines = modes.mode === 'full' ? 'full' : modes.mode === 'read' || modes.mode === 'outline' ? undefined : 'interactive';
+      // Measuring is one call per item, so it happens only when the result depends on it.
+      if (lines !== undefined && (modes.viewportOnly || overflows(items, lines, maxChars))) await this.measure(tabId, items);
+      const title = titleOf(trees, frames.main);
+      const result = render(items, state.baseline, { mode: modes.mode, maxChars, viewportOnly: modes.viewportOnly, scope: modes.scope, url: frames.mainUrl, title });
+      state.baseline = result.baseline;
+      written = { text: result.text, title, mode: result.mode, ...(result.deltaFallback ? { deltaFallback: true } : {}) };
+    }
     // The page must not have moved to another site while it was read.
     const after = await this.frames(tabId);
     if (!origins.includes(after.origins.get(after.main) ?? '')) return fail('origin_not_granted');
-    return { ok: true, op: 'snapshot', text: outline.text, url: frames.mainUrl, title: outline.title };
+    return {
+      ok: true,
+      op: 'snapshot',
+      text: written.text,
+      url: frames.mainUrl,
+      title: written.title,
+      ...(written.mode !== undefined ? { mode: written.mode } : {}),
+      ...(written.deltaFallback ? { deltaFallback: true } : {}),
+    };
+  }
+
+  /**
+   * Marks the items that are on screen right now, a few at a time and at most `MAX_MEASURED` of
+   * them (the rest count as off screen). An item that is not rendered, or is gone by now, is off
+   * screen; a refusal, a timeout or a cancellation ends the snapshot.
+   */
+  private async measure(tabId: number, items: OutlineItem[]): Promise<void> {
+    const targets = items.filter((item) => item.node !== undefined).slice(0, MAX_MEASURED);
+    if (targets.length === 0) return;
+    const { cssVisualViewport: view } = await this.send<{ cssVisualViewport: Viewport }>(tabId, 'Page.getLayoutMetrics');
+    let next = 0;
+    const measureNext = async () => {
+      while (next < targets.length) {
+        const item = targets[next++] as OutlineItem;
+        try {
+          const { quads } = await this.send<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: item.node });
+          item.inViewport = quads.some((quad) => {
+            if (quad.length < 8) return false;
+            const xs = [quad[0], quad[2], quad[4], quad[6]] as number[];
+            const ys = [quad[1], quad[3], quad[5], quad[7]] as number[];
+            return Math.max(...xs) > 0 && Math.max(...ys) > 0 && Math.min(...xs) < view.clientWidth && Math.min(...ys) < view.clientHeight;
+          });
+        } catch (error) {
+          if (!(error instanceof CdpFailure) || error.code !== 'internal') throw error;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(QUAD_CONCURRENCY, targets.length) }, measureNext));
   }
 
   // ---------- Screenshot ----------

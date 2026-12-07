@@ -49,8 +49,9 @@ export type DriverResponse =
    * pressed but not released, text inserted but not submitted). The executor then reports
    * `outcome_unknown` instead of the code, so the agent does not simply repeat the action.
    * `message`: a fixed explanation written by the adapter (never page content or Chrome's text).
+   * `refOnly`: with `stale_ref`, only the ref that was used is out of date; the generation stays.
    */
-  | { ok: false; code: DriverErrorCode; effect?: 'maybe'; message?: string };
+  | { ok: false; code: DriverErrorCode; effect?: 'maybe'; message?: string; refOnly?: true };
 
 export interface PageDriver {
   /** `signal` ends the work between steps once the command is cancelled or reaches its deadline. */

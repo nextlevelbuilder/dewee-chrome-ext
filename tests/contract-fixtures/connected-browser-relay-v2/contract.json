@@ -1,0 +1,74 @@
+{
+  "relay_contract": 2,
+  "attach": {
+    "field": "relay_contract",
+    "request": { "device_id": "11111111-1111-4111-8111-111111111111", "capabilities": ["standard"], "shared_tab_contract": 1, "webmcp_contract": 1, "relay_contract": 2 },
+    "field_order": ["device_id", "capabilities", "shared_tab_contract", "webmcp_contract", "relay_contract"],
+    "v1_rejection": { "code": "invalid_request", "message": "params must be an object with only the documented fields: json: unknown field \"relay_contract\"" },
+    "result_echo": { "device_id": "11111111-1111-4111-8111-111111111111", "grants": [], "relay_contract": 2 }
+  },
+  "snapshot_modes": ["interactive", "delta", "read", "outline", "full"],
+  "return_snapshot_modes": ["none", "delta", "interactive"],
+  "inline_snapshot_modes": ["delta", "interactive"],
+  "params": {
+    "snapshot": ["mode", "scope", "viewport_only"],
+    "open": ["return_snapshot"],
+    "navigate": ["return_snapshot"],
+    "click": ["return_snapshot"],
+    "type": ["return_snapshot"],
+    "press": ["return_snapshot"]
+  },
+  "result_fields": {
+    "snapshot": ["mode", "delta_fallback"],
+    "open": ["generation", "snapshot_text", "snapshot_mode", "delta_fallback", "webmcp_available"],
+    "navigate": ["generation", "snapshot_text", "snapshot_mode", "delta_fallback", "webmcp_available"],
+    "click": ["generation", "snapshot_text", "snapshot_mode", "delta_fallback"],
+    "type": ["generation", "snapshot_text", "snapshot_mode", "delta_fallback"],
+    "press": ["url", "title", "generation", "snapshot_text", "snapshot_mode", "delta_fallback"]
+  },
+  "limits": { "snapshot_text_max_chars": 60000, "inline_snapshot_chars": 20000, "hint_max_chars": 60, "delta_max_share": 0.7 },
+  "unchanged_from_v1": ["error_codes", "actions", "press_keys", "grant_capabilities", "device_capabilities"],
+  "examples": {
+    "commands": [
+      { "action": "snapshot", "params": { "tab": "t1", "mode": "interactive" } },
+      { "action": "snapshot", "params": { "tab": "t1", "mode": "delta", "max_chars": 8000 } },
+      { "action": "snapshot", "params": { "tab": "t1", "mode": "interactive", "scope": "e12", "viewport_only": true } },
+      { "action": "snapshot", "params": { "tab": "t1", "mode": "read" } },
+      { "action": "snapshot", "params": { "tab": "t1", "mode": "outline" } },
+      { "action": "snapshot", "params": { "tab": "t1", "mode": "full" } },
+      { "action": "open", "params": { "url": "https://shop.example.test/", "return_snapshot": "interactive" } },
+      { "action": "navigate", "params": { "tab": "t1", "url": "https://shop.example.test/cart", "return_snapshot": "interactive" } },
+      { "action": "click", "params": { "tab": "t1", "ref": "e4", "generation": 1, "return_snapshot": "delta" } },
+      { "action": "type", "params": { "tab": "t1", "ref": "e7", "generation": 1, "text": "shoes", "submit": true, "return_snapshot": "delta" } },
+      { "action": "press", "params": { "tab": "t1", "key": "Enter", "return_snapshot": "none" } }
+    ],
+    "rejected_commands": [
+      { "action": "snapshot", "params": { "tab": "t1", "mode": "html" } },
+      { "action": "snapshot", "params": { "tab": "t1", "scope": "#main" } },
+      { "action": "snapshot", "params": { "tab": "t1", "viewportOnly": true } },
+      { "action": "click", "params": { "tab": "t1", "ref": "e4", "generation": 1, "return_snapshot": "full" } },
+      { "action": "click", "params": { "tab": "t1", "ref": "e4", "generation": 1, "returnSnapshot": "delta" } },
+      { "action": "scroll", "params": { "tab": "t1", "return_snapshot": "delta" } },
+      { "action": "wait", "params": { "tab": "t1", "ms": 100, "return_snapshot": "delta" } }
+    ],
+    "results": [
+      { "action": "snapshot", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "text": "[e1] main\n  heading \"Your cart\" level=1\n  [e2] button \"Checkout\"", "mode": "interactive" } },
+      { "action": "snapshot", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "text": "modal: opened \"Remove item?\"\n+ [e9] dialog \"Remove item?\" modal\n+ [e10] button \"Remove\"\n~ [e2] button \"Checkout\" disabled\n- [e5] link \"Imprint\" href=\"/imprint\"", "mode": "delta" } },
+      { "action": "snapshot", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 2, "text": "[e1] main", "mode": "interactive", "delta_fallback": true } },
+      { "action": "open", "result": { "tab": "t1", "url": "https://shop.example.test/", "title": "Shop", "webmcp_available": true, "generation": 1, "snapshot_text": "[e1] main", "snapshot_mode": "interactive" } },
+      { "action": "navigate", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "webmcp_available": false } },
+      { "action": "click", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "snapshot_text": "+ [e9] button \"Undo\"", "snapshot_mode": "delta" } },
+      { "action": "click", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "snapshot_text": "[e1] main", "snapshot_mode": "interactive", "delta_fallback": true } },
+      { "action": "click", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart" } },
+      { "action": "type", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "value": "shoes", "submitted": true, "generation": 1, "snapshot_text": "(no changes)", "snapshot_mode": "delta" } },
+      { "action": "press", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "snapshot_text": "(no changes)", "snapshot_mode": "delta" } },
+      { "action": "press", "result": { "tab": "t1" } }
+    ],
+    "rejected_results": [
+      { "action": "click", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "snapshot_mode": "full", "snapshot_text": "x", "generation": 1 } },
+      { "action": "click", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "html": "<p>" } },
+      { "action": "click", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "webmcp_available": true } },
+      { "action": "scroll", "result": { "tab": "t1", "snapshot_text": "x" } }
+    ]
+  }
+}

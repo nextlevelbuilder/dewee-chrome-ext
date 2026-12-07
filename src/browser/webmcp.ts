@@ -15,6 +15,7 @@
  *   outputs to 32 KiB UTF-8.
  */
 import type { BrowserErrorCode } from './protocol';
+import { hasModelContext as pageHasModelContext } from './webmcp-available';
 
 export interface WebMcpToolAnnotationsWire {
   read_only_hint: boolean;
@@ -274,7 +275,7 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
     };
   }).modelContext;
 
-  const hasModelContext = Boolean(mc && typeof mc === 'object' && typeof mc.getTools === 'function');
+  const hasModelContext = pageHasModelContext(document);
 
   const collectTools = async (): Promise<WebMcpDiscoveredToolWire[]> => {
     if (!hasModelContext || !mc?.getTools) return [];

@@ -74,7 +74,7 @@ const TEXT_LINE_MAX = 300;
 const VALUE_MAX = 200;
 
 /** Roles that get a ref, the same list as the page script, plus Chrome's own names for some of them. */
-const INTERACTIVE_ROLES = new Set([
+export const INTERACTIVE_ROLES = new Set([
   'button', 'link', 'checkbox', 'radio', 'textbox', 'searchbox', 'combobox', 'listbox', 'slider', 'spinbutton', 'switch', 'tab', 'menuitem',
   'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem',
 ]);
@@ -83,7 +83,7 @@ const VALUE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', '
 const CHECK_ROLES = new Set(['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio']);
 /** Roles Chrome never names from the element's own text. Under any other, a secret editable's name could be its value. */
 const NAME_NOT_FROM_TEXT = new Set([...VALUE_ROLES, 'generic']);
-const FORM_CONTROLS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+export const FORM_CONTROLS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
 const collapse = (text: unknown) => (typeof text === 'string' ? text : text === undefined || text === null ? '' : String(text)).replace(/\s+/g, ' ').trim();
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -179,6 +179,26 @@ export interface OutlineInput {
   refFor(backendNodeId: number, frame: string): string;
 }
 
+/**
+ * What follows a control's name about its content: ` type=password`, then its value or whether it
+ * is checked. The value of a sensitive field, and of a node the DOM read does not know (added
+ * between the two reads, so it cannot be checked), is written as `value=[redacted]`.
+ */
+export function fieldState(node: Pick<AXNode, 'value' | 'properties'>, role: string, info: DomInfo | undefined): string {
+  const type = info?.tag === 'INPUT' && (info.attrs.get('type') ?? '').toLowerCase() === 'password' ? ' type=password' : '';
+  // Before anything else: a sensitive field is redacted whatever role the page gives it.
+  if (info === undefined || isSensitiveNode(info)) return `${type} value=[redacted]`;
+  if (CHECK_ROLES.has(role)) return `${type}${property(node, 'checked') === 'true' || property(node, 'checked') === true ? ' checked' : ' unchecked'}`;
+  if (VALUE_ROLES.has(role)) return `${type} value=${JSON.stringify(clip(collapse(node.value?.value), VALUE_MAX))}`;
+  return type;
+}
+
+/** The page's title: the name of the main frame's root. */
+export function titleOf(trees: Map<string, AXNode[]>, mainFrame: string): string {
+  const nodes = trees.get(mainFrame) ?? [];
+  return collapse((nodes.find((node) => !node.parentId) ?? nodes[0])?.name?.value);
+}
+
 export function formatOutline(input: OutlineInput): { text: string; title: string } {
   const lines: string[] = [];
   let used = 0;
@@ -261,22 +281,13 @@ export function formatOutline(input: OutlineInput): { text: string; title: strin
       return;
     }
     if (INTERACTIVE_ROLES.has(role) && node.backendDOMNodeId !== undefined) {
-      // A node the DOM read does not know (added between the two reads) cannot be checked: its value is not shown.
-      const sensitive = info === undefined || isSensitiveNode(info);
-      const type = info?.tag === 'INPUT' && (info.attrs.get('type') ?? '').toLowerCase() === 'password' ? ' type=password' : '';
-      let value = '';
-      // Before anything else: a sensitive field is redacted whatever role the page gives it.
-      if (sensitive) value = ' value=[redacted]';
-      else if (CHECK_ROLES.has(role)) value = property(node, 'checked') === 'true' || property(node, 'checked') === true ? ' checked' : ' unchecked';
-      else if (VALUE_ROLES.has(role)) value = ` value=${JSON.stringify(clip(collapse(node.value?.value), VALUE_MAX))}`;
       const disabled = property(node, 'disabled') === true ? ' disabled' : '';
-      push(`${indent}[${input.refFor(node.backendDOMNodeId, frame)}] ${role} ${JSON.stringify(shownName(node, info))}${type}${value}${disabled}`);
+      push(`${indent}[${input.refFor(node.backendDOMNodeId, frame)}] ${role} ${JSON.stringify(shownName(node, info))}${fieldState(node, role, info)}${disabled}`);
       return;
     }
     children();
   };
 
   walkFrame(input.mainFrame, '');
-  const mainRoot = rootOf(input.trees.get(input.mainFrame) ?? []);
-  return { text: lines.join('\n'), title: collapse(mainRoot?.name?.value) };
+  return { text: lines.join('\n'), title: titleOf(input.trees, input.mainFrame) };
 }

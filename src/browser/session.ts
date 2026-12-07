@@ -131,6 +131,8 @@ export class BrowserSession {
       grant: (grantId) => s.grants.live.get(grantId),
       control: () => s.control.state,
       screenshots: () => s.router.advancedAvailable && s.cdp.prefs.enabled,
+      relayContract: () => s.relay.relayContract,
+      webmcp: () => s.relay.webmcpContract,
       onActivity: (activity, running) => s.panel.onActivity(activity, running),
       onTabsChanged: () => s.persistTabs(),
       now: s.now,

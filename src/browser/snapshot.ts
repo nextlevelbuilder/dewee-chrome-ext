@@ -10,11 +10,18 @@
  *
  * Snapshot: a compact accessibility outline, one element per line (`[e12] button "Sign in"`).
  * Refs live in the isolated world (invisible to the page), bound to a generation the extension
- * moves on every navigation; a large DOM change marks them stale. Values of password, PIN, payment
+ * moves on every navigation. Each ref remembers what its element was when a snapshot showed it
+ * (role, name, whether it is sensitive or editable, its frame's origin) and is checked against
+ * that before it is used; the refs of a page go stale together only when most of their elements
+ * are gone. Values of password, PIN, payment
  * and one-time-code fields are never read out, whatever role the page gives them; hidden and
  * invisible nodes are skipped;
  * cross-origin frames are omitted and same-origin frames are included only when their origin is
  * in the grant.
+ *
+ * With a `mode` (relay contract 2) the snapshot is written from outline items instead
+ * (page-walk.ts, outline/): interactive only, a delta against the last one, the main text, or the
+ * headings. Without one the text is the v1 outline, line for line.
  */
 import { TYPED_VALUE_MAX } from './limits';
 import type { PressKey } from './protocol';
@@ -22,9 +29,19 @@ import { editorText, replaceEditableText, setValue } from './editable-write';
 import { isHighRiskTarget, riskRole } from './risk';
 import { isEditableField } from './sensitive';
 import { isSecretField, isSensitive, isTextEntry } from './sensitive-dom';
+import type { OutlineMode } from './outline/items';
+import { render, type Baseline } from './outline/render';
+import { collectItems, type WalkContext } from './page-walk';
+import { hasModelContext } from './webmcp-available';
 
 export type PageRequest =
-  | { op: 'snapshot'; origins: string[]; generation: number; maxChars: number }
+  /**
+   * `mode`: one of the snapshot modes of relay contract 2; without it the text is the v1 outline.
+   * `scope`: a ref of this generation, to read only that element. `viewportOnly`: only what is on screen.
+   */
+  | { op: 'snapshot'; origins: string[]; generation: number; maxChars: number; mode?: OutlineMode; scope?: string; viewportOnly?: boolean }
+  /** What the page offers besides its DOM, read without touching it: WebMCP tools (`document.modelContext`). */
+  | { op: 'probe'; origins: string[] }
   | { op: 'describe'; origins: string[]; generation: number; ref: string }
   /** Describes the element that has keyboard focus (the page body when nothing has). */
   | { op: 'focused'; origins: string[] }
@@ -46,7 +63,9 @@ export type PageRequest =
 export type PageErrorCode = 'stale_ref' | 'element_not_found' | 'element_not_interactable' | 'sensitive_field' | 'origin_not_granted' | 'internal';
 
 export type PageResponse =
-  | { ok: true; op: 'snapshot'; text: string; url: string; title: string }
+  /** `mode`: the mode the text is in, when one was asked for. `deltaFallback`: a delta was asked for and the whole interactive outline is returned. */
+  | { ok: true; op: 'snapshot'; text: string; url: string; title: string; mode?: OutlineMode; deltaFallback?: boolean }
+  | { ok: true; op: 'probe'; webmcp: boolean }
   | { ok: true; op: 'describe'; role: string; name: string; sensitive: boolean; editable: boolean }
   | { ok: true; op: 'click' | 'highlight' | 'press' | 'scroll' | 'watch' }
   /** `needApproval: false`: the element was clicked. `true`: nothing was clicked, the person must confirm first. */
@@ -55,14 +74,18 @@ export type PageResponse =
   | { ok: true; op: 'type'; value?: string; submitted?: boolean }
   | { ok: true; op: 'findText'; found: boolean }
   /** `effect: 'maybe'`: the step failed after events had already been dispatched to the page. */
-  | { ok: false; code: PageErrorCode; effect?: 'maybe' };
+  /**
+   * `refOnly`: with `stale_ref`, only this ref is out of date (its element is no longer what the
+   * snapshot showed); the other refs of the generation still hold.
+   */
+  | { ok: false; code: PageErrorCode; effect?: 'maybe'; refOnly?: true };
 
 export function pageRun(request: PageRequest): PageResponse {
   const STATE_KEY = '__deweeBrowserControl';
   /** Set right before the first event reaches the page; a failure after it may have had an effect. */
   let acted = false;
-  /** DOM nodes added or removed after a snapshot beyond which its refs are treated as stale. */
-  const MUTATION_LIMIT = 200;
+  /** The share of a snapshot's refs whose elements must be gone before all of them are treated as stale. */
+  const GONE_LIMIT = 0.6;
   const TEXT_LINE_MAX = 300;
   const VALUE_MAX = 200;
   /** How long the outline stays after a click, and while the person is asked to confirm one. */
@@ -70,14 +93,27 @@ export function pageRun(request: PageRequest): PageResponse {
   const OUTLINE_WAITING_MS = 15_000;
   const OUTLINE_KEY = '__deweeBrowserOutline';
 
+  /** What an element was when a snapshot last showed its ref. */
+  interface Fingerprint {
+    role: string;
+    name: string;
+    sensitive: boolean;
+    editable: boolean;
+    frameOrigin: string;
+  }
+  interface RefEntry {
+    el: WeakRef<Element>;
+    seen: Fingerprint;
+    /** A landmark: its ref names a `scope` and takes no input. */
+    container: boolean;
+  }
   interface RefState {
     generation: number;
     next: number;
-    refs: Map<string, WeakRef<Element>>;
+    refs: Map<string, RefEntry>;
     ids: WeakMap<Element, string>;
-    mutations: number;
-    dirty: boolean;
-    observer: MutationObserver | null;
+    /** What the next `delta` snapshot is compared with. */
+    baseline?: Baseline;
   }
   type Holder = Record<string, unknown>;
   const holder = globalThis as unknown as Holder;
@@ -262,33 +298,45 @@ export function pageRun(request: PageRequest): PageResponse {
   }
 
   function freshState(generation: number): RefState {
-    currentState()?.observer?.disconnect();
-    const state: RefState = { generation, next: 1, refs: new Map(), ids: new WeakMap(), mutations: 0, dirty: false, observer: null };
-    if (typeof MutationObserver === 'function' && document.documentElement) {
-      state.observer = new MutationObserver((records) => {
-        for (const record of records) state.mutations += record.addedNodes.length + record.removedNodes.length;
-        if (state.mutations > MUTATION_LIMIT) state.dirty = true;
-      });
-      state.observer.observe(document.documentElement, { childList: true, subtree: true });
-    }
+    const state: RefState = { generation, next: 1, refs: new Map(), ids: new WeakMap() };
     holder[STATE_KEY] = state;
     return state;
   }
 
-  function refFor(state: RefState, el: Element): string {
-    const known = state.ids.get(el);
-    if (known) return known;
-    const ref = `e${state.next++}`;
+  const fingerprint = (el: Element, name: string): Fingerprint => ({ role: roleOf(el), name, sensitive: isSensitive(el), editable: isEditable(el), frameOrigin: pageOrigin(el.ownerDocument) });
+
+  /** The element's ref, new or known. Showing it in a snapshot is what brings its fingerprint up to date. */
+  function refFor(state: RefState, el: Element, name: string, container = false): string {
+    const ref = state.ids.get(el) ?? `e${state.next++}`;
     state.ids.set(el, ref);
-    state.refs.set(ref, new WeakRef(el));
+    state.refs.set(ref, { el: new WeakRef(el), seen: fingerprint(el, name), container });
     return ref;
   }
 
-  function snapshot(generation: number, maxChars: number): PageResponse {
+  const gone = (entry: RefEntry): boolean => entry.el.deref()?.isConnected !== true;
+
+  /** Most elements the refs point at are gone: the page was rebuilt, and the refs go stale together. */
+  function mostlyGone(state: RefState): boolean {
+    let missing = 0;
+    for (const entry of state.refs.values()) if (gone(entry)) missing += 1;
+    return state.refs.size > 0 && missing / state.refs.size > GONE_LIMIT;
+  }
+
+  /** The state a snapshot of this generation reads into, or null when its refs went stale and a new generation must begin. */
+  function stateFor(generation: number): RefState | null {
     const existing = currentState();
-    if (existing && existing.generation === generation && existing.dirty) return { ok: false, code: 'stale_ref' };
-    const state = existing && existing.generation === generation ? existing : freshState(generation);
-    state.mutations = 0;
+    if (!existing || existing.generation !== generation) return freshState(generation);
+    return mostlyGone(existing) ? null : existing;
+  }
+
+  /** After a whole-page snapshot: refs whose elements are gone are dropped, so the next count starts from what was shown. */
+  function forgetGone(state: RefState): void {
+    for (const [ref, entry] of state.refs) if (gone(entry)) state.refs.delete(ref);
+  }
+
+  function snapshot(generation: number, maxChars: number): PageResponse {
+    const state = stateFor(generation);
+    if (!state) return { ok: false, code: 'stale_ref' };
     const lines: string[] = [];
     let used = 0;
     let full = false;
@@ -335,7 +383,8 @@ export function pageRun(request: PageRequest): PageResponse {
         const role = roleOf(el);
         if (isTextEntry(el) && isSensitive(el)) {
           // A secret editable is one redacted line whatever its role or size; its text is never walked.
-          if (hasArea(el)) push(`${indent}[${refFor(state, el)}] ${INTERACTIVE_ROLES.has(role) ? role : 'textbox'} ${JSON.stringify(clip(nameOf(el), TEXT_LINE_MAX))} value=[redacted]${isDisabled(el) ? ' disabled' : ''}`);
+          const name = clip(nameOf(el), TEXT_LINE_MAX);
+          if (hasArea(el)) push(`${indent}[${refFor(state, el, name)}] ${INTERACTIVE_ROLES.has(role) ? role : 'textbox'} ${JSON.stringify(name)} value=[redacted]${isDisabled(el) ? ' disabled' : ''}`);
           continue;
         }
         // An element with a secret editable inside it is walked, not summed up in one line, so the
@@ -354,7 +403,7 @@ export function pageRun(request: PageRequest): PageResponse {
         if (summed && INTERACTIVE_ROLES.has(role) && hasArea(el)) {
           const name = clip(nameOf(el), TEXT_LINE_MAX);
           const type = inputType(el) === 'password' ? ' type=password' : '';
-          push(`${indent}[${refFor(state, el)}] ${role} ${JSON.stringify(name)}${type}${valueOf(el, role)}${isDisabled(el) ? ' disabled' : ''}`);
+          push(`${indent}[${refFor(state, el, name)}] ${role} ${JSON.stringify(name)}${type}${valueOf(el, role)}${isDisabled(el) ? ' disabled' : ''}`);
           continue;
         }
         walk(el, indent);
@@ -364,17 +413,68 @@ export function pageRun(request: PageRequest): PageResponse {
     };
 
     if (document.body) walk(document.body, '');
+    forgetGone(state);
     return { ok: true, op: 'snapshot', text: lines.join('\n'), url: document.location.href, title: collapse(document.title) };
   }
 
-  type Resolved = { ok: true; el: Element } | { ok: false; code: PageErrorCode };
+  /** A snapshot in one of the modes of relay contract 2 (see outline/render.ts). */
+  function modeSnapshot(generation: number, maxChars: number, mode: OutlineMode, scope: string | undefined, viewportOnly: boolean): PageResponse {
+    const state = stateFor(generation);
+    if (!state) return { ok: false, code: 'stale_ref' };
+    let root: Element | null = document.body;
+    if (scope !== undefined) {
+      root = state.refs.get(scope)?.el.deref() ?? null;
+      if (!root?.isConnected) return { ok: false, code: 'element_not_found' };
+      if (!request.origins.includes(pageOrigin(root.ownerDocument))) return { ok: false, code: 'origin_not_granted' };
+    }
+    const ctx: WalkContext = {
+      origins: request.origins,
+      roleOf,
+      nameOf,
+      valueOf,
+      isVisible,
+      hasArea,
+      isDisabled,
+      isSensitive,
+      isTextEntry,
+      textOf,
+      holdsSecret,
+      pageOrigin,
+      refFor: (el, name, container) => refFor(state, el, name, container),
+      knownRef: (el) => state.ids.get(el),
+      interactiveRoles: INTERACTIVE_ROLES,
+      skipTags: SKIP_TAGS,
+    };
+    const items = root ? collectItems(ctx, { root, scoped: scope !== undefined, text: mode === 'full' || mode === 'read' || mode === 'outline', measureText: viewportOnly }) : [];
+    const url = document.location.href;
+    const title = collapse(document.title);
+    const written = render(items, state.baseline, { mode, maxChars, viewportOnly, scope, url, title });
+    state.baseline = written.baseline;
+    if (scope === undefined) forgetGone(state);
+    return { ok: true, op: 'snapshot', text: written.text, url, title, mode: written.mode, ...(written.deltaFallback ? { deltaFallback: true } : {}) };
+  }
 
+  type Resolved = { ok: true; el: Element } | { ok: false; code: PageErrorCode; refOnly?: true };
+
+  /**
+   * The element a ref of this generation names, when it is still what the snapshot showed. A ref
+   * whose element was rebuilt into something else (another role or name, now sensitive or no
+   * longer editable, in a frame from another origin) is refused by itself; the other refs hold.
+   */
   function resolve(ref: string, generation: number): Resolved {
     const state = currentState();
-    if (!state || state.generation !== generation || state.dirty) return { ok: false, code: 'stale_ref' };
-    const el = state.refs.get(ref)?.deref();
-    if (!el || !el.isConnected) return { ok: false, code: 'element_not_found' };
+    if (!state || state.generation !== generation || mostlyGone(state)) return { ok: false, code: 'stale_ref' };
+    const entry = state.refs.get(ref);
+    const el = entry?.el.deref();
+    if (!entry || !el || !el.isConnected) return { ok: false, code: 'element_not_found' };
     if (!request.origins.includes(pageOrigin(el.ownerDocument))) return { ok: false, code: 'origin_not_granted' };
+    const now = fingerprint(el, clip(nameOf(el), TEXT_LINE_MAX));
+    const seen = entry.seen;
+    if (now.role !== seen.role || now.name !== seen.name || now.sensitive !== seen.sensitive || now.editable !== seen.editable || now.frameOrigin !== seen.frameOrigin) {
+      return { ok: false, code: 'stale_ref', refOnly: true };
+    }
+    // A landmark's ref only names what a snapshot is scoped to.
+    if (entry.container) return { ok: false, code: 'element_not_interactable' };
     for (let node: Element | null = el; node; node = node.parentElement) {
       if (!isVisible(node)) return { ok: false, code: 'element_not_interactable' };
     }
@@ -501,7 +601,10 @@ export function pageRun(request: PageRequest): PageResponse {
     if (!topGranted()) return { ok: false, code: 'origin_not_granted' };
     switch (request.op) {
       case 'snapshot':
-        return snapshot(request.generation, request.maxChars);
+        if (request.mode === undefined) return snapshot(request.generation, request.maxChars);
+        return modeSnapshot(request.generation, request.maxChars, request.mode, request.scope, request.viewportOnly === true);
+      case 'probe':
+        return { ok: true, op: 'probe', webmcp: hasModelContext(document) };
       case 'describe': {
         const found = resolve(request.ref, request.generation);
         if (!found.ok) return found;
