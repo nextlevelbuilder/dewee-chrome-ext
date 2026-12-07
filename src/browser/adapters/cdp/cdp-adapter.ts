@@ -11,15 +11,19 @@
  * - click/type/press: trusted input (`Input.*`) after a hit test at the element's centre. Keys go
  *   only where focus is known to be: the main frame or a granted same-process frame, never a
  *   sensitive field (shadow roots included). A failure once input was sent is marked
- *   `effect: 'maybe'`, which the executor reports as `outcome_unknown`.
+ *   `effect: 'maybe'`, which the executor reports as `outcome_unknown`. What `type` reports back
+ *   (the field's text, whether it was submitted) is read afterwards and left out when it cannot be
+ *   read: a failed read never turns typing that happened into a failure.
  * - screenshot: the visible viewport only, sensitive fields and every frame that cannot be
  *   redacted field by field blacked out; the boxes are measured before and after the capture and
  *   must agree, otherwise no image is returned.
  * - frames: in-process frames whose origin is in the grant are read and driven; out-of-process
  *   (cross-site) frames are left out and their elements cannot be targeted.
  */
+import { TYPED_VALUE_MAX } from '../../limits';
 import type { PressKey } from '../../protocol';
 import { urlOrigin } from '../../policy';
+import { isHighRiskTarget, riskRole } from '../../risk';
 import type { DriverErrorCode, DriverRequest, DriverResponse, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
 import { formatOutline, indexDom, isEditableNode, isSensitiveNode, isTextEntryNode, nameOf, property, roleOf, shownName, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
@@ -31,6 +35,8 @@ export const DISPATCH_GRACE_MS = 600;
 const MAX_FRAMES = 10;
 /** Most boxes a screenshot blacks out; a page with more is refused rather than sent half redacted. */
 export const MAX_REDACTIONS = 64;
+/** Boxes of a screenshot measured at the same time. */
+const QUAD_CONCURRENCY = 8;
 
 interface RefTarget {
   backend: number;
@@ -92,6 +98,8 @@ const KEYS: Record<PressKey, { key: string; code: string; keyCode: number; text?
 
 /** Elements that may hold another document; `<object>`/`<embed>` can host a cross-site page too. */
 const OWNER_TAGS = new Set(['IFRAME', 'FRAME', 'FENCEDFRAME', 'PORTAL', 'OBJECT', 'EMBED']);
+/** Elements whose text starts on its own line: a space stands between them when an editor's text is read back. */
+const BLOCK_TAGS = new Set(['P', 'DIV', 'BR', 'LI', 'TR', 'PRE', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
 const isFrameOwner = (info: DomInfo): boolean => OWNER_TAGS.has(info.tag) || info.childFrame !== undefined;
 
 /** The reason given when no tree shows focus and a frame on the page may hold it unseen. */
@@ -208,56 +216,54 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         return this.snapshot(tabId, request.origins, request.generation, request.maxChars);
       case 'describe': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
-        const ax = await this.axNode(tabId, target);
-        const dom = await this.describeDom(tabId, target);
-        // An element the document no longer lists cannot be checked: it is treated like a secret field.
-        const sensitive = dom === undefined || isSensitiveNode(dom, nameOf(ax));
-        return { ok: true, op: 'describe', role: roleOf(ax), name: shownName(ax, dom), sensitive, editable: isEditableNode(dom) };
+        const { described } = await this.describe(tabId, target);
+        return { ok: true, op: 'describe', ...described };
+      }
+      case 'clickOrDescribe': {
+        const target = await this.target(tabId, request.origins, request.generation, request.ref);
+        const { described, dom } = await this.describe(tabId, target);
+        // An element the document no longer lists cannot be judged: the person is asked.
+        if (dom === undefined || isHighRiskTarget(riskRole(dom.tag, dom.attrs.get('href'), described.role), described.name)) {
+          // Not clicked: outlined while the person decides (a page the outline fails on is still described).
+          await this.highlight(tabId, target).catch((error: unknown) => {
+            if (!(error instanceof CdpFailure) || error.code !== 'internal') throw error;
+          });
+          return { ok: true, op: 'clickOrDescribe', needApproval: true, ...described };
+        }
+        await this.click(tabId, target);
+        return { ok: true, op: 'clickOrDescribe', needApproval: false, ...described };
       }
       case 'highlight': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
-        await this.send(tabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backend });
-        if (!this.overlay.has(tabId)) {
-          await this.send(tabId, 'DOM.enable');
-          await this.send(tabId, 'Overlay.enable');
-          this.overlay.add(tabId);
-        }
-        await this.send(tabId, 'Overlay.highlightNode', {
-          backendNodeId: target.backend,
-          highlightConfig: { showInfo: false, contentColor: { r: 124, g: 58, b: 237, a: 0.15 }, borderColor: { r: 124, g: 58, b: 237, a: 0.9 } },
-        });
+        await this.highlight(tabId, target);
         return { ok: true, op: 'highlight' };
       }
       case 'click': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         await this.axNode(tabId, target);
-        const point = await this.reachable(tabId, target);
-        await this.hideHighlight(tabId);
-        const base = { x: point.x, y: point.y, button: 'left', clickCount: 1 };
-        await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
-        await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mousePressed', buttons: 1 });
-        await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 });
+        await this.click(tabId, target);
         return { ok: true, op: 'click' };
       }
       case 'type': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         const ax = await this.axNode(tabId, target);
-        const dom = await this.describeDom(tabId, target);
+        const index = await this.domIndex(tabId, target);
+        const dom = index.get(target.backend);
         if (dom === undefined || isSensitiveNode(dom, nameOf(ax))) return fail('sensitive_field');
         if (!isEditableNode(dom)) return fail('element_not_interactable');
         await this.reachable(tabId, target);
         await this.send(tabId, 'DOM.focus', { backendNodeId: target.backend });
         // A focus handler may have moved focus (to a password field, say): type only into the element itself.
-        await this.expectFocus(tabId, request.origins, target);
+        await this.expectFocus(tabId, request.origins, target, dom);
         // Replace what is there, like the Standard adapter: select all, then insert (or delete).
         await this.key(tabId, { key: 'a', code: 'KeyA', keyCode: 65 }, ['selectAll']);
         if (request.text) await this.dispatch(tabId, 'Input.insertText', { text: request.text });
         else await this.key(tabId, { key: 'Delete', code: 'Delete', keyCode: 46 });
         if (request.submit) {
-          await this.expectFocus(tabId, request.origins, target);
+          await this.expectFocus(tabId, request.origins, target, dom);
           await this.key(tabId, KEYS.Enter);
         }
-        return { ok: true, op: 'type' };
+        return { ok: true, op: 'type', ...(await this.typed(tabId, target, dom, request, this.inForm(index, target.backend))) };
       }
       case 'press': {
         const frames = await this.frames(tabId);
@@ -357,19 +363,121 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   }
 
   /**
-   * The element's DOM record, read from the whole document once the node is known to exist: an
-   * editable div is sensitive by its label, its group or the editable it sits in, and any element
-   * can be named through text that holds a secret, none of which the node alone shows. Undefined
-   * when the document does not list it.
+   * The document's index, read whole once the node is known to exist: an editable div is sensitive
+   * by its label, its group or the editable it sits in, and any element can be named through text
+   * that holds a secret, none of which the node alone shows. The element is missing from it when
+   * the document does not list it.
    */
-  private async describeDom(tabId: number, target: RefTarget): Promise<DomInfo | undefined> {
+  private async domIndex(tabId: number, target: RefTarget): Promise<Map<number, DomInfo>> {
     try {
       await this.send<{ node: DomNode }>(tabId, 'DOM.describeNode', { backendNodeId: target.backend });
     } catch (error) {
       throw this.nodeError(error);
     }
     const frames = await this.frames(tabId);
-    return (await this.document(tabId, frames.main)).get(target.backend);
+    return this.document(tabId, frames.main);
+  }
+
+  /** What the executor (and the person, on an approval card) is told about the element. */
+  private async describe(tabId: number, target: RefTarget): Promise<{ described: { role: string; name: string; sensitive: boolean; editable: boolean }; dom: DomInfo | undefined }> {
+    const ax = await this.axNode(tabId, target);
+    const dom = (await this.domIndex(tabId, target)).get(target.backend);
+    // An element the document no longer lists cannot be checked: it is treated like a secret field.
+    const sensitive = dom === undefined || isSensitiveNode(dom, nameOf(ax));
+    return { described: { role: roleOf(ax), name: shownName(ax, dom), sensitive, editable: isEditableNode(dom) }, dom };
+  }
+
+  private async highlight(tabId: number, target: RefTarget): Promise<void> {
+    await this.send(tabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backend });
+    if (!this.overlay.has(tabId)) {
+      await this.send(tabId, 'DOM.enable');
+      await this.send(tabId, 'Overlay.enable');
+      this.overlay.add(tabId);
+    }
+    await this.send(tabId, 'Overlay.highlightNode', {
+      backendNodeId: target.backend,
+      highlightConfig: { showInfo: false, contentColor: { r: 124, g: 58, b: 237, a: 0.15 }, borderColor: { r: 124, g: 58, b: 237, a: 0.9 } },
+    });
+  }
+
+  /** A trusted click at the element's centre, after the hit test there. */
+  private async click(tabId: number, target: RefTarget): Promise<void> {
+    const point = await this.reachable(tabId, target);
+    await this.hideHighlight(tabId);
+    const base = { x: point.x, y: point.y, button: 'left', clickCount: 1 };
+    await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mousePressed', buttons: 1 });
+    await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 });
+  }
+
+  /** The element sits in a form (inside a `<form>`, or tied to one by its `form` attribute). */
+  private inForm(index: Map<number, DomInfo>, backend: number): boolean {
+    if (index.get(backend)?.attrs.has('form')) return true;
+    for (let node = index.get(backend)?.parent, depth = 0; node !== undefined && depth < 512; node = index.get(node)?.parent, depth += 1) {
+      if (index.get(node)?.tag === 'FORM') return true;
+    }
+    return false;
+  }
+
+  /**
+   * The element as it is now: its attributes over what the document read said about it (its hints,
+   * the secret it sits in) and, with `deep`, the text below it.
+   */
+  private async current(tabId: number, target: RefTarget, known: DomInfo, deep = false): Promise<{ info: DomInfo; text: string }> {
+    const { node } = await this.send<{ node: DomNode }>(tabId, 'DOM.describeNode', { backendNodeId: target.backend, ...(deep ? { depth: -1 } : {}) });
+    const attrs = new Map<string, string>();
+    const list = node.attributes ?? [];
+    for (let i = 0; i + 1 < list.length; i += 2) attrs.set((list[i] as string).toLowerCase(), list[i + 1] as string);
+    let text = '';
+    const read = (child: DomNode) => {
+      if (child.nodeType === 3) text += child.nodeValue ?? '';
+      const block = BLOCK_TAGS.has(child.nodeName.toUpperCase());
+      if (block) text += ' ';
+      for (const inner of child.children ?? []) read(inner);
+      if (block) text += ' ';
+    };
+    for (const child of node.children ?? []) read(child);
+    return { info: { ...known, tag: node.nodeName.toUpperCase(), attrs }, text: text.replace(/\s+/g, ' ').trim() };
+  }
+
+  /**
+   * What `type` reports once the text went in, read back from the element (never through script):
+   *
+   * - `value`: the text of an `<input>` or `<textarea>` as Chrome's accessibility tree gives it, the
+   *   text nodes of any other editable; clipped by code points. Left out when the element is gone
+   *   or can no longer be shown to hold no secret.
+   * - `submitted`: false without `submit`. After Enter: true when the page cleared or removed the
+   *   field; false when the field is in no form and kept its text. For a field in a form that kept
+   *   its text it is left out: the debugger cannot ask the form whether it was valid, so the
+   *   executor decides from whether a navigation began.
+   *
+   * Everything here runs after input reached the page, so a read that fails only leaves a field out.
+   */
+  private async typed(tabId: number, target: RefTarget, known: DomInfo, request: { text: string; submit: boolean }, inForm: boolean): Promise<{ value?: string; submitted?: boolean }> {
+    let value: string | undefined;
+    let gone = false;
+    try {
+      const control = known.tag === 'INPUT' || known.tag === 'TEXTAREA';
+      const fresh = await this.current(tabId, target, known, !control);
+      const { nodes } = await this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getPartialAXTree', { backendNodeId: target.backend, fetchRelatives: false });
+      const node = nodes.find((n) => n.backendDOMNodeId === target.backend);
+      if (node && !node.ignored && fresh.info.tag === known.tag && !known.holdsSecret && !isSensitiveNode(fresh.info, nameOf(node))) {
+        // Chrome leaves the value of an empty field out of the tree.
+        const held = node.value?.value;
+        const text = control ? (typeof held === 'string' ? held : held === undefined ? '' : undefined) : fresh.text;
+        if (text !== undefined) {
+          const chars = Array.from(text);
+          value = chars.length > TYPED_VALUE_MAX ? chars.slice(0, TYPED_VALUE_MAX).join('') : text;
+        }
+      }
+    } catch (error) {
+      gone = error instanceof CdpFailure && error.code === 'internal' && GONE.test(error.detail);
+    }
+    const read = value !== undefined ? { value } : {};
+    if (!request.submit) return { ...read, submitted: false };
+    if (request.text.trim() !== '' && (gone || value?.trim() === '')) return { ...read, submitted: true };
+    if (gone || value === undefined || inForm) return read;
+    return { ...read, submitted: false };
   }
 
   private nodeError(error: unknown): CdpFailure {
@@ -501,10 +609,33 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     return backend;
   }
 
-  /** Focus is on the element being typed into (and it is still allowed to receive keys). */
-  private async expectFocus(tabId: number, origins: string[], target: RefTarget): Promise<void> {
-    const focused = await this.keyTarget(tabId, origins, await this.frames(tabId));
+  /**
+   * Focus is on the element being typed into (and it is still allowed to receive keys). An element
+   * of the main document is asked directly: Chrome marks it focused only while it is that
+   * document's focused element, and it must still be no secret field and no frame, on a page still
+   * in the grant. Anything else (an element in a frame, focus elsewhere, a read that failed) goes
+   * through the full lookup over every frame, which refuses whatever it cannot place.
+   */
+  private async expectFocus(tabId: number, origins: string[], target: RefTarget, known: DomInfo): Promise<void> {
+    const frames = await this.frames(tabId);
+    if (target.frame === frames.main && origins.includes(frames.origins.get(frames.main) ?? '') && (await this.holdsFocus(tabId, target, known))) return;
+    const focused = await this.keyTarget(tabId, origins, frames);
     if (focused !== target.backend) throw new CdpFailure('element_not_interactable', false);
+  }
+
+  /** The element's own accessibility node says it has focus, and it may still take keys. False when that cannot be shown. */
+  private async holdsFocus(tabId: number, target: RefTarget, known: DomInfo): Promise<boolean> {
+    try {
+      const { nodes } = await this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getPartialAXTree', { backendNodeId: target.backend, fetchRelatives: false });
+      const node = nodes.find((n) => n.backendDOMNodeId === target.backend);
+      if (!node || node.ignored || !isFocused(node)) return false;
+      const { info } = await this.current(tabId, target, known);
+      return !isSensitiveNode(info, nameOf(node)) && !isFrameOwner(info);
+    } catch (error) {
+      // A refusal, a timeout or a cancellation ends the command; a node Chrome cannot read is looked up the long way.
+      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
+      return false;
+    }
   }
 
   // ---------- Input ----------
@@ -524,9 +655,10 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   private async snapshot(tabId: number, origins: string[], generation: number, maxChars: number): Promise<DriverResponse> {
     const frames = await this.frames(tabId);
     if (!origins.includes(frames.origins.get(frames.main) ?? '')) return fail('origin_not_granted');
-    const dom = await this.document(tabId, frames.main);
+    // The two reads do not depend on each other: both go out at once.
+    const [dom, mainTree] = await Promise.all([this.document(tabId, frames.main), this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getFullAXTree')]);
     const trees = new Map<string, AXNode[]>();
-    trees.set(frames.main, (await this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getFullAXTree')).nodes);
+    trees.set(frames.main, mainTree.nodes);
     const granted = new Set([...frames.origins].filter(([, origin]) => origin !== null && origins.includes(origin)).map(([id]) => id));
     for (const frame of granted) {
       if (frame === frames.main || trees.size > MAX_FRAMES) continue;
@@ -595,20 +727,30 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
 
   /** The boxes to black out right now, or null when one of them could not be measured. */
   private async layout(tabId: number, frames: Frames, origins: string[]): Promise<Layout | null> {
-    const targets = this.redactionTargets(await this.document(tabId, frames.main), frames, origins);
+    const [dom, { cssVisualViewport: view }] = await Promise.all([this.document(tabId, frames.main), this.send<{ cssVisualViewport: Viewport }>(tabId, 'Page.getLayoutMetrics')]);
+    const targets = this.redactionTargets(dom, frames, origins);
     if (targets.length > MAX_REDACTIONS) throw new CdpFailure('internal', false, 'too many areas to black out');
-    const { cssVisualViewport: view } = await this.send<{ cssVisualViewport: Viewport }>(tabId, 'Page.getLayoutMetrics');
-    const quads: number[][] = [];
-    for (const backendNodeId of targets) {
-      try {
-        quads.push(...(await this.send<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId })).quads);
-      } catch (error) {
-        // A refusal, a timeout or a cancellation ends the screenshot.
-        if (!(error instanceof CdpFailure) || error.code !== 'internal') throw error;
-        // Not rendered: nothing to hide. Any other failure (the node went away, ...) means this measurement cannot be trusted.
-        if (!NO_BOX.test(error.detail)) return null;
+    // Measured a few at a time; the results keep the order of `targets`, which the two measurements are compared by.
+    const measured: Array<number[][] | null> = new Array<number[][] | null>(targets.length).fill(null);
+    let untrusted = false;
+    let next = 0;
+    const measure = async () => {
+      while (next < targets.length && !untrusted) {
+        const at = next++;
+        try {
+          measured[at] = (await this.send<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: targets[at] })).quads;
+        } catch (error) {
+          // A refusal, a timeout or a cancellation ends the screenshot (and the other measurements).
+          const ended = !(error instanceof CdpFailure) || error.code !== 'internal';
+          // Not rendered: nothing to hide. Any other failure (the node went away, ...) means this measurement cannot be trusted.
+          if (ended || !NO_BOX.test(error.detail)) untrusted = true;
+          if (ended) throw error;
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(QUAD_CONCURRENCY, targets.length) }, measure));
+    if (untrusted) return null;
+    const quads = measured.flatMap((found) => found ?? []);
     return { key: JSON.stringify([view.pageX, view.pageY, view.clientWidth, view.clientHeight, targets, quads]), quads, width: view.clientWidth };
   }
 

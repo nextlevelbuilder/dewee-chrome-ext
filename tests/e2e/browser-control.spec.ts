@@ -48,7 +48,7 @@ test('an allowed agent opens, reads, types and clicks on the granted site', asyn
   expect(text).not.toContain('hidden-token-e2e');
   expect(text).not.toContain('Hidden text e2e');
 
-  expect(await run('type', { tab: 't1', ref: refOf(text, 'Email'), generation, text: 'ada@example.test' })).toMatchObject({ ok: true });
+  expect(await run('type', { tab: 't1', ref: refOf(text, 'Email'), generation, text: 'ada@example.test' })).toMatchObject({ ok: true, result: { value: 'ada@example.test', submitted: false } });
   expect(await run('type', { tab: 't1', ref: refOf(text, 'Password'), generation, text: 'guess' })).toMatchObject({ ok: false, error: { code: 'sensitive_field' } });
   expect(await run('click', { tab: 't1', ref: refOf(text, 'Next'), generation })).toMatchObject({ ok: true, result: { tab: 't1' } });
 

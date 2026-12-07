@@ -103,7 +103,7 @@ test('reads the accessibility tree with the same redaction, acts, and lets go af
   for (const secret of ['hunter2-e2e-secret', 'hidden-token-e2e', 'Hidden text e2e']) expect(text).not.toContain(secret);
   await expect.poll(() => siteAttached(serviceWorker)).toBe(false);
 
-  expect(await run('type', { tab: 't1', ref: refOf(text, 'Email'), generation, text: 'ada@example.test' })).toMatchObject({ ok: true });
+  expect(await run('type', { tab: 't1', ref: refOf(text, 'Email'), generation, text: 'ada@example.test' })).toMatchObject({ ok: true, result: { value: 'ada@example.test', submitted: false } });
   expect(await run('type', { tab: 't1', ref: refOf(text, 'Password'), generation, text: 'guess' })).toMatchObject({ ok: false, error: { code: 'sensitive_field' } });
   expect(await run('click', { tab: 't1', ref: refOf(text, 'Next'), generation })).toMatchObject({ ok: true, result: { tab: 't1' } });
   const page = context.pages().find((p) => p.url().startsWith(siteOrigin));

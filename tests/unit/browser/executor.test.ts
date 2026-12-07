@@ -1,7 +1,7 @@
 import { ApprovalBroker } from '@/browser/approvals';
 import type { BrowserApi, TabInfo } from '@/browser/chrome-api';
 import { Executor, type ExecutionContext } from '@/browser/executor';
-import { LocalGuard, type ControlState } from '@/browser/policy';
+import { isHighRiskTarget, LocalGuard, type ControlState } from '@/browser/policy';
 import type { DriverRequest, DriverResponse } from '@/browser/adapters/page-driver';
 import { actionParamsSchemas, type BrowserCommand, type Grant } from '@/browser/protocol';
 import { TabRegistry } from '@/browser/tabs';
@@ -22,10 +22,23 @@ function pendingId(approvals: ApprovalBroker): string {
   return first.id;
 }
 
-function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean } = {}) {
+function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void> } = {}) {
   const browserTabs = new Map<number, FakeTab>();
   let nextTabId = 100;
   const pageCalls: DriverRequest[] = [];
+  /** How often the page pressed an element, whichever operation did it. */
+  let clicks = 0;
+  const sleeps: number[] = [];
+  const statusListeners = new Map<number, Set<(status: string) => void>>();
+  const answer = (request: DriverRequest): DriverResponse => {
+    if (options.page) return options.page(request);
+    if (request.op === 'describe') return { ok: true, op: 'describe', role: 'button', name: 'Next', sensitive: false, editable: false } as const;
+    if (request.op === 'focused') return { ok: true, op: 'describe', role: 'textbox', name: 'Message', sensitive: false, editable: true } as const;
+    if (request.op === 'snapshot') return { ok: true, op: 'snapshot', text: '[e1] button "Next"', url: `${ORIGIN}/`, title: 'Shop' } as const;
+    if (request.op === 'findText') return { ok: true, op: 'findText', found: true } as const;
+    if (request.op === 'screenshot') return { ok: true, op: 'screenshot', data: '/9j/AAAA' } as const;
+    return { ok: true, op: request.op } as DriverResponse;
+  };
   const api: BrowserApi & { release: ReturnType<typeof vi.fn> } = {
     release: vi.fn(async () => undefined),
     createTab: vi.fn(async (url: string) => {
@@ -46,14 +59,27 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     },
     run: vi.fn(async (_tabId: number, request: DriverRequest): Promise<DriverResponse> => {
       pageCalls.push(request);
-      if (options.page) return options.page(request);
-      if (request.op === 'describe') return { ok: true, op: 'describe', role: 'button', name: 'Next', sensitive: false, editable: false } as const;
-      if (request.op === 'focused') return { ok: true, op: 'describe', role: 'textbox', name: 'Message', sensitive: false, editable: true } as const;
-      if (request.op === 'snapshot') return { ok: true, op: 'snapshot', text: '[e1] button "Next"', url: `${ORIGIN}/`, title: 'Shop' } as const;
-      if (request.op === 'findText') return { ok: true, op: 'findText', found: true } as const;
-      if (request.op === 'screenshot') return { ok: true, op: 'screenshot', data: '/9j/AAAA' } as const;
-      return { ok: true, op: request.op } as DriverResponse;
+      if (request.op !== 'clickOrDescribe') {
+        const response = answer(request);
+        if (request.op === 'click' && response.ok) clicks += 1;
+        return response;
+      }
+      // As both adapters do it: the element is looked up, and pressed only when that needs no
+      // confirmation. What it looks like and what a click does come from the test's `describe` and `click` answers.
+      const described = answer({ ...request, op: 'describe' });
+      if (!described.ok || described.op !== 'describe') return described;
+      const { role, name, sensitive, editable } = described;
+      if (isHighRiskTarget(role, name)) return { ok: true, op: 'clickOrDescribe', needApproval: true, role, name, sensitive, editable };
+      const clicked = answer({ ...request, op: 'click' });
+      if (!clicked.ok) return clicked;
+      clicks += 1;
+      return { ok: true, op: 'clickOrDescribe', needApproval: false, role, name, sensitive, editable };
     }),
+    onTabStatus: (tabId, listener) => {
+      const listeners = statusListeners.get(tabId) ?? new Set();
+      statusListeners.set(tabId, listeners.add(listener));
+      return () => listeners.delete(listener);
+    },
     hasHostPermission: vi.fn(async (origin: string) => origin === ORIGIN),
   };
   const tabs = new TabRegistry();
@@ -80,10 +106,18 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     onActivity: (activity, running) => activities.push(`${running ? 'start' : 'end'}:${activity.action}`),
     onTabsChanged: () => undefined,
     now: () => NOW,
-    sleep: async (_ms, signal) => {
+    sleep: async (ms, signal) => {
+      sleeps.push(ms);
       if (signal.aborted) throw signal.reason;
+      await options.sleep?.(ms, signal);
     },
   });
+  /** Chrome reports a new loading status of the tab, as `chrome.tabs.onUpdated` would. */
+  const tabStatus = (tabId: number, status: 'loading' | 'complete') => {
+    const tab = browserTabs.get(tabId);
+    if (tab) tab.status = status;
+    for (const listener of [...(statusListeners.get(tabId) ?? [])]) listener(status);
+  };
   /** An owned tab `t1` on the granted origin. */
   const ownTab = (url = `${ORIGIN}/cart`) => {
     browserTabs.set(7, { id: 7, url, title: 'Cart', status: 'complete', active: true });
@@ -95,10 +129,15 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
   };
   return {
     api,
+    executor,
     tabs,
     approvals,
     browserTabs,
     pageCalls,
+    clicks: () => clicks,
+    sleeps,
+    tabStatus,
+    listening: (tabId: number) => statusListeners.get(tabId)?.size ?? 0,
     activities,
     ownTab,
     run,
@@ -236,28 +275,61 @@ describe('Executor: click and type', () => {
     const t = setup();
     t.ownTab();
     await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart' });
-    expect(opsOf(t.pageCalls)).toEqual(['watch', 'describe', 'highlight', 'click']);
+    // One page call looks the element up, outlines it and clicks it; the watcher goes in once per document.
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'clickOrDescribe']);
+    expect(t.clicks()).toBe(1);
     expect(t.api.release).toHaveBeenCalledWith(7);
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).resolves.toMatchObject({ tab: 't1' });
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'clickOrDescribe', 'clickOrDescribe']);
+    expect(t.clicks()).toBe(2);
   });
 
-  it('still clicks when the highlight cannot be shown', async () => {
-    const t = setup({
-      page: (request) =>
-        request.op === 'highlight'
-          ? { ok: false, code: 'internal' }
-          : request.op === 'describe'
-            ? { ok: true, op: 'describe', role: 'button', name: 'Next', sensitive: false, editable: false }
-            : ({ ok: true, op: request.op } as PageResponse),
-    });
+  it('never sleeps a fixed time around a click, and not at all after typing without submit', async () => {
+    const t = setup({ page: (request) => (request.op === 'describe' ? { ok: true, op: 'describe', role: 'textbox', name: 'Search', sensitive: false, editable: true } : ({ ok: true, op: request.op } as PageResponse)) });
     t.ownTab();
     await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).resolves.toMatchObject({ tab: 't1' });
-    expect(opsOf(t.pageCalls)).toEqual(['watch', 'describe', 'highlight', 'click']);
+    // Only the short wait for a navigation to begin.
+    expect(t.sleeps).toEqual([60]);
+    await expect(t.run(command('type', { tab: 't1', ref: 'e1', generation: 1, text: 'shoes' })).promise).resolves.toMatchObject({ tab: 't1' });
+    expect(t.sleeps).toEqual([60]);
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'clickOrDescribe', 'describe', 'type']);
+    expect(t.listening(7)).toBe(0);
+  });
+
+  it('installs the input watcher again after the page changed, the generation moved or an attempt failed', async () => {
+    let refuseWatch = true;
+    const t = setup({
+      page: (request) => {
+        if (request.op === 'watch' && refuseWatch) return { ok: false, code: 'origin_not_granted' };
+        if (request.op === 'describe') return { ok: true, op: 'describe', role: 'button', name: 'Next', sensitive: false, editable: false };
+        return { ok: true, op: request.op } as PageResponse;
+      },
+    });
+    t.ownTab();
+    const click = (generation: number) => t.run(command('click', { tab: 't1', ref: 'e1', generation })).promise;
+    const watches = () => opsOf(t.pageCalls).filter((op) => op === 'watch').length;
+    // A watcher that could not be installed is not remembered as installed.
+    await click(1);
+    refuseWatch = false;
+    await click(1);
+    expect(watches()).toBe(2);
+    await click(1);
+    expect(watches()).toBe(2);
+    // A navigation, a reload or a load that finished may have put a new document in the tab.
+    t.executor.pageChanged(7);
+    await click(1);
+    expect(watches()).toBe(3);
+    // A new generation (a large DOM change) asks again too.
+    t.tabs.bump(7);
+    await click(2);
+    expect(watches()).toBe(4);
   });
 
   it('denies a high-risk click when no side panel is open', async () => {
     const t = setup({ page: (request) => (request.op === 'describe' ? { ok: true, op: 'describe', role: 'button', name: 'Place order', sensitive: false, editable: false } : ({ ok: true, op: request.op } as PageResponse)) });
     t.ownTab();
     await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).rejects.toMatchObject({ code: 'approval_denied' });
+    expect(t.clicks()).toBe(0);
     expect(opsOf(t.pageCalls)).not.toContain('click');
   });
 
@@ -271,13 +343,17 @@ describe('Executor: click and type', () => {
     expect(t.approvals.pending).toMatchObject([{ action: 'click', target: 'Delete account', domain: 'shop.example.test', agentName: 'Researcher', channel: 'telegram' }]);
     t.approvals.answer(pendingId(t.approvals), false);
     await expect(denied.promise).rejects.toMatchObject({ code: 'approval_denied' });
-    expect(opsOf(t.pageCalls)).not.toContain('click');
+    expect(t.clicks()).toBe(0);
+    expect(denied.context.sideEffect).toBe(false);
 
     const approved = t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 }));
     await flush();
     t.approvals.answer(pendingId(t.approvals), true);
     await expect(approved.promise).resolves.toMatchObject({ tab: 't1' });
-    expect(opsOf(t.pageCalls)).toContain('click');
+    // Described again after the answer, then clicked with the plain click.
+    expect(opsOf(t.pageCalls).slice(-3)).toEqual(['clickOrDescribe', 'describe', 'click']);
+    expect(t.clicks()).toBe(1);
+    expect(approved.context.sideEffect).toBe(true);
   });
 
   it('denies a pending approval when the panel closes', async () => {
@@ -299,6 +375,7 @@ describe('Executor: click and type', () => {
     t.setControl('paused');
     t.approvals.answer(pendingId(t.approvals), true);
     await expect(run.promise).rejects.toMatchObject({ code: 'device_paused' });
+    expect(t.clicks()).toBe(0);
     expect(opsOf(t.pageCalls)).not.toContain('click');
   });
 
@@ -416,6 +493,7 @@ describe('Executor: approvals', () => {
     await flush();
     t.approvals.answer(pendingId(t.approvals), true);
     await expect(run.promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(t.clicks()).toBe(0);
     expect(opsOf(t.pageCalls)).not.toContain('click');
   });
 
@@ -447,6 +525,123 @@ describe('Executor: approvals', () => {
   });
 });
 
+describe('Executor: waiting for a page to load', () => {
+  /** A sleep that lets timers and tab events through, as real time would. */
+  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 1));
+  const button = (request: PageRequest): PageResponse =>
+    request.op === 'describe' ? { ok: true, op: 'describe', role: 'button', name: 'Next', sensitive: false, editable: false } : ({ ok: true, op: request.op } as PageResponse);
+
+  it('waits for a navigation a click started, until Chrome reports it complete', async () => {
+    const t = setup({
+      sleep: tick,
+      page: (request) => {
+        if (request.op === 'click') {
+          t.tabStatus(7, 'loading');
+          const tab = t.browserTabs.get(7);
+          if (tab) tab.url = `${ORIGIN}/checkout`;
+        }
+        return button(request);
+      },
+    });
+    t.ownTab();
+    let settled = false;
+    const click = t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise.finally(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    t.tabStatus(7, 'complete');
+    await expect(click).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/checkout`, title: 'Cart' });
+    expect(t.listening(7)).toBe(0);
+  });
+
+  it('answers a click that starts no navigation after the short grace only', async () => {
+    const t = setup({ sleep: tick, page: button });
+    t.ownTab();
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).resolves.toMatchObject({ tab: 't1' });
+    expect(t.sleeps).toEqual([60]);
+  });
+
+  it('does not take the old page being complete for the end of a navigation it just asked for', async () => {
+    // Real waits here: the navigation shows up well inside the grace it is given.
+    const t = setup({ sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) });
+    t.ownTab();
+    vi.mocked(t.api.updateTab).mockImplementation(async (tabId, url) => {
+      // Chrome answers before the navigation shows: the tab still says `complete` for the old page.
+      setTimeout(() => {
+        t.tabStatus(tabId, 'loading');
+        const tab = t.browserTabs.get(tabId);
+        if (tab) tab.url = url;
+        setTimeout(() => t.tabStatus(tabId, 'complete'), 10);
+      }, 5);
+    });
+    await expect(t.run(command('navigate', { tab: 't1', url: `${ORIGIN}/orders` })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/orders`, title: 'Cart' });
+    expect(t.listening(7)).toBe(0);
+  });
+
+  it('gives a navigation that never shows as loading (same document) a bounded grace', async () => {
+    const t = setup();
+    t.ownTab();
+    await expect(t.run(command('navigate', { tab: 't1', url: `${ORIGIN}/cart#items` })).promise).resolves.toMatchObject({ url: `${ORIGIN}/cart#items` });
+    expect(t.sleeps).toEqual([100]);
+  });
+
+  it('still finds the page loaded when the status events are missed', async () => {
+    const t = setup({ sleep: tick });
+    t.ownTab();
+    vi.mocked(t.api.updateTab).mockImplementation(async (tabId, url) => {
+      const tab = t.browserTabs.get(tabId);
+      if (!tab) return;
+      tab.url = url;
+      tab.status = 'loading';
+      setTimeout(() => (tab.status = 'complete'), 10);
+    });
+    await expect(t.run(command('navigate', { tab: 't1', url: `${ORIGIN}/orders` })).promise).resolves.toMatchObject({ url: `${ORIGIN}/orders` });
+  });
+
+  it('stops listening when the command is cancelled while the page loads', async () => {
+    const t = setup({
+      sleep: tick,
+      page: (request) => {
+        if (request.op === 'click') t.tabStatus(7, 'loading');
+        return button(request);
+      },
+    });
+    t.ownTab();
+    const controller = new AbortController();
+    const click = t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 }), controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort(new Error('stopped'));
+    await expect(click.promise).rejects.toBeDefined();
+    expect(click.context.sideEffect).toBe(true);
+    expect(t.listening(7)).toBe(0);
+  });
+
+  it('reports a submit the adapter could not confirm when a navigation began, and leaves it out otherwise', async () => {
+    const typed = (navigates: boolean, submitted?: boolean) => {
+      const t = setup({
+        sleep: tick,
+        page: (request) => {
+          if (request.op === 'describe') return { ok: true, op: 'describe', role: 'textbox', name: 'Search', sensitive: false, editable: true };
+          if (request.op !== 'type') return { ok: true, op: request.op } as PageResponse;
+          if (navigates) {
+            t.tabStatus(7, 'loading');
+            setTimeout(() => t.tabStatus(7, 'complete'), 5);
+          }
+          return { ok: true, op: 'type', value: 'shoes', ...(submitted !== undefined ? { submitted } : {}) };
+        },
+      });
+      t.ownTab();
+      t.approvals.panelOpened();
+      const run = t.run(command('type', { tab: 't1', ref: 'e2', generation: 1, text: 'shoes', submit: true }));
+      void flush().then(() => t.approvals.answer(pendingId(t.approvals), true));
+      return run.promise;
+    };
+    await expect(typed(true)).resolves.toMatchObject({ value: 'shoes', submitted: true });
+    await expect(typed(false)).resolves.not.toHaveProperty('submitted');
+    // What the adapter did see is passed on as it is.
+    await expect(typed(true, false)).resolves.toMatchObject({ submitted: false });
+  });
+});
+
 describe('Executor: leaving the grant', () => {
   it('reports origin_not_granted when a click lands on another site', async () => {
     const t = setup();
@@ -455,7 +650,7 @@ describe('Executor: leaving the grant', () => {
     const original = run.getMockImplementation();
     if (!original) throw new Error('the fake page has no implementation');
     run.mockImplementation(async (tabId, request) => {
-      if (request.op === 'click') {
+      if (request.op === 'clickOrDescribe') {
         const tab = t.browserTabs.get(7);
         if (tab) tab.url = 'https://elsewhere.example.test/';
       }

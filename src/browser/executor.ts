@@ -55,11 +55,13 @@ export interface ExecutorDeps {
 }
 
 const LOAD_TIMEOUT_MS = 30_000;
-const POLL_MS = 100;
-const SETTLE_MS = 300;
+/** How long a navigation the extension asked for (`open`, `navigate`) is given to show up as loading. */
+const NAVIGATION_GRACE_MS = 100;
+/** How long a click or a submit is given to start a navigation before the command answers. */
+const SETTLE_GRACE_MS = 60;
+/** While a page loads, the tab is read again this often in case a status event was missed. */
+const LOAD_RECHECK_MS = 500;
 const WAIT_TEXT_MS = 10_000;
-/** How long the target stays outlined before a click, so the person can see it. */
-const HIGHLIGHT_MS = 250;
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -84,7 +86,23 @@ function pageError(response: DriverResponse): never {
   throw new CommandError(response.ok ? 'internal' : response.code, response.ok ? undefined : response.message);
 }
 
-type Described = Extract<DriverResponse, { op: 'describe' }>;
+type Described = Pick<Extract<DriverResponse, { op: 'describe' }>, 'role' | 'name' | 'sensitive' | 'editable'>;
+
+/**
+ * The loading status of one tab from the moment it is created, so a `complete` left over from the
+ * page before is never taken for the end of a navigation that has not begun yet.
+ */
+interface LoadWatch {
+  /** A load is under way: one began after the watch was created, or the tab was found loading. */
+  loading: boolean;
+  /** Chrome reported a load beginning after the watch was created. */
+  began: boolean;
+  /** That load finished. */
+  complete: boolean;
+  /** Resolves at the next status event (once per call). */
+  next(): Promise<void>;
+  stop(): void;
+}
 
 /** The element still looks the way it did when the person was asked. */
 function sameTarget(before: Described, after: Described): boolean {
@@ -102,6 +120,8 @@ function hostOf(url: string | undefined): string {
 export class Executor {
   private readonly now: () => number;
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Tabs whose current document has the input watcher, with the generation it was installed under. */
+  private readonly watchedTabs = new Map<number, number>();
 
   constructor(private readonly deps: ExecutorDeps) {
     this.now = deps.now ?? Date.now;
@@ -157,7 +177,9 @@ export class Executor {
       this.recheck(command, signal);
       context.sideEffect = true;
       const tabId = await this.deps.api.createTab(command.params.url);
+      const load = this.loadWatch(tabId);
       if (signal.aborted) {
+        load.stop();
         // Cancelled while Chrome created the tab (Stop, revoke, a profile switch): never hand it to the agent.
         await this.deps.api.removeTab(tabId).catch(() => undefined);
         throw new CommandError('cancelled');
@@ -166,7 +188,7 @@ export class Executor {
       activity.tab = owned.handle;
       this.deps.onActivity(activity, true);
       this.deps.onTabsChanged();
-      await this.waitForLoad(tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS));
+      await this.waitForLoad(load, tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), NAVIGATION_GRACE_MS);
       const info = await this.tabInfo(tabId);
       const landed = await guard.checkUrl(info.url, grant);
       if (!landed.ok) {
@@ -176,7 +198,7 @@ export class Executor {
         this.deps.onTabsChanged();
         throw new CommandError(landed.code, landed.message);
       }
-      await this.watch(tabId, grant);
+      await this.watch(owned, grant);
       return { tab: owned.handle, url: info.url ?? '', title: info.title ?? '' };
     }
 
@@ -209,8 +231,13 @@ export class Executor {
         context.sideEffect = true;
         tabs.bump(tab.tabId);
         this.deps.onTabsChanged();
-        await api.updateTab(tab.tabId, command.params.url);
-        await this.waitForLoad(tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS));
+        // Listening starts before the navigation, so its `loading` is not missed.
+        const load = this.loadWatch(tab.tabId);
+        await api.updateTab(tab.tabId, command.params.url).catch((error: unknown) => {
+          load.stop();
+          throw error;
+        });
+        await this.waitForLoad(load, tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), NAVIGATION_GRACE_MS);
         return this.landed(tab, grant);
       }
       case 'snapshot': {
@@ -226,45 +253,75 @@ export class Executor {
         ensure(await guard.checkUrl(response.url, grant));
         return { tab: tab.handle, url: response.url, title: response.title, generation: tab.generation, text: response.text };
       }
-      case 'click':
+      case 'click': {
+        const { ref, generation } = command.params;
+        if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
+        await this.watch(tab, grant);
+        // One call looks the element up and clicks it unless that needs the person's confirmation,
+        // so everything a click is checked against runs before it.
+        await this.beforeEffect(command, grant, tab, signal, generation);
+        context.sideEffect = true;
+        const load = this.loadWatch(tab.tabId);
+        try {
+          const first = await this.page(tab.tabId, { op: 'clickOrDescribe', origins, generation, ref }, signal);
+          if (first.op !== 'clickOrDescribe') pageError(first);
+          if (first.needApproval) {
+            // Nothing was clicked: the element is outlined in the page while the person decides.
+            context.sideEffect = false;
+            await this.approve(command, tab, signal, { action: 'click', target: first.name, submit: false });
+            // The page may have changed while the person decided: act only on the element they approved.
+            const again = await this.page(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
+            if (again.op !== 'describe' || !sameTarget(first, again)) throw new CommandError('stale_ref', 'The element changed while waiting for approval');
+            await this.beforeEffect(command, grant, tab, signal, generation);
+            context.sideEffect = true;
+            await this.page(tab.tabId, { op: 'click', origins, generation, ref }, signal);
+          }
+          await this.waitForLoad(load, tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), SETTLE_GRACE_MS);
+        } finally {
+          load.stop();
+        }
+        return this.landed(tab, grant);
+      }
       case 'type': {
         const { ref, generation } = command.params;
         if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
-        await this.watch(tab.tabId, grant);
+        await this.watch(tab, grant);
         const described = await this.page(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
         if (described.op !== 'describe') pageError(described);
-        if (command.action === 'type') {
-          if (described.sensitive) throw new CommandError('sensitive_field', 'Typing into password or payment fields is not allowed');
-          if (!described.editable) throw new CommandError('element_not_interactable', 'This element does not accept text');
-        }
-        const submit = command.action === 'type' && command.params.submit === true;
+        if (described.sensitive) throw new CommandError('sensitive_field', 'Typing into password or payment fields is not allowed');
+        if (!described.editable) throw new CommandError('element_not_interactable', 'This element does not accept text');
+        const submit = command.params.submit === true;
         if (submit || isHighRiskName(described.name)) {
-          await this.approve(command, tab, signal, { action: command.action, target: described.name, submit, preview: submit && command.action === 'type' ? approvalPreview(command.params.text) : undefined });
+          await this.approve(command, tab, signal, { action: 'type', target: described.name, submit, preview: submit ? approvalPreview(command.params.text) : undefined });
           // The page may have changed while the person decided: act only on the element they approved.
           const again = await this.page(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
           if (again.op !== 'describe' || !sameTarget(described, again)) throw new CommandError('stale_ref', 'The element changed while waiting for approval');
         }
-        if (command.action === 'click') await this.highlight(tab.tabId, { op: 'highlight', origins, generation, ref }, signal);
-        this.recheck(command, signal);
-        ensure(await guard.checkTab(tab.handle, grant, true));
-        if (tab.generation !== generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
+        await this.beforeEffect(command, grant, tab, signal, generation);
         context.sideEffect = true;
-        const request: DriverRequest =
-          command.action === 'click' ? { op: 'click', origins, generation, ref } : { op: 'type', origins, generation, ref, text: command.params.text, submit };
-        const done = await this.page(tab.tabId, request, signal);
-        await this.settle(tab.tabId, signal, command);
+        const load = this.loadWatch(tab.tabId);
+        let done: Extract<DriverResponse, { ok: true }>;
+        try {
+          done = await this.page(tab.tabId, { op: 'type', origins, generation, ref, text: command.params.text, submit }, signal);
+          // Only a submit can start a navigation; plain typing answers at once.
+          if (submit) await this.waitForLoad(load, tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), SETTLE_GRACE_MS);
+        } finally {
+          load.stop();
+        }
         const page = await this.landed(tab, grant);
-        // The Standard adapter reports what the field holds now, so the agent can check its text
-        // without another snapshot, and whether a form submit actually happened.
+        // The adapter reports what the field holds now, so the agent can check its text without
+        // another snapshot, and whether a form submit actually happened. Where the adapter could not
+        // tell (the debugger cannot ask a form whether it is valid), a navigation that began says so.
         if (done.op !== 'type') return page;
+        const submitted = done.submitted ?? (submit && load.began ? true : undefined);
         return {
           ...page,
           ...(done.value !== undefined ? { value: done.value } : {}),
-          ...(done.submitted !== undefined ? { submitted: done.submitted } : {}),
+          ...(submitted !== undefined ? { submitted } : {}),
         };
       }
       case 'press': {
-        await this.watch(tab.tabId, grant);
+        await this.watch(tab, grant);
         // Keys go to whatever has focus: never a password or payment field, never a frame the grant
         // does not cover (the adapters check again right before sending).
         const focused = await this.page(tab.tabId, { op: 'focused', origins }, signal);
@@ -307,6 +364,7 @@ export class Executor {
         context.sideEffect = true;
         await api.removeTab(tab.tabId).catch(() => undefined);
         tabs.markClosed(tab.tabId);
+        this.watchedTabs.delete(tab.tabId);
         this.deps.onTabsChanged();
         return {};
       }
@@ -336,7 +394,7 @@ export class Executor {
       case 'webmcp_invoke': {
         const { tool, schema_hash, generation, arguments: toolArgs } = command.params;
         if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since WebMCP discovery');
-        await this.watch(tab.tabId, grant);
+        await this.watch(tab, grant);
         // Verify the tool still exists with the exact schema_hash before asking the person to confirm.
         const before = await this.page(tab.tabId, { op: 'webmcpDiscover', origins }, signal);
         if (before.op !== 'webmcpDiscover') pageError(before);
@@ -385,10 +443,14 @@ export class Executor {
     }
   }
 
-  /** Outlines the element for a moment before a click (best effort: a failure does not stop the click). */
-  private async highlight(tabId: number, request: Extract<DriverRequest, { op: 'highlight' }>, signal: AbortSignal): Promise<void> {
-    const shown = await this.deps.api.run(tabId, request, signal).catch(() => null);
-    if (shown?.ok) await this.sleep(HIGHLIGHT_MS, signal);
+  /**
+   * Everything checked again right before input goes to the page: the grant, Pause/Stop and
+   * cancellation, the tab and the page it shows now, and the generation the ref came from.
+   */
+  private async beforeEffect(command: BrowserCommand, grant: Grant, tab: OwnedTab, signal: AbortSignal, generation: number): Promise<void> {
+    this.recheck(command, signal);
+    ensure(await this.deps.guard.checkTab(tab.handle, grant, true));
+    if (tab.generation !== generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
   }
 
   /** Waits for the person's "Allow once"; anything else (deny, no panel, panel closed, cancel) refuses. */
@@ -430,15 +492,29 @@ export class Executor {
     return response;
   }
 
-  /** Watches for the person's own clicks and key presses in the tab (best effort). */
-  private async watch(tabId: number, grant: Grant): Promise<void> {
-    await this.deps.api.run(tabId, { op: 'watch', origins: grant.origins }).catch(() => undefined);
+  /**
+   * Watches for the person's own clicks and key presses in the tab (best effort). The watcher is
+   * installed once per document: a tab is asked again after its generation moved or its page
+   * changed (see `pageChanged`), and whenever the last attempt did not confirm it.
+   */
+  private async watch(tab: OwnedTab, grant: Grant): Promise<void> {
+    const generation = tab.generation;
+    if (this.watchedTabs.get(tab.tabId) === generation) return;
+    const installed = await this.deps.api.run(tab.tabId, { op: 'watch', origins: grant.origins }).catch(() => null);
+    if (installed?.ok) this.watchedTabs.set(tab.tabId, generation);
+    else this.watchedTabs.delete(tab.tabId);
+  }
+
+  /** The tab started loading, changed address or finished loading: its document may be a new one, without the watcher. */
+  pageChanged(tabId: number): void {
+    this.watchedTabs.delete(tabId);
   }
 
   private async tabInfo(tabId: number) {
     const info = await this.deps.api.getTab(tabId);
     if (!info) {
       this.deps.tabs.markClosed(tabId);
+      this.watchedTabs.delete(tabId);
       this.deps.onTabsChanged();
       throw new CommandError('tab_closed', 'The tab was closed');
     }
@@ -452,20 +528,54 @@ export class Executor {
     return { tab: tab.handle, url: info.url ?? '', title: info.title ?? '' };
   }
 
-  private async waitForLoad(tabId: number, signal: AbortSignal, timeoutMs: number): Promise<void> {
-    const until = this.now() + timeoutMs;
-    await this.sleep(POLL_MS, signal);
-    for (;;) {
-      const info = await this.tabInfo(tabId);
-      if (info.status === 'complete' || this.now() >= until) return;
-      await this.sleep(POLL_MS, signal);
-    }
+  /** Starts listening to the tab's loading status. Create it before the step that may navigate. */
+  private loadWatch(tabId: number): LoadWatch {
+    let wake: (() => void) | undefined;
+    const watch: LoadWatch = {
+      loading: false,
+      began: false,
+      complete: false,
+      next: () => new Promise<void>((resolve) => (wake = resolve)),
+      stop: () => undefined,
+    };
+    watch.stop =
+      this.deps.api.onTabStatus?.(tabId, (status) => {
+        if (status === 'loading') {
+          watch.loading = true;
+          watch.began = true;
+          watch.complete = false;
+        } else if (status === 'complete' && watch.loading) {
+          watch.complete = true;
+        }
+        wake?.();
+      }) ?? (() => undefined);
+    return watch;
   }
 
-  /** After a click or typing, give a navigation it started the chance to begin, then to finish. */
-  private async settle(tabId: number, signal: AbortSignal, command: BrowserCommand): Promise<void> {
-    await this.sleep(SETTLE_MS, signal);
-    const info = await this.tabInfo(tabId);
-    if (info.status === 'loading') await this.waitForLoad(tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS));
+  /**
+   * Waits for a navigation that may have begun since `load` was created: `graceMs` for it to show
+   * up as loading, then until it completes (or `timeoutMs` passes; the caller checks where the tab
+   * ended up either way). Driven by the tab's status events, with a timer underneath in case one
+   * was missed. Returns at once after the grace when nothing started loading. Stops `load`.
+   */
+  private async waitForLoad(load: LoadWatch, tabId: number, signal: AbortSignal, timeoutMs: number, graceMs: number): Promise<void> {
+    const until = this.now() + timeoutMs;
+    let graceOver = false;
+    try {
+      for (;;) {
+        if (load.complete) return;
+        const info = await this.tabInfo(tabId);
+        if (info.status === 'loading') load.loading = true;
+        // Without a load seen since the watch began, `complete` may still describe the page before.
+        else if (info.status === 'complete' && (load.loading || graceOver)) return;
+        if (this.now() >= until) return;
+        const changed = load.next();
+        const waited = load.loading ? Math.min(LOAD_RECHECK_MS, Math.max(0, until - this.now())) : graceMs;
+        await Promise.race([changed, this.sleep(waited, signal).then(() => (graceOver = true))]);
+        if (signal.aborted) throw new CommandError('cancelled');
+      }
+    } finally {
+      load.stop();
+    }
   }
 }

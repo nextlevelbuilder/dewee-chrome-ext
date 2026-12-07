@@ -1,4 +1,5 @@
-import { isHighRiskName, isRestrictedUrl, LocalGuard, type GuardDeps } from '@/browser/policy';
+import { isHighRiskName, isHighRiskTarget, isRestrictedUrl, LocalGuard, type GuardDeps } from '@/browser/policy';
+import { isNavigationLink, riskRole } from '@/browser/risk';
 import { TabRegistry } from '@/browser/tabs';
 import { command, grant, GRANT_ID, NOW, ORIGIN, OTHER_AGENT_ID, AGENT_ID } from './fixtures';
 
@@ -45,6 +46,68 @@ describe('isHighRiskName', () => {
   });
   it.each(['Sign in', 'Log in', 'Đăng nhập', 'Next', 'Search', 'Postcode', 'Order history', ''])('does not flag %s', (name) => {
     expect(isHighRiskName(name)).toBe(false);
+  });
+});
+
+describe('isHighRiskTarget', () => {
+  it.each([
+    ['link', 'Blog posts'],
+    ['link', 'Order history'],
+    ['link', 'Send feedback'],
+    ['link', 'Latest post'],
+    ['link', 'Submit a request'],
+    ['link', 'Đăng bài viết'],
+    ['link', 'Sign in'],
+    ['button', 'Next'],
+    ['', 'Search'],
+  ])('lets %s "%s" through', (role, name) => {
+    expect(isHighRiskTarget(role, name)).toBe(false);
+  });
+
+  it.each([
+    ['button', 'Post'],
+    ['button', 'Delete'],
+    ['button', 'Submit'],
+    ['menuitem', 'Publish'],
+    ['menuitem', 'Archive'],
+    ['link', 'Delete account'],
+    ['link', 'Pay now'],
+    ['link', 'Checkout'],
+    ['link', 'Revoke access'],
+    ['link', 'Xóa tài khoản'],
+    ['link', 'Thanh toán'],
+    ['link', 'Cancel subscription'],
+    ['button', 'Revoke'],
+    // Anything that is not exactly a link is judged by its name alone.
+    ['', 'Latest post'],
+    ['tab', 'Latest post'],
+    ['Link', 'Latest post'],
+    ['generic', 'Send feedback'],
+  ])('asks before %s "%s"', (role, name) => {
+    expect(isHighRiskTarget(role, name)).toBe(true);
+  });
+
+  it('counts only a native link that goes somewhere as a navigation link', () => {
+    expect(isNavigationLink('A', '/blog', 'link')).toBe(true);
+    expect(isNavigationLink('a', 'https://shop.example.test/blog#top', 'link')).toBe(true);
+    // The role alone is the page's to set; a link without a real target acts like a button.
+    for (const [tag, href, role] of [
+      ['SPAN', null, 'link'],
+      ['BUTTON', '/blog', 'link'],
+      ['A', null, 'link'],
+      ['A', '', 'link'],
+      ['A', '#', 'link'],
+      ['A', ' JavaScript:void(0)', 'link'],
+      ['A', '/blog', 'button'],
+    ] as const) {
+      expect(isNavigationLink(tag, href, role)).toBe(false);
+    }
+    expect(riskRole('A', '/blog', 'link')).toBe('link');
+    expect(riskRole('SPAN', undefined, 'link')).toBe('');
+    expect(riskRole('A', '#', 'link')).toBe('');
+    expect(riskRole('BUTTON', null, 'button')).toBe('button');
+    expect(isHighRiskTarget(riskRole('SPAN', null, 'link'), 'Latest post')).toBe(true);
+    expect(isHighRiskTarget(riskRole('A', '/blog/latest', 'link'), 'Latest post')).toBe(false);
   });
 });
 

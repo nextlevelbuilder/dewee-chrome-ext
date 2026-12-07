@@ -49,6 +49,8 @@ interface PageOptions {
  * content document.
  */
 function page(options: PageOptions = {}) {
+  /** What the message editor (node 28) holds, as text nodes below it. */
+  const editor = { text: '' };
   const frames = { main: `${ORIGIN}/cart`, inner: `${ORIGIN}/frame`, ads: `${ADS}/banner` };
   const innerChildren = [el(21, 'BUTTON'), ...(options.secrets ? [el(22, 'INPUT', ['type', 'password', 'name', 'pin'])] : [])];
   const extraPasswords = Array.from({ length: options.passwords ?? 0 }, (_, i) => el(1000 + i, 'INPUT', ['type', 'password']));
@@ -96,7 +98,7 @@ function page(options: PageOptions = {}) {
                     el(30, 'LABEL', ['for', 'card'], { children: [text(34, 'Card number')] }),
                     el(31, 'DIV', ['id', 'card', 'contenteditable', 'true'], { children: [el(32, 'SPAN', ['tabindex', '0'], { children: [text(35, CARD)] })] }),
                     el(33, 'DIV', ['role', 'textbox', 'aria-label', 'One-time code']),
-                    el(28, 'DIV', ['role', 'textbox', 'contenteditable', 'true', 'aria-label', 'Message']),
+                    el(28, 'DIV', ['role', 'textbox', 'contenteditable', 'true', 'aria-label', 'Message'], { children: editor.text ? [el(29, 'P', [], { children: [text(36, editor.text)] })] : [] }),
                   ]
                 : []),
             ],
@@ -132,7 +134,7 @@ function page(options: PageOptions = {}) {
     ax('101', 'button', 'Apply coupon', 21, { parentId: '100' }),
     ...(options.secrets ? [ax('102', 'textbox', 'PIN', 22, { parentId: '100' })] : []),
   ];
-  return { frames, dom, main, inner };
+  return { frames, dom, main, inner, editor };
 }
 
 /**
@@ -190,10 +192,11 @@ function setup(options: SetupOptions = {}) {
         if (params.frameId !== undefined) throw new Error('Frame with the given id was not found.');
         return { nodes: withFocus(p.main, 1) };
       case 'Accessibility.getPartialAXTree': {
-        const all = [...p.main, ...p.inner];
-        const node = all.find((n) => n.backendDOMNodeId === params.backendNodeId);
+        const inMain = p.main.find((n) => n.backendDOMNodeId === params.backendNodeId);
+        const node = inMain ?? p.inner.find((n) => n.backendDOMNodeId === params.backendNodeId);
         if (!node) throw new Error('No node with given id found');
-        return { nodes: [node] };
+        // The same `focused` mark as in the full tree.
+        return { nodes: withFocus([node], inMain ? 1 : 20) };
       }
       case 'DOM.describeNode': {
         const find = (node: DomNode): DomNode | undefined => {
@@ -206,7 +209,15 @@ function setup(options: SetupOptions = {}) {
         };
         const node = find(p.dom());
         if (!node) throw new Error('No node with given id found');
-        return { node: { ...node, children: undefined, contentDocument: undefined } };
+        // Chrome returns the subtree only when asked for it.
+        return { node: { ...node, children: params.depth === -1 ? node.children : undefined, contentDocument: undefined } };
+      }
+      case 'Input.insertText': {
+        // The text replaces what the focused field holds (everything was selected first).
+        const field = p.main.find((n) => n.backendDOMNodeId === focus);
+        if (focus === 28) p.editor.text = params.text as string;
+        else if (field) field.value = { type: 'string', value: params.text };
+        return {};
       }
       case 'DOM.focus': {
         const backend = params.backendNodeId as number;
@@ -421,7 +432,7 @@ describe('CdpAdapter: click, type and press', () => {
     await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e6', text: 'guess', submit: false })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
     expect(t.inputs()).toEqual([]);
     expect(t.methods()).not.toContain('DOM.focus');
-    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e7', text: 'hi', submit: false })).resolves.toEqual({ ok: true, op: 'type' });
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e7', text: 'hi', submit: false })).resolves.toEqual({ ok: true, op: 'type', value: 'hi', submitted: false });
   });
 
   it('sends no key while focus is on, or inside, a secret field built from divs', async () => {
@@ -455,7 +466,8 @@ describe('CdpAdapter: click, type and press', () => {
   it('replaces the text of a field and submits with Enter when asked', async () => {
     const t = setup();
     await snapshot(t);
-    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'me@example.test', submit: true })).resolves.toEqual({ ok: true, op: 'type' });
+    // The field sits in no form and kept its text: Enter sent nothing.
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'me@example.test', submit: true })).resolves.toEqual({ ok: true, op: 'type', value: 'me@example.test', submitted: false });
     const input = t.sent.filter((s) => s.method.startsWith('Input.') || s.method === 'DOM.focus');
     expect(input.map((s) => `${s.method}:${String(s.params?.type ?? s.params?.text ?? '')}`)).toEqual([
       'DOM.focus:',
@@ -560,8 +572,10 @@ describe('CdpAdapter: click, type and press', () => {
     const t = setup({
       focus: 5,
       onSend: (method) => {
-        // Each focus read takes longer than the grace window after a key (a heavy page).
-        if (method === 'Accessibility.getFullAXTree') hooks.setNow?.((hooks.now += DISPATCH_GRACE_MS + 1));
+        // Each focus read takes longer than the grace window after a key (a heavy page); the read
+        // of the field after the last key is quick.
+        const keysLeft = during.filter(([sent]) => sent.startsWith('Input.')).length < 5;
+        if (method === 'Accessibility.getPartialAXTree' && keysLeft) hooks.setNow?.((hooks.now += DISPATCH_GRACE_MS + 1));
         during.push([method, hooks.adapter?.isDispatching(1) ?? false]);
       },
     });
@@ -569,13 +583,16 @@ describe('CdpAdapter: click, type and press', () => {
     hooks.setNow = t.setNow;
     await snapshot(t);
     during.length = 0;
-    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'ada', submit: true })).resolves.toEqual({ ok: true, op: 'type' });
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'ada', submit: true })).resolves.toMatchObject({ ok: true, op: 'type' });
     const input = during.filter(([method]) => method.startsWith('Input.'));
     expect(input.map(([method]) => method)).toEqual(['Input.dispatchKeyEvent', 'Input.dispatchKeyEvent', 'Input.insertText', 'Input.dispatchKeyEvent', 'Input.dispatchKeyEvent']);
     expect(input.every(([, dispatching]) => dispatching)).toBe(true);
     // The focus checks before the text and before Enter are the person's time: their input there takes the tab back.
-    const reads = during.filter(([method]) => method === 'DOM.focus' || method === 'Accessibility.getFullAXTree');
+    const lastInput = during.map(([method]) => method.startsWith('Input.')).lastIndexOf(true);
+    const reads = during.slice(0, lastInput).filter(([method]) => method === 'DOM.focus' || method === 'Accessibility.getPartialAXTree');
     expect(reads.length).toBeGreaterThan(2);
+    // The focus check between the text and Enter is one of them.
+    expect(during.slice(during.findIndex(([method]) => method === 'Input.insertText'), lastInput).some(([method]) => method === 'Accessibility.getPartialAXTree')).toBe(true);
     expect(reads.every(([, dispatching]) => !dispatching)).toBe(true);
     // After the last key, the short grace window still covers the page's reaction.
     expect(t.adapter.isDispatching(1)).toBe(true);
@@ -681,6 +698,260 @@ describe('CdpAdapter: click, type and press', () => {
     const t = setup({ attachError: 'Another debugger is already attached' });
     await expect(t.adapter.prepare(1)).resolves.toBe('debugger_unavailable');
     await expect(t.adapter.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 1000 })).resolves.toEqual({ ok: false, code: 'debugger_unavailable' });
+  });
+});
+
+describe('CdpAdapter: click or describe', () => {
+  const request = (ref: string) => ({ op: 'clickOrDescribe' as const, origins, generation: 1, ref });
+
+  it('clicks an element that needs no confirmation in the same call', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(t.adapter.run(1, request('e3'))).resolves.toEqual({ ok: true, op: 'clickOrDescribe', needApproval: false, role: 'button', name: 'Next', sensitive: false, editable: false });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+  });
+
+  it('clicks nothing and outlines the element when the person must confirm first', async () => {
+    const t = setup();
+    const next = t.page.main.find((node) => node.backendDOMNodeId === 7);
+    if (next) next.name = { type: 'computedString', value: 'Delete account' };
+    await snapshot(t);
+    await expect(t.adapter.run(1, request('e3'))).resolves.toEqual({ ok: true, op: 'clickOrDescribe', needApproval: true, role: 'button', name: 'Delete account', sensitive: false, editable: false });
+    expect(t.inputs()).toEqual([]);
+    expect(t.methods()).toContain('Overlay.highlightNode');
+    // The executor compares this answer with a later `describe`; they must name the element the same way.
+    await expect(t.adapter.run(1, { op: 'describe', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'describe', role: 'button', name: 'Delete account', sensitive: false, editable: false });
+  });
+
+  it('still describes the element when the outline cannot be drawn, but not when the policy refuses', async () => {
+    const t = setup({ failOn: (method) => (method === 'Overlay.highlightNode' ? 'Internal error' : null) });
+    const next = t.page.main.find((node) => node.backendDOMNodeId === 7);
+    if (next) next.name = { type: 'computedString', value: 'Pay now' };
+    await snapshot(t);
+    await expect(t.adapter.run(1, request('e3'))).resolves.toMatchObject({ ok: true, needApproval: true });
+
+    let refusal: DriverErrorCode | null = null;
+    const revoked = setup({ refuse: () => refusal, onSend: (method) => method === 'DOM.scrollIntoViewIfNeeded' && (refusal = 'grant_revoked') });
+    const button = revoked.page.main.find((node) => node.backendDOMNodeId === 7);
+    if (button) button.name = { type: 'computedString', value: 'Pay now' };
+    await snapshot(revoked);
+    await expect(revoked.adapter.run(1, request('e3'))).resolves.toEqual({ ok: false, code: 'grant_revoked' });
+    expect(revoked.inputs()).toEqual([]);
+  });
+
+  it('asks the person about an element the document no longer lists', async () => {
+    const t = setup({ widgets: true });
+    await snapshot(t);
+    const dom = t.page.dom;
+    let reads = 0;
+    t.page.dom = () => {
+      const root = dom();
+      reads += 1;
+      const body = root.children?.[0]?.children?.[0];
+      if (reads % 2 === 0 && body) body.children = body.children?.filter((node) => node.backendNodeId !== 28);
+      return root;
+    };
+    await expect(t.adapter.run(1, request('e7'))).resolves.toMatchObject({ ok: true, needApproval: true, sensitive: true });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('marks a failure after the mouse press as a possible effect, and one before it as none', async () => {
+    const pressed = setup({ failOn: (method, params) => (method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased' ? 'Debugger is not attached to the tab' : null) });
+    await snapshot(pressed);
+    await expect(pressed.adapter.run(1, request('e3'))).resolves.toEqual({ ok: false, code: 'internal', effect: 'maybe' });
+
+    const covered = setup({ hit: () => 4 });
+    await snapshot(covered);
+    await expect(covered.adapter.run(1, request('e3'))).resolves.toEqual({ ok: false, code: 'element_not_interactable' });
+    expect(covered.inputs()).toEqual([]);
+  });
+});
+
+describe('CdpAdapter: what type reports back', () => {
+  const type = (t: ReturnType<typeof setup>, ref: string, text: string, submit: boolean) => t.adapter.run(1, { op: 'type', origins, generation: 1, ref, text, submit });
+  /** Runs `react` right after Chrome handled Enter. */
+  const onEnter = (t: ReturnType<typeof setup>, react: () => void) => {
+    const original = t.debuggerApi.sendCommand;
+    t.debuggerApi.sendCommand = vi.fn(async (target, method, params) => {
+      const result = await original(target, method, params);
+      if (method === 'Input.dispatchKeyEvent' && params?.key === 'Enter' && params.type === 'keyUp') react();
+      return result;
+    });
+  };
+  const email = (t: ReturnType<typeof setup>) => t.page.main.find((node) => node.backendDOMNodeId === 5);
+
+  it('returns the text the field holds afterwards, clipped by code points', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(type(t, 'e1', 'ada@example.test', false)).resolves.toEqual({ ok: true, op: 'type', value: 'ada@example.test', submitted: false });
+    const long = '😀'.repeat(2100);
+    const response = await type(t, 'e1', long, false);
+    expect(response).toMatchObject({ ok: true, op: 'type', submitted: false });
+    expect(response.ok && response.op === 'type' ? Array.from(response.value ?? '') : []).toEqual(Array.from('😀'.repeat(2000)));
+  });
+
+  it('reads an emptied field as empty (Chrome leaves an empty value out of the tree)', async () => {
+    const t = setup();
+    await snapshot(t);
+    const field = email(t);
+    const original = t.debuggerApi.sendCommand;
+    t.debuggerApi.sendCommand = vi.fn(async (target, method, params) => {
+      const result = await original(target, method, params);
+      if (method === 'Input.dispatchKeyEvent' && params?.key === 'Delete' && field) delete field.value;
+      return result;
+    });
+    await expect(type(t, 'e1', '', false)).resolves.toEqual({ ok: true, op: 'type', value: '', submitted: false });
+  });
+
+  it('returns the text of an editor built from divs', async () => {
+    const t = setup({ widgets: true });
+    await snapshot(t);
+    await expect(type(t, 'e7', 'hello  there', false)).resolves.toEqual({ ok: true, op: 'type', value: 'hello there', submitted: false });
+  });
+
+  it('never returns the text of a field that turned into a secret one while it was typed into', async () => {
+    const t = setup();
+    await snapshot(t);
+    const original = t.debuggerApi.sendCommand;
+    let typed = false;
+    t.debuggerApi.sendCommand = vi.fn(async (target, method, params) => {
+      // After the text went in, the page switches the field to a password field.
+      if (method === 'DOM.describeNode' && typed) return { node: el(5, 'INPUT', ['type', 'password', 'name', 'email', 'id', 'email']) };
+      const result = await original(target, method, params);
+      if (method === 'Input.insertText') typed = true;
+      return result;
+    });
+    await expect(type(t, 'e1', 'hunter2', false)).resolves.toEqual({ ok: true, op: 'type', submitted: false });
+  });
+
+  it('reports a submit when the page cleared or removed the field after Enter', async () => {
+    const cleared = setup();
+    await snapshot(cleared);
+    onEnter(cleared, () => delete email(cleared)?.value);
+    await expect(type(cleared, 'e1', 'hello', true)).resolves.toEqual({ ok: true, op: 'type', value: '', submitted: true });
+
+    const removed = setup({ failOn: (method, params) => (gone && method === 'DOM.describeNode' && params.backendNodeId === 5 ? 'No node with given id found' : null) });
+    let gone = false;
+    await snapshot(removed);
+    onEnter(removed, () => (gone = true));
+    await expect(type(removed, 'e1', 'hello', true)).resolves.toEqual({ ok: true, op: 'type', submitted: true });
+  });
+
+  it('leaves the submit of a field in a form open when the field kept its text', async () => {
+    const t = setup();
+    const dom = t.page.dom;
+    // The email field now sits in a form.
+    t.page.dom = () => {
+      const root = dom();
+      const body = root.children?.[0]?.children?.[0];
+      if (body) body.children = [el(40, 'FORM', [], { children: body.children })];
+      return root;
+    };
+    await snapshot(t);
+    await expect(type(t, 'e1', 'hello', true)).resolves.toEqual({ ok: true, op: 'type', value: 'hello' });
+  });
+
+  it('keeps typing that happened a success when the field cannot be read back', async () => {
+    let typed = false;
+    const t = setup({
+      failOn: (method) => (typed && (method === 'DOM.describeNode' || method === 'Accessibility.getPartialAXTree') ? 'Internal error' : null),
+      onSend: (method) => method === 'Input.insertText' && (typed = true),
+    });
+    await snapshot(t);
+    await expect(type(t, 'e1', 'hello', false)).resolves.toEqual({ ok: true, op: 'type', submitted: false });
+  });
+});
+
+describe('CdpAdapter: focus before keys', () => {
+  it('checks focus on a field of the main document without reading the whole page again', async () => {
+    const t = setup();
+    await snapshot(t);
+    t.sent.length = 0;
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'ada', submit: true })).resolves.toMatchObject({ ok: true });
+    const afterFocus = t.methods().slice(t.methods().indexOf('DOM.focus'));
+    expect(afterFocus).not.toContain('Accessibility.getFullAXTree');
+    expect(afterFocus).not.toContain('DOM.getDocument');
+    // Asked before the text and again before Enter.
+    expect(afterFocus.filter((method) => method === 'Page.getFrameTree')).toHaveLength(2);
+  });
+
+  it('looks focus up over every frame for a field inside a frame', async () => {
+    const t = setup({ secrets: true });
+    const pin = t.page.inner.find((node) => node.backendDOMNodeId === 22);
+    if (pin) pin.name = { type: 'computedString', value: 'Coupon' };
+    const dom = t.page.dom;
+    // The field in the frame is an ordinary text field here.
+    t.page.dom = () => {
+      const root = dom();
+      const visit = (node: DomNode) => {
+        if (node.backendNodeId === 22) node.attributes = ['type', 'text', 'name', 'coupon'];
+        for (const child of [...(node.children ?? []), ...(node.contentDocument ? [node.contentDocument] : [])]) visit(child);
+      };
+      visit(root);
+      return root;
+    };
+    const text = (await snapshot(t)).text;
+    const ref = text.match(/\[(e\d+)\] textbox "Coupon"/)?.[1] ?? '';
+    t.sent.length = 0;
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref, text: 'SAVE10', submit: false })).resolves.toMatchObject({ ok: true });
+    expect(t.methods().slice(t.methods().indexOf('DOM.focus'))).toContain('Accessibility.getFullAXTree');
+  });
+
+  it('refuses when the page left the grant between the focus and the keys', async () => {
+    const t = setup();
+    await snapshot(t);
+    const original = t.debuggerApi.sendCommand;
+    t.debuggerApi.sendCommand = vi.fn(async (target, method, params) => {
+      const result = await original(target, method, params);
+      if (method === 'DOM.focus') t.frames.main = 'https://elsewhere.example.test/';
+      return result;
+    });
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'ada', submit: false })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+  });
+});
+
+describe('CdpAdapter: reads that go out together', () => {
+  it('asks for the document and the accessibility tree of a snapshot at once', async () => {
+    const waiting: Array<() => void> = [];
+    const t = setup();
+    const original = t.debuggerApi.sendCommand;
+    t.debuggerApi.sendCommand = vi.fn(async (target, method, params) => {
+      // Neither read is answered until both were asked for.
+      if (method === 'DOM.getDocument' || (method === 'Accessibility.getFullAXTree' && params?.frameId === undefined)) {
+        await new Promise<void>((resolve) => {
+          waiting.push(resolve);
+          if (waiting.length === 2) for (const release of waiting) release();
+        });
+      }
+      return original(target, method, params);
+    });
+    await expect(snapshot(t)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('measures the boxes of a screenshot a few at a time and keeps their order', async () => {
+    const passwords = 20;
+    let open = 0;
+    let most = 0;
+    let calls = 0;
+    const t = setup({ passwords });
+    const original = t.debuggerApi.sendCommand;
+    t.debuggerApi.sendCommand = vi.fn(async (target, method, params) => {
+      if (method !== 'DOM.getContentQuads') return original(target, method, params);
+      open += 1;
+      most = Math.max(most, open);
+      // The answers come back in another order every time.
+      await new Promise((resolve) => setTimeout(resolve, (calls++ * 7) % 5));
+      open -= 1;
+      return original(target, method, params);
+    });
+    await expect(t.adapter.run(1, { op: 'screenshot', origins })).resolves.toMatchObject({ ok: true });
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(8);
+    expect(t.methods().filter((method) => method === 'DOM.getContentQuads')).toHaveLength(2 * (passwords + 2));
+    // Both measurements list the boxes in the same order whatever order the answers came in:
+    // they agree at the first try.
+    expect(t.methods().filter((method) => method === 'Page.captureScreenshot')).toHaveLength(1);
   });
 });
 
