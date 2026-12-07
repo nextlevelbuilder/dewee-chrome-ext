@@ -190,7 +190,7 @@ loss without replay.
 Snapshot text is a compact accessibility outline, one element per line:
 `[e12] button "Sign in"`, `[e13] textbox "Email" value=""`. Refs are valid only
 for the `generation` they came from; a navigation or reload bumps it and stale refs
-fail with `stale_ref`. Each ref also remembers the element it named (tag, role, name, field type): a
+fail with `stale_ref`. Each ref also remembers the element it named (role, name, whether it takes text, whether it is a sensitive field, and the origin of its frame): a
 ref whose element was replaced by a different one fails with `stale_ref` on its own, and the
 generation is bumped only when more than 60% of the elements the last snapshot named are gone, so a
 feed or chat that keeps adding content elsewhere no longer invalidates every ref. In Advanced mode a
