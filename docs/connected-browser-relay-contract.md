@@ -1,4 +1,4 @@
-# Connected browser relay contract (v1, with the v2 additions)
+# Connected browser relay contract (v1, with the v2 and visual additions)
 
 The wire contract between the Dewee Gateway and the Dewee Chrome Extension for the
 connected browser: Dewee agents drive tabs in a person's own Chrome through the
@@ -64,14 +64,15 @@ or `params must be an object with only the documented fields: json: unknown fiel
 gets a fallback retry without the unsupported field(s) for its existing agent-owned browser support.
 Cloud connections and other errors never use this retry. The extension also offers `relay_contract:2`
 (see [Relay contract 2](#relay-contract-2)); a Gateway that refuses that field, Cloud included, gets one
-retry without it and is served contract 1 unchanged. A current Gateway still
+retry without it and is served contract 1 unchanged. While Advanced mode is on it offers
+`visual_contract:1` after that, in the same way (see [Visual contract 1](#visual-contract-1)). A current Gateway still
 requires `shared_tab_contract:1` before dispatching shared-tab commands and `webmcp_contract:1`
 before dispatching WebMCP commands (`unsupported_capability` otherwise).
 
 | Method | Params | Result |
 |---|---|---|
 | `browser.device.enroll` | `{name, platform, capabilities:["standard"] \| ["standard","advanced"]}` | `{device_id}` (server-generated, random) |
-| `browser.device.attach` | `{device_id, capabilities, shared_tab_contract?:1, webmcp_contract?:1, relay_contract?:2}` | `{device_id, grants:[Grant], relay_contract?}`. Binds this socket as the device's live connection. The extension enrolls with what its build can do and sends on every attach what is usable now (`advanced` only while the person has Advanced mode on); it re-attaches on the same socket when that changes. `shared_tab_contract:1` announces exact shared-tab and current-origin enforcement before side effects; `webmcp_contract:1` announces isolated-world WebMCP support (`webmcp_discover` / `webmcp_invoke`). Refused (`NOT_FOUND`) unless the device belongs to the authenticated principal and tenant and is not revoked. A newer attach replaces an older socket. |
+| `browser.device.attach` | `{device_id, capabilities, shared_tab_contract?:1, webmcp_contract?:1, relay_contract?:2, visual_contract?:1}` | `{device_id, grants:[Grant], relay_contract?}`. Binds this socket as the device's live connection. The extension enrolls with what its build can do and sends on every attach what is usable now (`advanced` only while the person has Advanced mode on); it re-attaches on the same socket when that changes. `shared_tab_contract:1` announces exact shared-tab and current-origin enforcement before side effects; `webmcp_contract:1` announces isolated-world WebMCP support (`webmcp_discover` / `webmcp_invoke`). Refused (`NOT_FOUND`) unless the device belongs to the authenticated principal and tenant and is not revoked. A newer attach replaces an older socket. |
 | `browser.device.heartbeat` | `{device_id}` | `{}` |
 | `browser.device.list` | `{}` | `{devices:[Device]}` (the principal's devices in this tenant) |
 | `browser.device.rename` | `{device_id, name}` | `{device}` |
@@ -164,7 +165,8 @@ sends later commands on that tab under that grant only; a tab no grant opened is
 | `scroll` | read | `{tab, direction:"up"\|"down", amount?:"page"\|"half"}` | `{tab}` |
 | `wait` | read | `{tab, ms}` (≤ 10000) or `{tab, text}` (appears within 10 s) | `{tab}` |
 | `close` | interact | `{tab}` | `{}` |
-| `screenshot` | read | `{tab}` — **advanced capability only** | `{tab, url, mime:"image/jpeg", data_base64}` (≤ 1.5 MB) |
+| `screenshot` | read | `{tab}` — **advanced capability only** | `{tab, url, mime:"image/jpeg", data_base64}` (≤ 1.5 MB); with `visual_contract: 1` also `capture?` (see [Visual contract 1](#visual-contract-1)) |
+| `resolve_visual` | read | `{tab, capture_id, box:{left, top, right, bottom}}` — **advanced capability and `visual_contract: 1` only** | `{tab, url, title, generation, capture_id, resolved:true, ref, role, name}` or `{tab, url, title, generation, capture_id, resolved:false, refusal, resnapshot}` |
 | `webmcp_discover` | read | `{tab}` — requires `webmcp_contract: 1` & Gateway dark flag `webmcp_connected_consumer` | `{tab, url, title, generation, available, tools:[{name, description, input_schema, output_schema?, schema_hash, annotations}]}` |
 | `webmcp_invoke` | interact | `{tab, tool, schema_hash, generation, arguments}` — requires `webmcp_contract: 1` & Gateway dark flag `webmcp_connected_consumer` | `{tab, url, title, output, is_error?}` |
 
@@ -312,6 +314,114 @@ left the grant's origins or the read failed. The agent then takes an ordinary `s
 hint only; `webmcp_discover` stays the source of truth.
 
 Contract 2 adds no action, error code, press key or capability.
+
+## Visual contract 1
+
+Lets a vision model that looked at a screenshot say which element it means, without a coordinate
+ever being clicked. A screenshot reports the geometry of its own capture, and `resolve_visual`
+turns a box drawn on that capture into a ref the snapshot already handed out; the agent then uses
+the ordinary `click` or `type` with that ref. Both are negotiated, so a Gateway that does not
+know them sees no difference. The Gateway side is `nextlevelbuilder/dewee#1364`; until it ships,
+the extension's tests run against `tests/contract-fixtures/connected-browser-visual-v1`, written by
+hand from that issue.
+
+**Negotiation.** The extension sends `visual_contract: 1` as the last field of
+`browser.device.attach`, after `relay_contract`, and only in an attach that announces the
+`advanced` capability (the Advanced build with the person's opt-in on). A Gateway that accepts the
+field agrees to the contract. A Gateway that refuses it with `INVALID_REQUEST` and
+`params must be an object with only the documented fields: json: unknown field "visual_contract"`
+gets one retry without it, on self-hosted and Cloud connections alike. A Gateway that names
+`relay_contract` or an older field instead gets its retry without `visual_contract` as well: the
+field is the newest, so a Gateway that does not know an older one does not know it either. The
+negotiation is repeated on every attach; turning Advanced mode off re-attaches without the field.
+On a connection without the contract a screenshot result is exactly the contract 1 one (the capture
+is not even measured) and `resolve_visual` fails with `unsupported_capability`.
+
+**Capture.** `screenshot` takes the same params. Its result gains `capture`:
+
+| Field | Meaning |
+|---|---|
+| `id` | UUID naming this capture in `resolve_visual`. Random per screenshot |
+| `digest` | SHA-256 of the JPEG bytes in `data_base64`, hex |
+| `captured_at` | RFC 3339 time |
+| `grant_id`, `generation`, `origin` | What the capture is bound to: the grant it was taken under, the snapshot generation its refs belong to, and the origin of the page in the picture |
+| `source` | `{width, height}` of the image Chrome captured, in pixels |
+| `image` | `{width, height}` of the JPEG that is sent, in pixels |
+| `scale` | `{x, y}`: `image / source`. 1, or less when the image was downscaled to fit 1.5 MB |
+| `viewport` | `{width, height}` of the visible viewport in CSS pixels |
+| `scroll` | `{x, y}`: how far the page was scrolled, in CSS pixels |
+| `pixel_ratio` | `{x, y}`: captured pixels per CSS pixel (screen density times browser zoom), measured for this capture |
+| `page_scale?`, `zoom?` | Pinch zoom and browser zoom of the tab, when Chrome reported them. A capture has geometry only at `page_scale` 1 |
+| `masks` | `[{x, y, width, height}]`: the blacked-out rectangles in pixels of `image` (at most 1024). Positions only; nothing says what a mask hides |
+| `refs?` | `[{ref, box}]`: where the elements with a ref of `generation` are, `box` as fractions of the image (at most 400) |
+
+A point of the image maps back to the page as: image pixel = fraction × `image`; captured pixel =
+image pixel / `scale`; CSS pixel of the viewport = captured pixel / `pixel_ratio`; page coordinate
+= CSS pixel + `scroll`. All four have their origin at the top left of the visible viewport.
+
+Everything in `capture` is measured, never assumed. The pixel ratio comes from the viewport Chrome
+reports in device pixels, cross-checked against the captured image (which may also show a
+scrollbar). When it cannot be shown, when the page is pinch-zoomed, when the generation moved
+while the picture was taken, or when there are more masks than the list holds, the result has no
+`capture` and is the contract 1 result; `resolve_visual` then has nothing to resolve against.
+`refs` lists only elements that take input (no landmarks), in frames the grant covers, that are
+at least partly on screen (the box is clipped to the viewport), and never a sensitive field or
+anything else a mask covers. It is left out when the page has more refs than are measured, so a
+missing box is never taken for a missing element. The boxes are measured between the two layout
+measurements that the screenshot already requires to agree.
+
+The capture is still viewport-only and the image is still never stored. The extension keeps, per
+tab and in memory only, the measurements of the latest capture (sizes, viewport, pixel ratio,
+masks; not the image, its digest or the ref boxes) so it can check a later `resolve_visual`. They
+are good for 60 seconds, and are dropped when the tab navigates, reloads or closes, when its grant
+ends, on Pause and Stop, when the connection drops, and when the device is forgotten. A restarted service worker knows no capture.
+
+**Resolving a box.** `resolve_visual` takes `{tab, capture_id, box}`; `box` is
+`{left, top, right, bottom}` as fractions of the image (0 to 1, `left < right`, `top < bottom`).
+Anything else, extra fields included, is `invalid_params`. The box is a hint from outside and is
+treated as untrusted:
+
+1. The capture must be the tab's latest one, with this `capture_id`, taken under the same grant
+   and agent, for the tab's current generation and origin, and not older than 60 seconds.
+2. The box must not touch a mask.
+3. It is converted to CSS pixels with the numbers measured for that capture, and the viewport must
+   be the one the capture showed (same size, scroll position, pinch zoom and browser zoom).
+4. It is compared with the boxes, measured now, of the elements that have a ref of that generation
+   (the same set as `refs`). It names an element only when their intersection over union is at
+   least 0.5 and at least 0.2 above every other element's. There is no "closest" answer.
+5. That element must still exist, be enabled and be no sensitive field, and a pointer at the
+   centre of the element itself (not of the box) must reach it, without scrolling.
+6. Grant, Pause/Stop, tab ownership, origin and the capture binding are checked again before the
+   answer is given.
+
+The answer is the existing ref with the element's `role` (at most 64 characters) and `name` (at
+most 200), or `resolved: false` with one `refusal`:
+
+| `refusal` | Meaning | `resnapshot` |
+|---|---|---|
+| `stale_capture` | The capture is unknown, replaced, too old, or the page is no longer what it showed (navigated, scrolled, resized, zoomed, new generation, refs from the Standard engine) | `true` |
+| `no_target` | No element with a ref is where the box is | `true` |
+| `ambiguous` | The box fits more than one element, or the page has more refs than are measured | `false` |
+| `covered` | Something else is in front of the element, or its centre is off screen | `false` |
+| `not_interactable` | The element is disabled or hidden | `false` |
+| `masked` | The box touches a blacked-out area, or the element is a sensitive field | `false` |
+
+`resnapshot: true` means a new `snapshot` and `screenshot` may help. A refusal is a normal
+result (`ok: true`), not an error; grant, policy and transport failures use the existing error
+codes. `resolve_visual` is read-class: it never clicks, types, scrolls, focuses or creates a ref,
+and it sends the page no input. The `click` or `type` that follows is an ordinary command with
+`{ref, generation}` and passes every check a command passes (grant, generation, origin,
+sensitive-field refusal, approval for a high-risk target). There is no action that takes a point
+or a box as its target.
+
+A Gateway may also match a model's box against `refs` itself and send no `resolve_visual` at
+all; `refs` is there for that. `resolve_visual` adds what only the device can see at that
+moment: that the page did not move since the capture, and that the element is enabled and not
+covered.
+
+The visual contract adds one action. It adds no error code, press key, capability or debugger
+method: it uses `DOM.getContentQuads`, `DOM.getNodeForLocation` and `Page.getLayoutMetrics`,
+which the screenshot and click paths already use.
 
 ## Agent tool surface
 
