@@ -8,10 +8,10 @@
  * - When Chrome refuses to attach (DevTools or another debugger holds the tab), snapshot and press
  *   use Standard if the person allowed fallback, the command is not cancelled and the local policy
  *   still allows it. An attach ended by Pause, Stop, revoke, expiry or opt-out never falls back. A `describe` of a debugger ref then answers
- *   `stale_ref`; the executor describes before every click and type, so the agent snapshots again
- *   and gets Standard refs. A later step of the same command that cannot attach (highlight, click,
- *   type) ends with `debugger_unavailable`, as does any command without fallback. Screenshots
- *   never fall back.
+ *   `stale_ref`, and so does `clickOrDescribe` while no input has gone out; the executor starts
+ *   every click and type with one of them, so the agent snapshots again and gets Standard refs. A
+ *   later step of the same command that cannot attach (highlight, click, type) ends with
+ *   `debugger_unavailable`, as does any command without fallback. Screenshots never fall back.
  * - Scrolling, waiting for text, the focused element and the input watcher always use Standard.
  */
 import type { BrowserApi } from './chrome-api';
@@ -75,6 +75,10 @@ export class EngineRouter implements BrowserApi {
     return this.standard.getTab(tabId);
   }
 
+  onTabStatus(tabId: number, listener: (status: string) => void): () => void {
+    return this.standard.onTabStatus?.(tabId, listener) ?? (() => undefined);
+  }
+
   hasHostPermission(origin: string): Promise<boolean> {
     return this.standard.hasHostPermission(origin);
   }
@@ -108,6 +112,7 @@ export class EngineRouter implements BrowserApi {
         return engine === 'cdp' && cdp ? cdp.run(tabId, request, signal) : this.standard.run(tabId, request, signal);
       }
       case 'describe':
+      case 'clickOrDescribe':
       case 'highlight':
       case 'click':
       case 'type': {
@@ -117,7 +122,8 @@ export class EngineRouter implements BrowserApi {
         const response = await cdp.run(tabId, request, signal);
         // The debugger could not attach for this command (nothing reached the page yet): with fallback
         // allowed, the agent snapshots again and gets Standard refs.
-        if (!response.ok && response.code === 'debugger_unavailable' && prefs.fallback && request.op === 'describe') return fail('stale_ref');
+        // `clickOrDescribe` looks before it clicks: only a failure before any input went out counts.
+        if (!response.ok && response.code === 'debugger_unavailable' && prefs.fallback && (request.op === 'describe' || (request.op === 'clickOrDescribe' && response.effect !== 'maybe'))) return fail('stale_ref');
         return response;
       }
       default:

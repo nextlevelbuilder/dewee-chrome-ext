@@ -25,12 +25,17 @@ export interface BrowserApi extends PageDriver {
   removeTab(tabId: number): Promise<void>;
   /** null when the tab no longer exists. */
   getTab(tabId: number): Promise<TabInfo | null>;
+  /**
+   * Calls `listener` with every new loading status of the tab (`loading`, `complete`) until the
+   * returned function is called. Without it the executor only re-reads the tab on a timer.
+   */
+  onTabStatus?(tabId: number, listener: (status: string) => void): () => void;
   run(tabId: number, request: DriverRequest, signal?: AbortSignal): Promise<DriverResponse>;
   hasHostPermission(origin: string): Promise<boolean>;
 }
 
 /** Page operations that send input or invoke side effects on the page. */
-const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'type', 'press', 'webmcpInvoke']);
+const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'clickOrDescribe', 'type', 'press', 'webmcpInvoke']);
 
 /**
  * Calls a bundled page script in the tab's top frame, in Chrome's default ISOLATED world (never
@@ -86,6 +91,13 @@ export const chromeBrowserApi: BrowserApi = {
     } catch {
       return null;
     }
+  },
+  onTabStatus(tabId, listener) {
+    const onUpdated = (id: number, change: { status?: string }) => {
+      if (id === tabId && change.status) listener(change.status);
+    };
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    return () => chrome.tabs.onUpdated.removeListener(onUpdated);
   },
   run: runPageScript,
   async hasHostPermission(origin) {

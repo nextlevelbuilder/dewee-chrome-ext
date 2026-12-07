@@ -18,6 +18,7 @@
  */
 import { TYPED_VALUE_MAX } from './limits';
 import type { PressKey } from './protocol';
+import { isHighRiskTarget, riskRole } from './risk';
 import { DATA_HINT_MAX, isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from './sensitive';
 
 export type PageRequest =
@@ -26,7 +27,13 @@ export type PageRequest =
   /** Describes the element that has keyboard focus (the page body when nothing has). */
   | { op: 'focused'; origins: string[] }
   | { op: 'click'; origins: string[]; generation: number; ref: string }
-  /** Outlines the element for a moment before a click, so the person sees what the agent is about to press. */
+  /**
+   * One call for an ordinary click: looks the element up and, when a click on it needs no
+   * confirmation, outlines and clicks it. When it does (see risk.ts), nothing is clicked: the
+   * element is outlined for the person and described, so the executor can ask them.
+   */
+  | { op: 'clickOrDescribe'; origins: string[]; generation: number; ref: string }
+  /** Outlines the element, so the person sees what the agent is about to press. */
   | { op: 'highlight'; origins: string[]; generation: number; ref: string }
   | { op: 'type'; origins: string[]; generation: number; ref: string; text: string; submit: boolean }
   | { op: 'press'; origins: string[]; key: PressKey }
@@ -40,6 +47,8 @@ export type PageResponse =
   | { ok: true; op: 'snapshot'; text: string; url: string; title: string }
   | { ok: true; op: 'describe'; role: string; name: string; sensitive: boolean; editable: boolean }
   | { ok: true; op: 'click' | 'highlight' | 'press' | 'scroll' | 'watch' }
+  /** `needApproval: false`: the element was clicked. `true`: nothing was clicked, the person must confirm first. */
+  | { ok: true; op: 'clickOrDescribe'; needApproval: boolean; role: string; name: string; sensitive: boolean; editable: boolean }
   /** value: the field's text afterwards, clipped; submitted: a form submit was requested (a synthetic Enter is not one). */
   | { ok: true; op: 'type'; value?: string; submitted?: boolean }
   | { ok: true; op: 'findText'; found: boolean }
@@ -54,6 +63,10 @@ export function pageRun(request: PageRequest): PageResponse {
   const MUTATION_LIMIT = 200;
   const TEXT_LINE_MAX = 300;
   const VALUE_MAX = 200;
+  /** How long the outline stays after a click, and while the person is asked to confirm one. */
+  const OUTLINE_MS = 900;
+  const OUTLINE_WAITING_MS = 15_000;
+  const OUTLINE_KEY = '__deweeBrowserOutline';
 
   interface RefState {
     generation: number;
@@ -570,6 +583,56 @@ export function pageRun(request: PageRequest): PageResponse {
     return [...doc.querySelectorAll<HTMLElement>(selector)].filter((el) => el.tabIndex >= 0 && !isDisabled(el) && isVisible(el));
   }
 
+  const describe = (el: Element) => ({ role: roleOf(el), name: clip(nameOf(el), TEXT_LINE_MAX), sensitive: isSensitive(el), editable: isEditable(el) });
+
+  /**
+   * Draws the extension's outline around the element for `ms` (one at a time; it takes no clicks).
+   * Best effort: a page that refuses the box does not stop the action.
+   */
+  function outline(el: Element, ms: number) {
+    try {
+      const previous = holder[OUTLINE_KEY] as { box: Element; timer: ReturnType<typeof setTimeout> } | undefined;
+      if (previous) {
+        clearTimeout(previous.timer);
+        previous.box.remove();
+      }
+      const rect = el.getBoundingClientRect();
+      const doc = el.ownerDocument;
+      const box = doc.createElement('div');
+      box.setAttribute('aria-hidden', 'true');
+      box.style.cssText = [
+        'position:fixed',
+        `left:${rect.left - 3}px`,
+        `top:${rect.top - 3}px`,
+        `width:${rect.width + 6}px`,
+        `height:${rect.height + 6}px`,
+        'border:3px solid #7c3aed',
+        'border-radius:4px',
+        'background:rgba(124,58,237,0.12)',
+        'box-sizing:border-box',
+        'pointer-events:none',
+        'z-index:2147483647',
+      ].join(';');
+      doc.documentElement.appendChild(box);
+      holder[OUTLINE_KEY] = { box, timer: setTimeout(() => box.remove(), ms) };
+    } catch {
+      // No outline; the action itself is checked on its own.
+    }
+  }
+
+  /** Presses the element where a pointer at its centre lands on it. Marks `acted` before the first event. */
+  function press(el: Element): PageResponse | null {
+    const point = reachable(el);
+    if (!point) return { ok: false, code: 'element_not_interactable' };
+    // The outline goes up first and stays a moment after the click, so the person sees what was pressed.
+    outline(el, OUTLINE_MS);
+    acted = true;
+    pointer(el, point.x, point.y);
+    (el as HTMLElement).focus?.({ preventScroll: true });
+    (el as HTMLElement).click();
+    return null;
+  }
+
   try {
     if (!topGranted()) return { ok: false, code: 'origin_not_granted' };
     switch (request.op) {
@@ -578,8 +641,7 @@ export function pageRun(request: PageRequest): PageResponse {
       case 'describe': {
         const found = resolve(request.ref, request.generation);
         if (!found.ok) return found;
-        const role = roleOf(found.el);
-        return { ok: true, op: 'describe', role, name: clip(nameOf(found.el), TEXT_LINE_MAX), sensitive: isSensitive(found.el), editable: isEditable(found.el) };
+        return { ok: true, op: 'describe', ...describe(found.el) };
       }
       case 'focused': {
         const focus = focusTarget();
@@ -592,38 +654,26 @@ export function pageRun(request: PageRequest): PageResponse {
       case 'click': {
         const found = resolve(request.ref, request.generation);
         if (!found.ok) return found;
-        const point = reachable(found.el);
-        if (!point) return { ok: false, code: 'element_not_interactable' };
-        acted = true;
-        pointer(found.el, point.x, point.y);
-        (found.el as HTMLElement).focus?.({ preventScroll: true });
-        (found.el as HTMLElement).click();
-        return { ok: true, op: 'click' };
+        return press(found.el) ?? { ok: true, op: 'click' };
+      }
+      case 'clickOrDescribe': {
+        const found = resolve(request.ref, request.generation);
+        if (!found.ok) return found;
+        const el = found.el;
+        const described = describe(el);
+        if (isHighRiskTarget(riskRole(tagOf(el), attr(el, 'href'), described.role), described.name)) {
+          // Not clicked: outlined while the person decides, which the executor asks them next.
+          el.scrollIntoView({ block: 'center', inline: 'center' });
+          outline(el, OUTLINE_WAITING_MS);
+          return { ok: true, op: 'clickOrDescribe', needApproval: true, ...described };
+        }
+        return press(el) ?? { ok: true, op: 'clickOrDescribe', needApproval: false, ...described };
       }
       case 'highlight': {
         const found = resolve(request.ref, request.generation);
         if (!found.ok) return found;
         found.el.scrollIntoView({ block: 'center', inline: 'center' });
-        const rect = found.el.getBoundingClientRect();
-        const doc = found.el.ownerDocument;
-        // A short-lived outline drawn by the extension; it takes no clicks and is gone in about a second.
-        const box = doc.createElement('div');
-        box.setAttribute('aria-hidden', 'true');
-        box.style.cssText = [
-          'position:fixed',
-          `left:${rect.left - 3}px`,
-          `top:${rect.top - 3}px`,
-          `width:${rect.width + 6}px`,
-          `height:${rect.height + 6}px`,
-          'border:3px solid #7c3aed',
-          'border-radius:4px',
-          'background:rgba(124,58,237,0.12)',
-          'box-sizing:border-box',
-          'pointer-events:none',
-          'z-index:2147483647',
-        ].join(';');
-        doc.documentElement.appendChild(box);
-        setTimeout(() => box.remove(), 900);
+        outline(found.el, OUTLINE_MS);
         return { ok: true, op: 'highlight' };
       }
       case 'type': {

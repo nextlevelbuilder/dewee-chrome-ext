@@ -73,6 +73,7 @@ const policyRecord = z.object({ accepted_at: z.number() });
 
 export class BrowserSession {
   private readonly s: SessionContext;
+  private readonly executor: Executor;
   private syncing: Promise<unknown> = Promise.resolve();
 
   constructor(deps: SessionDeps = {}) {
@@ -103,7 +104,7 @@ export class BrowserSession {
       },
       now: s.now,
     });
-    const executor = new Executor({
+    const executor = (this.executor = new Executor({
       api: s.api,
       tabs: s.tabs,
       guard: s.guard,
@@ -114,7 +115,7 @@ export class BrowserSession {
       onActivity: (activity, running) => s.panel.onActivity(activity, running),
       onTabsChanged: () => s.persistTabs(),
       now: s.now,
-    });
+    }));
     s.runner = new CommandRunner({
       ack: (params) => s.relay.transport?.request('browser.command.ack', params) ?? Promise.reject(new RelayError('device_offline', 'offline')),
       result: (params) => s.relay.transport?.request('browser.command.result', params) ?? Promise.reject(new RelayError('device_offline', 'offline')),
@@ -261,6 +262,8 @@ export class BrowserSession {
    */
   onTabUpdated(tabId: number, change: { status?: string; url?: string }): void {
     const s = this.s;
+    // Whatever changed, the tab may hold a new document: the input watcher is installed again.
+    if (change.status !== undefined || change.url !== undefined) this.executor.pageChanged(tabId);
     if (change.status === 'complete') s.panel.onPageLoaded(tabId);
     if (change.status !== 'loading' && change.url === undefined) return;
     const tab = s.tabs.byTabId(tabId);

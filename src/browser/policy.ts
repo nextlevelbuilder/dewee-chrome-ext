@@ -41,21 +41,7 @@ export function isRestrictedUrl(url: string): boolean {
   return host === 'chrome.google.com' && parsed.pathname.startsWith('/webstore');
 }
 
-/** Element names that look like an irreversible step: these need a local confirmation per action. */
-const HIGH_RISK_WORDS = [
-  'submit', 'send', 'publish', 'post', 'delete', 'remove', 'destroy', 'erase', 'pay', 'payment', 'purchase', 'buy', 'place order',
-  'checkout', 'check out', 'transfer', 'withdraw', 'donate', 'subscribe', 'confirm', 'approve', 'deploy', 'merge', 'archive', 'cancel subscription',
-  'gửi', 'đăng', 'xoá', 'xóa', 'thanh toán', 'mua', 'đặt hàng', 'chuyển khoản', 'chuyển tiền', 'rút tiền', 'xác nhận', 'duyệt', 'huỷ', 'hủy',
-];
-const HIGH_RISK_PATTERN = new RegExp(`(^|[^\\p{L}\\p{N}])(${HIGH_RISK_WORDS.map((w) => w.replace(/\s+/g, '\\s+')).join('|')})(?=$|[^\\p{L}\\p{N}])`, 'iu');
-/** "Sign in" / "Sign up" / "Đăng nhập" read like risky words but only start a session; they stay low risk. */
-const LOW_RISK_PHRASES = /(^|[^\p{L}])(sign\s+in|sign\s+up|log\s*in|đăng\s+nhập|đăng\s+ký)(?=$|[^\p{L}])/iu;
-
-export function isHighRiskName(name: string): boolean {
-  const text = name.normalize('NFC').trim();
-  if (!text) return false;
-  return HIGH_RISK_PATTERN.test(text.replace(LOW_RISK_PHRASES, ' '));
-}
+export { isHighRiskName, isHighRiskTarget } from './risk';
 
 export function grantExpired(grant: Grant, now: number): boolean {
   return Date.parse(grant.expires_at) <= now;

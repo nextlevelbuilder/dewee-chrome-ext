@@ -248,6 +248,75 @@ describe('actions on refs', () => {
     });
   });
 
+  describe('click or describe', () => {
+    const OUTLINE = 'div[aria-hidden="true"][style*="pointer-events"]';
+    /** Adds an element with a click listener, makes clicks land on it and returns its ref. */
+    function target(html: string, name: string) {
+      document.body.insertAdjacentHTML('beforeend', html);
+      const el = document.body.lastElementChild as HTMLElement;
+      const onClick = vi.fn((event: Event) => event.preventDefault());
+      el.addEventListener('click', onClick);
+      document.elementFromPoint = vi.fn(() => el);
+      return { ref: refOf(snapshot(), name), onClick };
+    }
+
+    it('outlines and clicks an element that needs no confirmation, in one call', () => {
+      const { ref, onClick } = target('<button type="button">Next</button>', 'Next');
+      expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: true, op: 'clickOrDescribe', needApproval: false, role: 'button', name: 'Next', sensitive: false, editable: false });
+      expect(onClick).toHaveBeenCalledTimes(1);
+      expect(document.querySelectorAll(OUTLINE)).toHaveLength(1);
+    });
+
+    it('clicks nothing when the person must confirm first, and outlines the element for them', () => {
+      const { ref, onClick } = target('<button type="button">Delete account now</button>', 'Delete account now');
+      expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: true, op: 'clickOrDescribe', needApproval: true, role: 'button', name: 'Delete account now', sensitive: false, editable: false });
+      expect(onClick).not.toHaveBeenCalled();
+      expect(document.querySelectorAll(OUTLINE)).toHaveLength(1);
+      // The click after the answer replaces that outline; there is never more than one.
+      expect(run({ op: 'click', generation: 1, ref })).toEqual({ ok: true, op: 'click' });
+      expect(onClick).toHaveBeenCalledTimes(1);
+      expect(document.querySelectorAll(OUTLINE)).toHaveLength(1);
+    });
+
+    it.each([
+      ['<a href="/blog">Blog posts</a>', 'Blog posts', false],
+      ['<a href="/blog/latest">Latest post</a>', 'Latest post', false],
+      ['<a href="/contact">Send feedback</a>', 'Send feedback', false],
+      ['<a href="/account/delete">Delete account forever</a>', 'Delete account forever', true],
+      ['<button type="button">Post</button>', 'Post', true],
+      // Only a native link that goes somewhere is read as navigation.
+      ['<span role="link" tabindex="0">Publish post</span>', 'Publish post', true],
+      ['<a href="#">Send message</a>', 'Send message', true],
+      ['<a href="javascript:void(0)">Confirm order</a>', 'Confirm order', true],
+      ['<a href="/blog" role="button">Send reply</a>', 'Send reply', true],
+    ])('%s: asks first = %s', (html, name, asks) => {
+      const { ref, onClick } = target(html, name);
+      const answer = run({ op: 'clickOrDescribe', generation: 1, ref });
+      expect(answer).toMatchObject({ ok: true, needApproval: asks });
+      expect(onClick).toHaveBeenCalledTimes(asks ? 0 : 1);
+      // The executor compares this answer with a later `describe`; a different role or name would read as a changed element.
+      const { op: _op, needApproval: _asks, ...described } = answer as Record<string, unknown>;
+      expect(run({ op: 'describe', generation: 1, ref })).toEqual({ ...described, op: 'describe' });
+    });
+
+    it('refuses like a click does: a stale ref, an element that is covered', () => {
+      const { ref, onClick } = target('<button type="button">Next</button>', 'Next');
+      document.elementFromPoint = vi.fn(() => null);
+      expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: false, code: 'element_not_interactable' });
+      snapshot(2);
+      expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: false, code: 'stale_ref' });
+      expect(onClick).not.toHaveBeenCalled();
+    });
+
+    it('marks a failure once the click reached the page as a possible effect', () => {
+      const { ref } = target('<button type="button">Next</button>', 'Next');
+      (document.body.lastElementChild as HTMLElement).click = () => {
+        throw new Error('page broke');
+      };
+      expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: false, code: 'internal', effect: 'maybe' });
+    });
+  });
+
   it('clicks only when the element is reachable', () => {
     const ref = refOf(snapshot(), 'Sign in');
     const button = document.getElementById('go') as HTMLButtonElement;

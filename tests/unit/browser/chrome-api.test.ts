@@ -53,6 +53,13 @@ describe('chromeBrowserApi.run', () => {
     expect(await chromeBrowserApi.run(7, { op: 'click', origins: ['https://shop.example.test'], generation: 1, ref: 'e1' })).toEqual({ ok: false, code: 'internal', effect: 'maybe' });
   });
 
+  it('treats a lost answer of a click-or-describe as a click that may have happened', async () => {
+    executeScript.mockRejectedValueOnce(new Error('Frame was removed'));
+    expect(await chromeBrowserApi.run(7, { op: 'clickOrDescribe', origins: ['https://shop.example.test'], generation: 1, ref: 'e1' })).toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
+    executeScript.mockResolvedValueOnce([]);
+    expect(await chromeBrowserApi.run(7, { op: 'clickOrDescribe', origins: ['https://shop.example.test'], generation: 1, ref: 'e1' })).toEqual({ ok: false, code: 'internal', effect: 'maybe' });
+  });
+
   it('loads the bundled script file once for a document that does not have it, then calls it', async () => {
     const request = { op: 'scroll' as const, origins: ['https://shop.example.test'], direction: 'down' as const, amount: 'page' as const };
     executeScript.mockResolvedValueOnce([{ result: { runtimeMissing: true } }]).mockResolvedValueOnce([{}]);
@@ -88,5 +95,24 @@ describe('chromeBrowserApi.run', () => {
   it('marks an input step as possibly applied when loading the script file fails', async () => {
     executeScript.mockResolvedValueOnce([{ result: { runtimeMissing: true } }]).mockRejectedValueOnce(new Error('Frame was removed'));
     expect(await chromeBrowserApi.run(7, { op: 'press', origins: ['https://shop.example.test'], key: 'Tab' })).toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
+  });
+});
+
+describe('chromeBrowserApi.onTabStatus', () => {
+  it('reports the loading status of that tab only, until it is stopped', () => {
+    const listeners = new Set<(tabId: number, change: { status?: string; url?: string }) => void>();
+    vi.stubGlobal('chrome', { tabs: { onUpdated: { addListener: (l: never) => listeners.add(l), removeListener: (l: never) => listeners.delete(l) } } });
+    const seen: string[] = [];
+    const stop = chromeBrowserApi.onTabStatus?.(7, (status) => seen.push(status));
+    const emit = (tabId: number, change: { status?: string; url?: string }) => listeners.forEach((listener) => listener(tabId, change));
+    emit(7, { status: 'loading' });
+    emit(8, { status: 'complete' });
+    emit(7, { url: 'https://shop.example.test/next' });
+    emit(7, { status: 'complete' });
+    expect(seen).toEqual(['loading', 'complete']);
+    stop?.();
+    expect(listeners.size).toBe(0);
+    emit(7, { status: 'loading' });
+    expect(seen).toEqual(['loading', 'complete']);
   });
 });

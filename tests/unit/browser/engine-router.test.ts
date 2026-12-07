@@ -38,6 +38,7 @@ function setup(options: { prefs?: DebuggerPrefs; attach?: DriverErrorCode | null
   const router = new EngineRouter(standard, () => prefs, options.withCdp === false ? undefined : cdp);
   return {
     router,
+    standard,
     log,
     cdp,
     setPrefs: (next: DebuggerPrefs) => (prefs = next),
@@ -107,6 +108,35 @@ describe('EngineRouter', () => {
     await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
     t.setAttach('debugger_unavailable');
     await expect(t.router.run(1, { op: 'describe', origins, generation: 1, ref: 'e1' })).resolves.toEqual({ ok: false, code: 'stale_ref' });
+  });
+
+  it('sends a click-or-describe to the engine of its refs, and asks for a new snapshot only while nothing was clicked', async () => {
+    const t = setup();
+    await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    await t.router.run(1, { op: 'clickOrDescribe', origins, generation: 1, ref: 'e1' });
+    expect(t.log).toEqual(['cdp:snapshot', 'cdp:clickOrDescribe']);
+    // The debugger is lost before any input: Standard refs after a new snapshot.
+    t.setAttach('debugger_unavailable');
+    await expect(t.router.run(1, { op: 'clickOrDescribe', origins, generation: 1, ref: 'e1' })).resolves.toEqual({ ok: false, code: 'stale_ref' });
+    // Lost after the mouse went down: the click may have happened, which a new snapshot must not hide.
+    vi.mocked(t.cdp.run).mockResolvedValueOnce({ ok: false, code: 'debugger_unavailable', effect: 'maybe' });
+    await expect(t.router.run(1, { op: 'clickOrDescribe', origins, generation: 1, ref: 'e1' })).resolves.toEqual({ ok: false, code: 'debugger_unavailable', effect: 'maybe' });
+    // Refs the page script handed out never reach the debugger.
+    const standard = setup({ prefs: { enabled: false, fallback: true } });
+    await standard.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    await standard.router.run(1, { op: 'clickOrDescribe', origins, generation: 1, ref: 'e1' });
+    expect(standard.log).toEqual(['standard:snapshot', 'standard:clickOrDescribe']);
+  });
+
+  it('passes tab status listening on to the browser, and does without it when there is none', () => {
+    const stop = vi.fn();
+    const onTabStatus = vi.fn(() => stop);
+    const listener = vi.fn();
+    const withEvents = new EngineRouter({ ...setup().standard, onTabStatus }, () => ({ enabled: false, fallback: false }));
+    withEvents.onTabStatus(4, listener)();
+    expect(onTabStatus).toHaveBeenCalledWith(4, listener);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(() => setup().router.onTabStatus(4, listener)()).not.toThrow();
   });
 
   it('does not fall back once the command was cancelled or the policy now refuses', async () => {
