@@ -6,12 +6,15 @@ import type { BrowserApi, TabInfo } from '@/browser/chrome-api';
 import type { CloudRelayApi } from '@/browser/cloud-relay';
 import type { AdvancedEngine } from '@/browser/engine-router';
 import type { DriverRequest, DriverResponse } from '@/browser/adapters/page-driver';
-import { BrowserSession, deviceKey, grantsKey, policyKey } from '@/browser/session';
+import { BrowserSession, cloudPersonScope, cloudScope, deviceKey, grantsKey, policyKey } from '@/browser/session';
 import { defaultSettings, saveSettings, type Profile, type Settings } from '@/shared/settings';
 import { AGENT_ID, DEVICE_ID, grant, GRANT_ID, NOW, ORIGIN, payload } from './fixtures';
 import { FakeSocket, flush } from './fake-socket';
 
 const cloud: Profile = { id: 'p_cloud', name: 'Cloud', kind: 'cloud', origin: 'https://app.example.test', remember: false };
+const USER = 'u_1';
+const PERSON = cloudPersonScope(cloud.id, USER);
+const SCOPE = cloudScope(cloud.id, USER, 'w1');
 const TAB = 7;
 const KEY = 'relay-key-secret-value';
 const LEGACY_ATTACH_REJECTION = 'params must be an object with only the documented fields: json: unknown field "shared_tab_contract"';
@@ -53,7 +56,7 @@ function setup(options: { advanced?: boolean } = {}) {
     serial += 1;
     return { key: `${KEY}-${serial}`, expires_at: new Date(clock + 10 * 60_000).toISOString(), ws_url: 'wss://relay.example.test/ws' };
   });
-  const cloudApi: CloudRelayApi = { ticket, status: vi.fn(async () => ({ connected: false, can_enable: true })), enable: vi.fn(async () => true) };
+  const cloudApi: CloudRelayApi = { ticket, isMember: async () => true, status: vi.fn(async () => ({ connected: false, can_enable: true })), enable: vi.fn(async () => true) };
   const sockets: FakeSocket[] = [];
   const session = new BrowserSession({
     api,
@@ -97,7 +100,7 @@ function setup(options: { advanced?: boolean } = {}) {
 }
 
 async function signedIn(scope = 'chat workspaces actions browser') {
-  await writeCredential(cloud.id, { kind: 'oauth', accessToken: 'a', accessExpiresAt: NOW + 3_600_000, refreshToken: 'r', scope }, false);
+  await writeCredential(cloud.id, { kind: 'oauth', accessToken: 'a', accessExpiresAt: NOW + 3_600_000, refreshToken: 'r', scope, subject: USER }, false);
 }
 
 beforeEach(async () => {
@@ -114,7 +117,7 @@ describe('BrowserSession on Dewee Cloud', () => {
     expect(t.ticket).not.toHaveBeenCalled();
 
     await expect(t.session.handleRequest({ type: 'browser.policy.accept' })).resolves.toEqual({ ok: true });
-    expect((await fakeBrowser.storage.local.get(policyKey(cloud.id)))[policyKey(cloud.id)]).toEqual({ accepted_at: NOW });
+    expect((await fakeBrowser.storage.local.get(policyKey(PERSON)))[policyKey(PERSON)]).toEqual({ accepted_at: NOW });
     await t.connect();
     expect(t.socket().url).toBe('wss://relay.example.test/ws');
     expect(t.socket().last('connect').params).toMatchObject({ token: `${KEY}-1` });
@@ -122,7 +125,7 @@ describe('BrowserSession on Dewee Cloud', () => {
   });
 
   it('never keeps the relay key in storage or panel state', async () => {
-    await fakeBrowser.storage.local.set({ [policyKey(cloud.id)]: { accepted_at: NOW } });
+    await fakeBrowser.storage.local.set({ [policyKey(PERSON)]: { accepted_at: NOW } });
     const t = setup();
     await t.session.sync();
     await t.connect();
@@ -132,8 +135,8 @@ describe('BrowserSession on Dewee Cloud', () => {
 
   it('does not use the self-hosted legacy attach fallback on Cloud', async () => {
     await fakeBrowser.storage.local.set({
-      [policyKey(cloud.id)]: { accepted_at: NOW },
-      [deviceKey(cloud.id)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
+      [policyKey(PERSON)]: { accepted_at: NOW },
+      [deviceKey(SCOPE)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
     });
     const t = setup();
     await t.session.sync();
@@ -147,7 +150,7 @@ describe('BrowserSession on Dewee Cloud', () => {
   it('reconnects with a fresh ticket a minute before the key expires', async () => {
     vi.useFakeTimers();
     try {
-      await fakeBrowser.storage.local.set({ [policyKey(cloud.id)]: { accepted_at: NOW } });
+      await fakeBrowser.storage.local.set({ [policyKey(PERSON)]: { accepted_at: NOW } });
       const t = setup();
       await t.session.sync();
       await t.connect();
@@ -169,7 +172,7 @@ describe('BrowserSession on Dewee Cloud', () => {
   it('waits at least 30 s before renewing a ticket that looks expired (clock skew) and keeps the socket on a stale answer', async () => {
     vi.useFakeTimers();
     try {
-      await fakeBrowser.storage.local.set({ [policyKey(cloud.id)]: { accepted_at: NOW } });
+      await fakeBrowser.storage.local.set({ [policyKey(PERSON)]: { accepted_at: NOW } });
       const t = setup();
       // The local clock runs ahead of the server: the ticket already looks expired.
       t.ticket.mockImplementation(async () => ({ key: KEY, expires_at: new Date(NOW - 5_000).toISOString(), ws_url: 'wss://relay.example.test/ws' }));
@@ -190,7 +193,7 @@ describe('BrowserSession on Dewee Cloud', () => {
   });
 
   it('shows the workspace switch while browser use is off, and connects once it is turned on', async () => {
-    await fakeBrowser.storage.local.set({ [policyKey(cloud.id)]: { accepted_at: NOW } });
+    await fakeBrowser.storage.local.set({ [policyKey(PERSON)]: { accepted_at: NOW } });
     const t = setup();
     t.ticket.mockRejectedValueOnce(new DeweeApiError(409, 'browser_disabled', 'off'));
     await t.session.sync();
@@ -205,7 +208,7 @@ describe('BrowserSession on Dewee Cloud', () => {
   });
 
   it('asks to sign in again when the session lacks the browser scope', async () => {
-    await fakeBrowser.storage.local.set({ [policyKey(cloud.id)]: { accepted_at: NOW } });
+    await fakeBrowser.storage.local.set({ [policyKey(PERSON)]: { accepted_at: NOW } });
     const t = setup();
     t.ticket.mockRejectedValueOnce(new DeweeApiError(403, 'browser_scope_required', 'scope'));
     await t.session.sync();
@@ -216,9 +219,9 @@ describe('BrowserSession on Dewee Cloud', () => {
 
   it('serializes overlapping capability reattaches and admits only after the final desired state', async () => {
     await fakeBrowser.storage.local.set({
-      [policyKey(cloud.id)]: { accepted_at: NOW },
-      [deviceKey(cloud.id)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
-      [grantsKey(cloud.id)]: [GRANT_ID],
+      [policyKey(PERSON)]: { accepted_at: NOW },
+      [deviceKey(SCOPE)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
+      [grantsKey(SCOPE)]: [GRANT_ID],
     });
     const t = setup({ advanced: true });
     await t.session.sync();
@@ -261,9 +264,9 @@ describe('BrowserSession on Dewee Cloud', () => {
 
   it('reconnects with the latest capabilities when a toggle races the initial attach', async () => {
     await fakeBrowser.storage.local.set({
-      [policyKey(cloud.id)]: { accepted_at: NOW },
-      [deviceKey(cloud.id)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
-      [grantsKey(cloud.id)]: [GRANT_ID],
+      [policyKey(PERSON)]: { accepted_at: NOW },
+      [deviceKey(SCOPE)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
+      [grantsKey(SCOPE)]: [GRANT_ID],
     });
     const t = setup({ advanced: true });
     await t.session.sync();
@@ -287,7 +290,7 @@ describe('BrowserSession on Dewee Cloud', () => {
 
   describe('shared tab', () => {
     async function shared() {
-      await fakeBrowser.storage.local.set({ [policyKey(cloud.id)]: { accepted_at: NOW } });
+      await fakeBrowser.storage.local.set({ [policyKey(PERSON)]: { accepted_at: NOW } });
       const t = setup();
       await t.session.sync();
       await t.connect();
@@ -381,9 +384,9 @@ describe('BrowserSession on Dewee Cloud', () => {
 
     it('retains standard grants but revokes remote shared orphans before admitting commands', async () => {
       await fakeBrowser.storage.local.set({
-        [policyKey(cloud.id)]: { accepted_at: NOW },
-        [deviceKey(cloud.id)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
-        [grantsKey(cloud.id)]: [STANDARD_GRANT_ID, GRANT_ID],
+        [policyKey(PERSON)]: { accepted_at: NOW },
+        [deviceKey(SCOPE)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
+        [grantsKey(SCOPE)]: [STANDARD_GRANT_ID, GRANT_ID],
       });
       const t = setup();
       await t.session.sync();
@@ -408,9 +411,9 @@ describe('BrowserSession on Dewee Cloud', () => {
       vi.useFakeTimers();
       try {
         await fakeBrowser.storage.local.set({
-          [policyKey(cloud.id)]: { accepted_at: NOW },
-          [deviceKey(cloud.id)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
-          [grantsKey(cloud.id)]: [GRANT_ID],
+          [policyKey(PERSON)]: { accepted_at: NOW },
+          [deviceKey(SCOPE)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
+          [grantsKey(SCOPE)]: [GRANT_ID],
         });
         const t = setup();
         await t.session.sync();
@@ -551,7 +554,7 @@ describe('BrowserSession on Dewee Cloud', () => {
     });
 
     it('ends a share whose tab moved to another site just as it was registered', async () => {
-      await fakeBrowser.storage.local.set({ [policyKey(cloud.id)]: { accepted_at: NOW } });
+      await fakeBrowser.storage.local.set({ [policyKey(PERSON)]: { accepted_at: NOW } });
       const t = setup();
       await t.session.sync();
       await t.connect();
@@ -572,7 +575,7 @@ describe('BrowserSession on Dewee Cloud', () => {
     });
 
     it('refuses a tab that left its origin while the grant was created', async () => {
-      await fakeBrowser.storage.local.set({ [policyKey(cloud.id)]: { accepted_at: NOW } });
+      await fakeBrowser.storage.local.set({ [policyKey(PERSON)]: { accepted_at: NOW } });
       const t = setup();
       await t.session.sync();
       await t.connect();

@@ -1,6 +1,7 @@
 /**
- * The person's Pause/Stop/Resume for this device. It survives a Chrome restart and a profile
- * switch (`storage.local`, not a secret) and is re-sent to the Gateway after every attach.
+ * The person's Pause/Stop/Resume for this device. It survives a Chrome restart and a profile or
+ * workspace switch (`storage.local`, not a secret, kept per scope) and is re-sent to the Gateway
+ * after every attach.
  */
 import { browser } from 'wxt/browser';
 import { z } from 'zod';
@@ -45,9 +46,9 @@ export class DeviceControl {
   }
 
   async persist(): Promise<void> {
-    const profileId = this.s.profileId;
-    if (!profileId) return;
-    await browser.storage.local.set({ [controlKey(profileId)]: { device_id: this.s.device?.device_id ?? null, state: this.state } }).catch(() => undefined);
+    const scope = this.s.scope;
+    if (!scope) return;
+    await browser.storage.local.set({ [controlKey(scope)]: { device_id: this.s.device?.device_id ?? null, state: this.state } }).catch(() => undefined);
   }
 
   async set(state: ControlState, reason?: PanelState['pauseReason']): Promise<void> {
@@ -75,7 +76,7 @@ export class DeviceControl {
     this.s.panel.broadcast();
   }
 
-  /** Back to the default for the next profile; the stored choice stays in `storage.local`. */
+  /** Back to the default for the next scope; the stored choice stays in `storage.local`. */
   reset(): void {
     this.pauseReason = undefined;
     this.state = 'active';

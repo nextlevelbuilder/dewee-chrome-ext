@@ -320,7 +320,7 @@ function CloudBlocker({ error, profileId, call }: { error: string | undefined; p
   const { t } = useI18n();
   if (error === 'browser_disabled') return <WorkspaceGate call={call} />;
   if (error === 'browser_scope_required') return <SignInAgain profileId={profileId} />;
-  if (error === 'browser_forbidden' || error === 'workspace_required' || error === 'admin_required')
+  if (error && ['browser_forbidden', 'workspace_required', 'admin_required', 'workspace_unavailable', 'membership_suspended', 'identity_unavailable'].includes(error))
     return (
       <p className="notice notice-error" role="alert">
         {errorText(t, error)}

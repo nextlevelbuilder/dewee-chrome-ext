@@ -16,8 +16,8 @@ import { commandCancelSchema, deviceRevokedSchema, grantRevokedSchema, isValidDe
 import { RelayError, RelayTransport, relayUrl, type TransportState } from '../transport';
 import { controlKey, deviceKey, grantsKey, type SessionContext } from './context';
 
-/** Transport stop codes that a retry cannot fix: wait for a new credential. */
-const REFUSED_CODES = new Set(['permission_denied', 'unauthenticated', 'browser_forbidden', 'admin_required', 'browser_scope_required']);
+/** Transport stop codes that a retry cannot fix: wait for a new credential or another workspace. */
+const REFUSED_CODES = new Set(['permission_denied', 'unauthenticated', 'browser_forbidden', 'admin_required', 'browser_scope_required', 'workspace_unavailable', 'membership_suspended']);
 /** The Gateway's answer (lowercased) while the workspace has connected browsing turned off. */
 export const FEATURE_DISABLED = 'failed_precondition';
 const LEGACY_ATTACH_REJECTION = 'params must be an object with only the documented fields: json: unknown field "shared_tab_contract"';
@@ -75,6 +75,7 @@ export class RelayConnection {
         }
         // A dropped link stops the commands it carried: their results could not be reported anyway.
         if (state !== 'connected') {
+          this.s.ticket.cancelRenew();
           if (this.attachedTransport === transport) this.attachedTransport = null;
           this.commandAdmission = false;
           this.s.runner.cancelAll();
@@ -163,10 +164,10 @@ export class RelayConnection {
     // What this build can do; attach then announces what is turned on right now.
     const capabilities = deviceCapabilities(this.s.router.advancedAvailable, true);
     const { device_id } = await transport.request('browser.device.enroll', { name, platform: os, capabilities });
-    const profileId = this.s.profileId;
-    if (!profileId || this.transport !== transport) return { ok: false, code: 'device_offline' };
+    const scope = this.s.scope;
+    if (!scope || this.transport !== transport) return { ok: false, code: 'device_offline' };
     this.s.device = { device_id, name };
-    await browser.storage.local.set({ [deviceKey(profileId)]: this.s.device });
+    await browser.storage.local.set({ [deviceKey(scope)]: this.s.device });
     // A Pause/Stop the person set before registering applies to the new device too.
     if (this.s.control.chosen || this.s.control.state !== 'active') {
       this.s.control.chosen = true;
@@ -178,7 +179,7 @@ export class RelayConnection {
   }
 
   async forgetDevice(): Promise<void> {
-    const profileId = this.s.profileId;
+    const scope = this.s.scope;
     this.s.device = null;
     this.s.runner.cancelAll();
     this.s.approvals.denyAll();
@@ -191,7 +192,7 @@ export class RelayConnection {
     // The choice belonged to the removed device; keep it in memory only (a new device is enrolled
     // from this state and the person still sees it).
     this.s.control.chosen = false;
-    if (profileId) await browser.storage.local.remove([deviceKey(profileId), grantsKey(profileId), controlKey(profileId)]).catch(() => undefined);
+    if (scope) await browser.storage.local.remove([deviceKey(scope), grantsKey(scope), controlKey(scope)]).catch(() => undefined);
     this.s.panel.broadcast();
   }
 

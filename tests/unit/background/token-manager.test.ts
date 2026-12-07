@@ -1,5 +1,5 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
-import { authorizationFor, renewFor, signIn, signOut } from '../../../src/background/token-manager';
+import { authorizationFor, IDENTIFY_RETRY_MS, renewFor, signIn, signOut, subjectFor } from '../../../src/background/token-manager';
 import { DeweeApiError } from '../../../src/api/errors';
 import { readCredential, writeCredential, type Credential, type OAuthCredential } from '../../../src/auth/credential-store';
 import { saveSettings, defaultSettings, type Profile } from '../../../src/shared/settings';
@@ -196,5 +196,101 @@ describe('signIn and signOut', () => {
     await signOut(gateway.id, fetch);
     expect(fetch).not.toHaveBeenCalled();
     expect(await readCredential(gateway.id)).toBeNull();
+  });
+});
+
+describe('the signed-in person', () => {
+  const me = { user: { id: 'u_anna', email: null, display_name: null }, auth: { mode: 'oauth', scopes: ['chat', 'browser'] } };
+  /** Answers `/me` with the person and everything else (exchange, refresh) with new tokens. */
+  const server = (person: unknown = me) =>
+    vi.fn<typeof globalThis.fetch>(async (input) => (String(input).endsWith('/me') ? jsonResponse(person, person ? 200 : 503) : jsonResponse(refreshBody)));
+  const calls = (fetch: ReturnType<typeof server>, suffix: string) => fetch.mock.calls.filter(([input]) => String(input).endsWith(suffix));
+
+  it('is stored with the credential at sign-in, read with the new access token', async () => {
+    await seed();
+    vi.spyOn(fakeBrowser.identity, 'getRedirectURL').mockReturnValue('https://ext.chromiumapp.org/oauth2');
+    vi.spyOn(fakeBrowser.identity, 'launchWebAuthFlow').mockImplementation(async (details) => `https://ext.chromiumapp.org/oauth2?code=auth-code&state=${new URL(details.url ?? '').searchParams.get('state')}`);
+    const fetch = server();
+
+    await signIn(cloud.id, fetch);
+
+    expect(await readCredential(cloud.id)).toMatchObject({ accessToken: 'test-access-new', subject: 'u_anna' });
+    expect(new Headers(calls(fetch, '/me')[0]![1]?.headers).get('Authorization')).toBe('Bearer test-access-new');
+    expect(await subjectFor(cloud.id, fetch)).toBe('u_anna');
+  });
+
+  it('never carries the previous person over to a new sign-in', async () => {
+    await seed();
+    await writeCredential(cloud.id, oauth({ subject: 'u_anna' }), false);
+    vi.spyOn(fakeBrowser.identity, 'getRedirectURL').mockReturnValue('https://ext.chromiumapp.org/oauth2');
+    vi.spyOn(fakeBrowser.identity, 'launchWebAuthFlow').mockImplementation(async (details) => `https://ext.chromiumapp.org/oauth2?code=auth-code&state=${new URL(details.url ?? '').searchParams.get('state')}`);
+
+    // `/me` is unreachable right after the exchange: the new sign-in is stored without a person.
+    await signIn(cloud.id, server(null));
+
+    expect(await readCredential(cloud.id)).toMatchObject({ accessToken: 'test-access-new' });
+    expect((await readCredential(cloud.id)) as OAuthCredential).not.toHaveProperty('subject', 'u_anna');
+  });
+
+  it('stays with the credential through a renewal without asking again', async () => {
+    await seed();
+    await writeCredential(cloud.id, oauth({ accessExpiresAt: NOW - 1, subject: 'u_anna' }), false);
+    const fetch = server();
+
+    await authorizationFor(cloud.id, fetch, NOW);
+
+    expect(await readCredential(cloud.id)).toMatchObject({ refreshToken: 'test-refresh-new', subject: 'u_anna' });
+    expect(calls(fetch, '/me')).toHaveLength(0);
+  });
+
+  it('is looked up once, inside a single renewal, for a session stored before it was kept', async () => {
+    await seed();
+    await writeCredential(cloud.id, oauth(), false);
+    const fetch = server();
+
+    expect(await Promise.all([subjectFor(cloud.id, fetch), subjectFor(cloud.id, fetch)])).toEqual(['u_anna', 'u_anna']);
+
+    expect(calls(fetch, '/auth/refresh')).toHaveLength(1);
+    expect(JSON.parse(String(calls(fetch, '/auth/refresh')[0]![1]?.body))).toMatchObject({ refresh_token: 'test-refresh-old' });
+    expect(await readCredential(cloud.id)).toMatchObject({ refreshToken: 'test-refresh-new', subject: 'u_anna' });
+    // From then on it is read from storage.
+    expect(await subjectFor(cloud.id, fetch)).toBe('u_anna');
+    expect(calls(fetch, '/auth/refresh')).toHaveLength(1);
+  });
+
+  it('is reported as unavailable, with the rotated tokens kept, when `/me` cannot be read', async () => {
+    await seed();
+    await writeCredential(cloud.id, oauth(), false);
+
+    await expect(subjectFor(cloud.id, server(null))).rejects.toMatchObject({ code: 'identity_unavailable' });
+
+    expect(await readCredential(cloud.id)).toMatchObject({ refreshToken: 'test-refresh-new' });
+  });
+
+  it('renews once, not on every ask, while `/me` keeps failing, and tries again after the wait', async () => {
+    await seed();
+    await writeCredential(cloud.id, oauth(), false);
+    const fetch = server(null);
+
+    // Each renewal changes the stored credential, which makes the browser session ask again.
+    for (let ask = 0; ask < 5; ask += 1) await expect(subjectFor(cloud.id, fetch, NOW + ask * 1_000)).rejects.toMatchObject({ code: 'identity_unavailable' });
+    expect(calls(fetch, '/auth/refresh')).toHaveLength(1);
+    expect(calls(fetch, '/me')).toHaveLength(1);
+    await expect(subjectFor(cloud.id, fetch, NOW + IDENTIFY_RETRY_MS - 1)).rejects.toMatchObject({ code: 'identity_unavailable' });
+    expect(calls(fetch, '/auth/refresh')).toHaveLength(1);
+
+    const recovered = server();
+    await expect(subjectFor(cloud.id, recovered, NOW + IDENTIFY_RETRY_MS)).resolves.toBe('u_anna');
+    expect(calls(recovered, '/auth/refresh')).toHaveLength(1);
+    expect(await fakeBrowser.storage.session.get(`identityRetry:${cloud.id}`)).toEqual({});
+  });
+
+  it('does not exist for a self-hosted API key or a signed-out profile', async () => {
+    await seed();
+    await writeCredential(gateway.id, { kind: 'api_key', apiKey: 'test-api-key' }, false);
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    await expect(subjectFor(gateway.id, fetch)).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(subjectFor(cloud.id, fetch)).rejects.toMatchObject({ code: 'not_connected' });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
