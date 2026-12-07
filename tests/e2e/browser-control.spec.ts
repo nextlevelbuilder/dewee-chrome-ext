@@ -8,6 +8,9 @@ import { BrowserRelay, startPageServer } from './support/browser-relay';
 import { connectedBrowser, refOf } from './support/connect-browser';
 import { expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
 
+/** How long new commands are refused in a tab after the person used it (`USER_INPUT_HOLD_MS` in src/browser/tabs.ts). */
+const USER_INPUT_HOLD_MS = 5_000;
+
 let relay: BrowserRelay;
 let site: Awaited<ReturnType<typeof startPageServer>>;
 let siteOrigin: string;
@@ -169,6 +172,82 @@ test('Stop preempts a running command and refuses new ones until Resume', async 
   await expect.poll(() => relay.controlStates.at(-1)).toBe('active');
   // Stop released the agent's tabs; it has to open a new one.
   expect(await run('snapshot', { tab: 't1' })).toMatchObject({ ok: false, error: { code: 'tab_not_owned' } });
+});
+
+test('the person typing or clicking inside a frame of the agent tab pauses control', async ({ serviceWorker, openPanel, context }) => {
+  const panel = await connectBrowser(serviceWorker, openPanel);
+  const drawer = panel.getByRole('dialog', { name: 'Browser control' });
+  const { text, generation } = await openSite('/frames', 'E2E Frames');
+  const page = context.pages().find((p) => p.url().startsWith(siteOrigin))!;
+  const takeover = drawer.getByText('Paused because you used a tab an agent was controlling');
+  const resume = async () => {
+    await drawer.getByRole('button', { name: 'Resume' }).click();
+    await expect.poll(() => relay.controlStates.at(-1)).toBe('active');
+    // The device is active again once the relay confirmed it; the panel shows that.
+    await expect(takeover).toBeHidden();
+    await page.bringToFront();
+  };
+  await page.bringToFront();
+
+  // The agent typing into the same-site frame moves focus there itself: that is not a takeover.
+  expect(await run('type', { tab: 't1', ref: refOf(text, 'Inner note'), generation, text: 'from the agent' })).toMatchObject({ ok: true, result: { value: 'from the agent' } });
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('title') ?? '')).toBe('Same site');
+  await page.waitForTimeout(700);
+  expect(relay.controlStates).not.toContain('paused');
+
+  // The person types in that frame, where focus already is: only a watcher inside the frame sees the key.
+  await page.keyboard.press('x');
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('paused');
+  await expect(takeover).toBeVisible();
+  expect(await run('snapshot', { tab: 't1' })).toMatchObject({ ok: false, error: { code: 'device_paused' } });
+
+  // They click inside another site's frame, which the grant does not cover and no script runs in.
+  // Such a frame does not load while the agent may act (the navigation fence); it can still be
+  // there, loaded while control was paused, as it is now.
+  await expect.poll(() => serviceWorker.evaluate(() => chrome.declarativeNetRequest.getSessionRules())).toEqual([]);
+  await page.reload();
+  await expect.poll(() => page.frames().some((f) => f.url().includes('/foreign'))).toBe(true);
+  await resume();
+  // The tab stays theirs for a few seconds after they used it; the agent's next input then puts the watcher into the new document.
+  await page.waitForTimeout(USER_INPUT_HOLD_MS + 200);
+  expect(await run('press', { tab: 't1', key: 'Escape' })).toMatchObject({ ok: true });
+  await page.frameLocator('iframe[title="Other site"]').getByRole('button', { name: 'Foreign button' }).click();
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('paused');
+  await expect(takeover).toBeVisible();
+
+  // Back in the same-site frame with the mouse.
+  await resume();
+  await page.frameLocator('iframe[title="Same site"]').getByRole('button').click();
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('paused');
+
+  // Only the fact that they used the tab was reported: nothing typed or shown in a frame is kept.
+  const stored = await dumpStorage(serviceWorker);
+  for (const pageData of ['from the agent', 'Foreign', 'Inner']) expect(stored).not.toContain(pageData);
+});
+
+test('the agent typing into a frame nested in a frame is not a takeover, and the person typing there is', async ({ serviceWorker, openPanel, context }) => {
+  const panel = await connectBrowser(serviceWorker, openPanel);
+  const drawer = panel.getByRole('dialog', { name: 'Browser control' });
+  const { text, generation } = await openSite('/nested-frames', 'E2E Nested Frames');
+  const page = context.pages().find((p) => p.url().startsWith(siteOrigin))!;
+  const middle = page.frames().find((f) => f.url().endsWith('/middle'))!;
+  await page.bringToFront();
+
+  // The page script runs in the top frame; the watcher of the frame in between sees focus go past it.
+  expect(await run('type', { tab: 't1', ref: refOf(text, 'Inner note'), generation, text: 'from the agent' })).toMatchObject({ ok: true, result: { value: 'from the agent' } });
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute('title') ?? '')).toBe('Outer frame');
+  await expect.poll(() => middle.evaluate(() => document.activeElement?.getAttribute('title') ?? '')).toBe('Same site');
+  await page.waitForTimeout(700);
+  expect(relay.controlStates).not.toContain('paused');
+  // A second step, with focus already there, stays the agent's too.
+  expect(await run('click', { tab: 't1', ref: refOf(text, 'Inner button'), generation })).toMatchObject({ ok: true });
+  await page.waitForTimeout(700);
+  expect(relay.controlStates).not.toContain('paused');
+
+  // The person's key in the innermost frame is seen by the watcher there.
+  await page.keyboard.press('x');
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('paused');
+  await expect(drawer.getByText('Paused because you used a tab an agent was controlling')).toBeVisible();
 });
 
 test('revoking the grant stops the running command and every later one', async ({ serviceWorker, openPanel }) => {

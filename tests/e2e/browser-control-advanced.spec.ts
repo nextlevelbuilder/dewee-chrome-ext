@@ -16,6 +16,8 @@ import { expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } fro
 test.use({ buildProfile: 'advanced' });
 
 const MAX_SCREENSHOT_BYTES = 1536 * 1024;
+/** How long new commands are refused in a tab after the person used it (`USER_INPUT_HOLD_MS` in src/browser/tabs.ts). */
+const USER_INPUT_HOLD_MS = 5_000;
 
 let relay: BrowserRelay;
 let site: Awaited<ReturnType<typeof startPageServer>>;
@@ -88,6 +90,23 @@ async function reloadWhilePaused(worker: Worker, panel: Page, page: Page): Promi
   await expect.poll(() => page.frames().some((f) => f.url().includes('/foreign'))).toBe(true);
   await drawer.getByRole('button', { name: 'Resume' }).click();
   await expect.poll(() => relay.controlStates.at(-1)).toBe('active');
+}
+
+/**
+ * Focus stepping into a frame of the agent's tab is the person using it: control pauses. They hand
+ * the tab back with Resume, and focus is still inside the frame.
+ */
+async function resumeAfterTakeover(panel: Page, page: Page): Promise<void> {
+  const drawer = panel.getByRole('dialog', { name: 'Browser control' });
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('paused');
+  const takeover = drawer.getByText('Paused because you used a tab an agent was controlling');
+  await expect(takeover).toBeVisible();
+  await drawer.getByRole('button', { name: 'Resume' }).click();
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('active');
+  await expect(takeover).toBeHidden();
+  await page.bringToFront();
+  // The tab stays theirs for a few seconds after they used it (`busy`).
+  await page.waitForTimeout(USER_INPUT_HOLD_MS + 200);
 }
 
 async function siteTabId(worker: Worker): Promise<number> {
@@ -164,6 +183,16 @@ test('reads and acts inside a same-site frame, and leaves a cross-site frame out
   const page = context.pages().find((p) => p.url().startsWith(siteOrigin));
   await expect(page!.frameLocator('iframe[title="Same site"]').getByRole('button')).toHaveText('Inner clicked');
   expect(await run('screenshot', { tab: 't1' })).toMatchObject({ ok: true });
+
+  // The debugger's own click and typing inside the frame, with the tab in front, are not the person's.
+  await page!.bringToFront();
+  expect(await run('type', { tab: 't1', ref: refOf(text, 'Inner note'), generation, text: 'from the agent' })).toMatchObject({ ok: true, result: { value: 'from the agent' } });
+  expect(await run('click', { tab: 't1', ref: refOf(text, 'Inner button'), generation })).toMatchObject({ ok: true });
+  await page!.waitForTimeout(700);
+  expect(relay.controlStates).not.toContain('paused');
+  // A key the person presses in that frame is.
+  await page!.keyboard.press('x');
+  await expect.poll(() => relay.controlStates.at(-1)).toBe('paused');
 });
 
 /**
@@ -233,12 +262,18 @@ test('sends no key while focus is inside a cross-site frame', async ({ serviceWo
   const page = context.pages().find((p) => p.url().startsWith(siteOrigin));
   await reloadWhilePaused(serviceWorker, panel, page!);
   await page!.bringToFront();
+  // The person-input watcher goes into a document with the agent's first input there. Input that
+  // follows the debugger's own within a moment is not taken for the person's (`DISPATCH_GRACE_MS`).
+  expect(await run('press', { tab: 't1', key: 'Escape' })).toMatchObject({ ok: true });
+  await page!.waitForTimeout(800);
   await page!.frameLocator('iframe[title="Other site"]').getByRole('button', { name: 'Foreign button' }).focus();
   // The window may not hold OS focus in this run, so focus is read from the documents, not `:focus`.
   const foreignFrame = page!.frames().find((f) => f.url().includes('/foreign'));
   const focusedInFrame = () => foreignFrame!.evaluate(() => document.activeElement?.textContent ?? '');
   await expect.poll(() => page!.evaluate(() => document.activeElement?.getAttribute('title') ?? '')).toBe('Other site');
   await expect.poll(focusedInFrame).toBe('Foreign button');
+  await resumeAfterTakeover(panel, page!);
+  expect(await focusedInFrame()).toBe('Foreign button');
   expect(await run('press', { tab: 't1', key: 'Tab' })).toMatchObject({ ok: false, error: { code: 'origin_not_granted' } });
   // Focus did not move: no key reached the frame.
   expect(await focusedInFrame()).toBe('Foreign button');
@@ -251,12 +286,19 @@ test('sends no key while focus is inside a cross-site frame hidden in a closed s
   const page = context.pages().find((p) => p.url().startsWith(siteOrigin));
   await reloadWhilePaused(serviceWorker, panel, page!);
   await page!.bringToFront();
+  // The person-input watcher goes into a document with the agent's first input there. Input that
+  // follows the debugger's own within a moment is not taken for the person's (`DISPATCH_GRACE_MS`).
+  expect(await run('press', { tab: 't1', key: 'Escape' })).toMatchObject({ ok: true });
+  await page!.waitForTimeout(800);
   // Locators do not reach into a closed shadow root; the frame itself is still a Playwright frame.
   await expect.poll(() => page!.frames().some((f) => f.url().includes('/foreign'))).toBe(true);
   const foreignFrame = page!.frames().find((f) => f.url().includes('/foreign'))!;
   await foreignFrame.getByRole('button', { name: 'Foreign button' }).focus();
   const focusedInFrame = () => foreignFrame.evaluate(() => document.activeElement?.textContent ?? '');
   await expect.poll(focusedInFrame).toBe('Foreign button');
+  // The input watcher finds the frame inside the closed shadow root too.
+  await resumeAfterTakeover(panel, page!);
+  expect(await focusedInFrame()).toBe('Foreign button');
   // The page itself only sees the shadow host, which is neither a frame nor a sensitive field, so
   // the check every build makes before a key lets this one through to the debugger engine.
   expect(await page!.evaluate(() => document.activeElement?.tagName)).toBe('AD-SLOT');

@@ -1,5 +1,6 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { chromeBrowserApi } from '@/browser/chrome-api';
+import { watchInput } from '@/browser/input-watch';
 import { dispatchRuntime, RUNTIME_SLOT } from '@/browser/page-runtime';
 
 const setAccessLevel = vi.fn(async () => undefined);
@@ -72,6 +73,33 @@ describe('chromeBrowserApi.run', () => {
     executeScript.mockClear();
     expect(await chromeBrowserApi.run(7, request)).toEqual({ ok: true, op: 'scroll' });
     expect(executeScript.mock.calls.map(([injection]) => injection)).toEqual([call]);
+  });
+
+  it('installs the input watcher in the top frame, then in the child frames of that tab only', async () => {
+    const origins = ['https://shop.example.test'];
+    executeScript.mockResolvedValueOnce([{ result: { ok: true, op: 'watch' } }]).mockResolvedValueOnce([{ result: true }, { result: false }]);
+    expect(await chromeBrowserApi.run(7, { op: 'watch', origins })).toEqual({ ok: true, op: 'watch' });
+    expect(executeScript.mock.calls.map(([injection]) => injection)).toEqual([
+      { target: { tabId: 7, frameIds: [0] }, func: dispatchRuntime, args: [RUNTIME_SLOT, 'page', { op: 'watch', origins }] },
+      { target: { tabId: 7, allFrames: true }, func: watchInput, args: [origins] },
+    ]);
+
+    // No other request reaches a child frame.
+    executeScript.mockClear();
+    await chromeBrowserApi.run(7, { op: 'findText', origins, text: 'x' });
+    await chromeBrowserApi.run(7, { op: 'click', origins, generation: 1, ref: 'e1' });
+    for (const [injection] of executeScript.mock.calls) expect(injection.target).toEqual({ tabId: 7, frameIds: [0] });
+  });
+
+  it('keeps the top-frame watcher when the child frames cannot be reached, and skips them when the top frame refused', async () => {
+    const origins = ['https://shop.example.test'];
+    executeScript.mockResolvedValueOnce([{ result: { ok: true, op: 'watch' } }]).mockRejectedValueOnce(new Error('Frame was removed'));
+    expect(await chromeBrowserApi.run(7, { op: 'watch', origins })).toEqual({ ok: true, op: 'watch' });
+
+    executeScript.mockClear();
+    executeScript.mockResolvedValueOnce([{ result: { ok: false, code: 'origin_not_granted' } }]);
+    expect(await chromeBrowserApi.run(7, { op: 'watch', origins })).toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(executeScript).toHaveBeenCalledTimes(1);
   });
 
   it('never injects code as a string or into the page world', async () => {

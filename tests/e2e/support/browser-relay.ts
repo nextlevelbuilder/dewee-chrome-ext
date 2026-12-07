@@ -396,7 +396,15 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   <iframe title="Same site" src="/inner" width="400" height="120"></iframe>
   <iframe title="Other site" src="http://localhost:${port}/foreign" width="400" height="120"></iframe>
 </body></html>`;
-  const inner = `<!doctype html><html lang="en"><body><button type="button" onclick="this.textContent = 'Inner clicked'">Inner button</button></body></html>`;
+  const inner = `<!doctype html><html lang="en"><body><button type="button" onclick="this.textContent = 'Inner clicked'">Inner button</button><input aria-label="Inner note"></body></html>`;
+  // `/nested-frames` puts that same-origin frame inside another same-origin frame.
+  const nestedFrames = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E Nested Frames</title></head>
+<body>
+  <h1>Nested frames</h1>
+  <iframe title="Outer frame" src="/middle" width="440" height="180"></iframe>
+</body></html>`;
+  const middle = `<!doctype html><html lang="en"><body><iframe title="Same site" src="/inner" width="400" height="120"></iframe></body></html>`;
   // `/foreign` writes every key it receives to `data-keys` on its body, so a test can tell none arrived.
   const foreign = `<!doctype html><html lang="en"><body onkeydown="this.dataset.keys = (this.dataset.keys || '') + event.key"><p>Foreign text e2e</p><button type="button">Foreign button</button></body></html>`;
   // `/shadow-frame` hides the cross-site frame in a closed shadow root: the page's
@@ -513,6 +521,8 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
     if (req.url?.startsWith('/out?to=')) return void res.writeHead(302, { Location: decodeURIComponent(req.url.slice('/out?to='.length)) }).end();
     if (req.url === '/leak') return void html(leak(port));
     if (req.url === '/frames') return void html(frames(port));
+    if (req.url === '/nested-frames') return void html(nestedFrames);
+    if (req.url === '/middle') return void html(middle);
     if (req.url === '/inner') return void html(inner);
     if (req.url === '/foreign') return void html(foreign);
     if (req.url === '/shadow-frame') return void html(shadowFrame(port));

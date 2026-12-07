@@ -45,6 +45,8 @@ beforeEach(() => {
     sent.push(message);
     return answer;
   }) as never);
+  // The input watcher asks Chrome for closed shadow roots when it looks for the focused frame.
+  vi.spyOn(chrome.dom, 'openOrClosedShadowRoot').mockImplementation(((el: HTMLElement) => el.shadowRoot) as never);
   Object.defineProperty(chrome.runtime, 'id', { value: 'poicgajeapmbcilfbeobdfedibiffbbm', configurable: true });
 });
 
