@@ -26,6 +26,7 @@
 import { TYPED_VALUE_MAX } from './limits';
 import type { PressKey } from './protocol';
 import { editorText, replaceEditableText, setValue } from './editable-write';
+import { OVERLAY_SLOT, type Box } from './indicator/overlay-view';
 import { isHighRiskTarget, riskRole } from './risk';
 import { isEditableField } from './sensitive';
 import { isSecretField, isSensitive, isTextEntry } from './sensitive-dom';
@@ -53,7 +54,8 @@ export type PageRequest =
    */
   | { op: 'clickOrDescribe'; origins: string[]; generation: number; ref: string }
   /** Outlines the element, so the person sees what the agent is about to press. */
-  | { op: 'highlight'; origins: string[]; generation: number; ref: string }
+  /** `ms`: how long the outline stays (Watch mode holds it until the action that follows). */
+  | { op: 'highlight'; origins: string[]; generation: number; ref: string; ms?: number }
   | { op: 'type'; origins: string[]; generation: number; ref: string; text: string; submit: boolean }
   | { op: 'press'; origins: string[]; key: PressKey }
   | { op: 'scroll'; origins: string[]; direction: 'up' | 'down'; amount: 'page' | 'half' }
@@ -67,7 +69,9 @@ export type PageResponse =
   | { ok: true; op: 'snapshot'; text: string; url: string; title: string; mode?: OutlineMode; deltaFallback?: boolean }
   | { ok: true; op: 'probe'; webmcp: boolean }
   | { ok: true; op: 'describe'; role: string; name: string; sensitive: boolean; editable: boolean }
-  | { ok: true; op: 'click' | 'highlight' | 'press' | 'scroll' | 'watch' }
+  | { ok: true; op: 'click' | 'press' | 'scroll' | 'watch' }
+  /** box: where the element is in the top page's viewport, for the indicator's pointer. It never leaves the extension. */
+  | { ok: true; op: 'highlight'; box?: Box }
   /** `needApproval: false`: the element was clicked. `true`: nothing was clicked, the person must confirm first. */
   | { ok: true; op: 'clickOrDescribe'; needApproval: boolean; role: string; name: string; sensitive: boolean; editable: boolean }
   /** value: the field's text afterwards, clipped; submitted: a form submit was requested (a synthetic Enter is not one). */
@@ -80,7 +84,7 @@ export type PageResponse =
    */
   | { ok: false; code: PageErrorCode; effect?: 'maybe'; refOnly?: true };
 
-export function pageRun(request: PageRequest): PageResponse {
+export function pageRun(request: PageRequest, byPerson: (event: Event) => boolean = (event) => event.isTrusted): PageResponse {
   const STATE_KEY = '__deweeBrowserControl';
   /** Set right before the first event reaches the page; a failure after it may have had an effect. */
   let acted = false;
@@ -614,6 +618,23 @@ export function pageRun(request: PageRequest): PageResponse {
     }
   }
 
+  /** The element's box in the top page's viewport (an element of a same-origin frame is measured from that frame's corner). */
+  function viewportBox(el: Element): Box {
+    const rect = el.getBoundingClientRect();
+    let x = rect.left;
+    let y = rect.top;
+    try {
+      for (let frame = el.ownerDocument.defaultView?.frameElement, depth = 0; frame && depth < 16; frame = frame.ownerDocument.defaultView?.frameElement, depth += 1) {
+        const outer = frame.getBoundingClientRect();
+        x += outer.left + frame.clientLeft;
+        y += outer.top + frame.clientTop;
+      }
+    } catch {
+      // A frame this script cannot look out of: the box is left as measured.
+    }
+    return { x, y, width: rect.width, height: rect.height };
+  }
+
   /** Presses the element where a pointer at its centre lands on it. Marks `acted` before the first event. */
   function press(el: Element): PageResponse | null {
     const point = reachable(el);
@@ -670,8 +691,8 @@ export function pageRun(request: PageRequest): PageResponse {
         const found = resolve(request.ref, request.generation);
         if (!found.ok) return found;
         found.el.scrollIntoView({ block: 'center', inline: 'center' });
-        outline(found.el, OUTLINE_MS);
-        return { ok: true, op: 'highlight' };
+        outline(found.el, Math.min(Math.max(request.ms ?? OUTLINE_MS, 0), OUTLINE_WAITING_MS));
+        return { ok: true, op: 'highlight', box: viewportBox(found.el) };
       }
       case 'type': {
         const found = resolve(request.ref, request.generation);
@@ -758,7 +779,11 @@ export function pageRun(request: PageRequest): PageResponse {
           holder[WATCH_KEY] = true;
           let last = 0;
           const notify = (event: Event) => {
-            if (!event.isTrusted || Date.now() - last < 500) return;
+            if (!byPerson(event) || Date.now() - last < 500) return;
+            // Pause and Stop on the extension's own indicator are the person's choice, not a takeover
+            // (its host is compared by identity, which a page cannot imitate).
+            const indicator = (holder[OVERLAY_SLOT] as { host?: Element } | undefined)?.host;
+            if (indicator && event.target === indicator) return;
             last = Date.now();
             void chrome.runtime.sendMessage({ type: 'browser.userInput' }).catch(() => undefined);
           };

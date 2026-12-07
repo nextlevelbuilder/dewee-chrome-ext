@@ -41,7 +41,7 @@ import { CommandRunner } from './command-runner';
 import { EngineRouter } from './engine-router';
 import { Executor } from './executor';
 import type { PanelState } from './panel-state';
-import { LocalGuard } from './policy';
+import { grantExpired, LocalGuard } from './policy';
 import { isValidDeviceName } from './protocol';
 import { CdpSessionGuard } from './session/cdp-session-guard';
 import { CloudTicket } from './session/cloud-ticket';
@@ -134,6 +134,7 @@ export class BrowserSession {
       screenshots: () => s.router.advancedAvailable && s.cdp.prefs.enabled,
       relayContract: () => s.relay.relayContract,
       webmcp: () => s.relay.webmcpContract,
+      indicator: s.panel.indicator,
       onActivity: (activity, running) => s.panel.onActivity(activity, running),
       onTabsChanged: () => s.persistTabs(),
       now: s.now,
@@ -160,6 +161,7 @@ export class BrowserSession {
     if (credentialChanged) s.relay.refused = false;
     const settings = await loadSettings();
     s.locale = settings.prefs.locale;
+    s.indicator = { mode: settings.prefs.browserIndicator, cursor: settings.prefs.browserAgentCursor, highlightMs: settings.prefs.browserHighlightMs, theme: settings.prefs.theme };
     const profile = activeProfile(settings);
     s.kind = profile?.kind ?? null;
     const workspace = profile?.kind === 'cloud' ? (settings.selections[profile.id]?.workspaceId ?? null) : null;
@@ -362,7 +364,7 @@ export class BrowserSession {
   }
 
   /**
-   * The person pressed Stop on the in-page frame of a controlled tab: a shared tab stops being
+   * The person pressed Stop on the in-page indicator of a controlled tab: a shared tab stops being
    * shared; in a tab the agent opened, browser control stops on this device as with the panel's Stop.
    */
   onPageStop(tabId: number): void {
@@ -370,6 +372,28 @@ export class BrowserSession {
     if (!tab) return;
     if (tab.shared) void this.s.shares.end(tab.grantId);
     else void this.s.control.set('stopped');
+  }
+
+  /**
+   * The person pressed Pause on the in-page indicator of a controlled tab: the same Pause as the
+   * side panel's, for this device. It never resumes anything (Resume is in the side panel only).
+   */
+  onPagePause(tabId: number): void {
+    // Only a running agent is paused: a pause that is already there keeps its reason.
+    if (!this.s.tabs.byTabId(tabId) || this.s.control.state !== 'active') return;
+    void this.s.control.set('paused');
+  }
+
+  /**
+   * Whether an agent controls the tab right now, asked by an in-page indicator that may have
+   * outlived that (a worker restart, a share that ended while the worker slept). Answers once the
+   * session knows its own state.
+   */
+  async controls(tabId: number): Promise<boolean> {
+    await this.syncing;
+    const tab = this.s.tabs.byTabId(tabId);
+    const grant = tab ? this.s.grants.live.get(tab.grantId) : undefined;
+    return this.s.control.state !== 'stopped' && grant !== undefined && !grantExpired(grant, this.s.now());
   }
 
   // ---------- Side panel ----------

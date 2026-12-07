@@ -1179,3 +1179,55 @@ describe('CdpAdapter: screenshot', () => {
     await expect(t.adapter.run(1, { op: 'screenshot', origins })).resolves.toEqual({ ok: false, code: 'internal' });
   });
 });
+
+describe('CdpAdapter and the in-page indicator', () => {
+  /** The indicator as Chrome lists it: its host under <html>, and through the closed shadow root its status and buttons. */
+  function withIndicator(t: ReturnType<typeof setup>, attributes = ['id', 'dewee-agent-presence']) {
+    const dom = t.page.dom;
+    t.page.dom = () => {
+      const root = dom();
+      root.children?.[0]?.children?.push(el(50, 'DIV', attributes, { shadowRoots: [{ nodeId: 51, backendNodeId: 51, nodeType: 11, nodeName: '#document-fragment', children: [el(52, 'DIV'), el(53, 'BUTTON'), el(54, 'BUTTON')] }] }));
+      return root;
+    };
+    t.page.main[0]?.childIds?.push('50');
+    t.page.main.push(
+      ax('50', 'generic', '', 50, { parentId: '1', childIds: ['52', '53', '54'] }),
+      ax('52', 'status', 'Dewee · AI is controlling this tab Researcher · Active', 52, { parentId: '50' }),
+      ax('53', 'button', 'Pause', 53, { parentId: '50' }),
+      ax('54', 'button', 'Stop', 54, { parentId: '50' }),
+    );
+  }
+
+  it('leaves the indicator out of the snapshot, so the agent can neither read nor press it', async () => {
+    const plain = (await snapshot(setup())).text;
+    const t = setup();
+    withIndicator(t);
+    const { text } = await snapshot(t);
+    expect(text).toBe(plain);
+    for (const own of ['Dewee', 'Researcher', 'Pause', 'Stop']) expect(text).not.toContain(own);
+  });
+
+  it('still reads a page element that only looks like it', async () => {
+    const t = setup();
+    // Same shape, another id: this is the page's own content.
+    withIndicator(t, ['id', 'presence']);
+    const { text } = await snapshot(t);
+    expect(text).toContain('button "Pause"');
+    expect(text).toContain('button "Stop"');
+  });
+
+  it('answers a highlight with the box of the element in the viewport', async () => {
+    const t = setup();
+    await snapshot(t);
+    // Node 7 (the Next button): the fake's quad for it is 100 wide and 10 high at (10, 140).
+    await expect(t.adapter.run(1, { op: 'highlight', origins, generation: 1, ref: 'e3', ms: 900 })).resolves.toEqual({ ok: true, op: 'highlight', box: { x: 10, y: 140, width: 100, height: 10 } });
+    expect(t.methods()).toContain('Overlay.highlightNode');
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('answers a highlight without a box when the element cannot be measured', async () => {
+    const t = setup({ failOn: (method) => (method === 'DOM.getContentQuads' ? 'Could not compute content quads.' : null) });
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'highlight', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'highlight' });
+  });
+});

@@ -8,6 +8,8 @@
 import { MAX_SCREENSHOT_BYTES, type DriverRequest, type DriverResponse } from './adapters/page-driver';
 import { approvalPreview, type ApprovalBroker, type ApprovalRequest } from './approvals';
 import type { BrowserApi } from './chrome-api';
+import { actionTarget } from './indicator/indicator-text';
+import type { Box } from './indicator/overlay-view';
 import { isHighRiskName, isRestrictedUrl, LocalGuard, urlOrigin, type ControlState, type GuardResult } from './policy';
 import { ACTION_CLASS, SNAPSHOT_DEFAULT_CHARS, usesRelayV2, type ActionResult, type BrowserCommand, type BrowserErrorCode, type Grant, type ReturnSnapshotMode, type SnapshotMode } from './protocol';
 import type { OwnedTab, TabRegistry } from './tabs';
@@ -37,6 +39,18 @@ export interface Activity {
   action: string;
   /** The owned tab's handle, once known. */
   tab?: string;
+  /** Watch mode: the name of the control being acted on, for the in-page indicator only. Never a value or typed text. */
+  target?: string;
+}
+
+/** The in-page indicator of a controlled tab (see `indicator/`), as far as running a command touches it. */
+export interface IndicatorHooks {
+  /** Watch mode is on: how long a target is shown before the agent acts on it. Null adds no step and no delay. */
+  watch(): { highlightMs: number } | null;
+  /** Leads the agent pointer to a box in the tab's viewport; without `cursor` (a sensitive field) the status only moves out of the way. */
+  point(tabId: number, box: Box, ms: number, cursor: boolean): void;
+  /** Hides the indicator while a screenshot is taken, and shows it again. */
+  conceal(tabId: number, on: boolean): Promise<void>;
 }
 
 /** Keeps document loads in an agent's tab inside its grant (see navigation-fence.ts). */
@@ -61,6 +75,7 @@ export interface ExecutorDeps {
   relayContract?(): number;
   /** The Gateway agreed to the WebMCP contract at attach. */
   webmcp?(): boolean;
+  indicator?: IndicatorHooks;
   onActivity(activity: Activity, running: boolean): void;
   onTabsChanged(): void;
   now?(): number;
@@ -77,6 +92,8 @@ const SETTLE_GRACE_MS = 60;
 /** While a page loads, the tab is read again this often in case a status event was missed. */
 const LOAD_RECHECK_MS = 500;
 const WAIT_TEXT_MS = 10_000;
+/** Watch mode: the outline outlasts the pause before the action by this much, so it is still there when the action lands. */
+const PREVIEW_OUTLINE_EXTRA_MS = 400;
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -269,7 +286,7 @@ export class Executor {
       activity.domain = hostOf((await this.deps.api.getTab(tab.tabId))?.url);
       activity.tab = handle;
       this.deps.onActivity(activity, true);
-      return await this.onTab(command, grant, tab, signal, context);
+      return await this.onTab(command, grant, tab, signal, context, activity);
     } finally {
       // The debugger (Advanced) is held only while a command runs on the tab.
       await Promise.resolve(this.deps.api.release?.(tab.tabId)).catch(() => undefined);
@@ -285,7 +302,7 @@ export class Executor {
     });
   }
 
-  private async onTab(command: Exclude<BrowserCommand, { action: 'tabs' | 'open' }>, grant: Grant, tab: OwnedTab, signal: AbortSignal, context: ExecutionContext): Promise<ActionResult[BrowserCommand['action']]> {
+  private async onTab(command: Exclude<BrowserCommand, { action: 'tabs' | 'open' }>, grant: Grant, tab: OwnedTab, signal: AbortSignal, context: ExecutionContext, activity: Activity): Promise<ActionResult[BrowserCommand['action']]> {
     const { guard, tabs, api } = this.deps;
     const origins = grant.origins;
     switch (command.action) {
@@ -322,6 +339,7 @@ export class Executor {
         const { ref, generation } = command.params;
         if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
         await this.watch(tab, grant);
+        await this.preview(tab, activity, origins, generation, ref, signal);
         // One call looks the element up and clicks it unless that needs the person's confirmation,
         // so everything a click is checked against runs before it.
         await this.beforeEffect(command, grant, tab, signal, generation);
@@ -362,6 +380,7 @@ export class Executor {
           const again = await this.page(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
           if (again.op !== 'describe' || !sameTarget(described, again)) throw new CommandError('stale_ref', 'The element changed while waiting for approval');
         }
+        await this.preview(tab, activity, origins, generation, ref, signal, described);
         await this.beforeEffect(command, grant, tab, signal, generation);
         context.sideEffect = true;
         const load = this.loadWatch(tab.tabId);
@@ -435,7 +454,14 @@ export class Executor {
       }
       case 'screenshot': {
         this.recheck(command, signal);
-        const shot = await this.page(tab.tabId, { op: 'screenshot', origins }, signal);
+        // The indicator is for the person: it is taken off the page while the picture is made.
+        await this.deps.indicator?.conceal(tab.tabId, true).catch(() => undefined);
+        let shot: Extract<DriverResponse, { ok: true }>;
+        try {
+          shot = await this.page(tab.tabId, { op: 'screenshot', origins }, signal);
+        } finally {
+          await this.deps.indicator?.conceal(tab.tabId, false).catch(() => undefined);
+        }
         if (shot.op !== 'screenshot') pageError(shot);
         // The adapter keeps it within the Gateway's limit; check again rather than send an oversized frame.
         if (Math.floor((shot.data.length * 3) / 4) > MAX_SCREENSHOT_BYTES + 2) throw new CommandError('internal', 'The screenshot is too large');
@@ -506,6 +532,35 @@ export class Executor {
         };
       }
     }
+  }
+
+  /**
+   * Watch mode only: names the target on the indicator, outlines it, leads the agent pointer to it
+   * and gives the person a moment to look. It is an illustration: nothing is clicked or typed, and
+   * a step that fails here changes nothing, because the action that follows runs every check
+   * itself and reports its own error. Without Watch mode it does nothing and takes no time.
+   */
+  private async preview(tab: OwnedTab, activity: Activity, origins: string[], generation: number, ref: string, signal: AbortSignal, known?: Described): Promise<void> {
+    const indicator = this.deps.indicator;
+    const watch = indicator?.watch();
+    if (!indicator || !watch) return;
+    try {
+      let described = known;
+      if (!described) {
+        const answer = await this.deps.api.run(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
+        if (!answer.ok || answer.op !== 'describe') return;
+        described = answer;
+      }
+      activity.target = actionTarget(described);
+      this.deps.onActivity(activity, true);
+      const shown = await this.deps.api.run(tab.tabId, { op: 'highlight', origins, generation, ref, ms: watch.highlightMs + PREVIEW_OUTLINE_EXTRA_MS }, signal);
+      if (!shown.ok || shown.op !== 'highlight') return;
+      // Nothing is drawn over a password, payment or one-time-code field.
+      if (shown.box) indicator.point(tab.tabId, shown.box, watch.highlightMs, !described.sensitive);
+    } catch {
+      return;
+    }
+    await this.sleep(watch.highlightMs, signal);
   }
 
   /**

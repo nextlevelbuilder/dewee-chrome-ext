@@ -1,6 +1,6 @@
 /**
  * How the service worker reaches the bundled page scripts. Each one is built as its own file
- * (`page-runtime.js`, `webmcp-runtime.js`, `page-context-runtime.js`; see src/entrypoints) and loaded once per document with
+ * (`page-runtime.js`, `webmcp-runtime.js`, `page-context-runtime.js`, `overlay-runtime.js`; see src/entrypoints) and loaded once per document with
  * `chrome.scripting.executeScript({ files })` into the extension's isolated world, where it
  * registers its one entry function. Every request then goes through `dispatchRuntime`, a few lines
  * injected with `func` that call the registered function with plain arguments.
@@ -9,11 +9,14 @@
  * network: the files ship inside the extension and are not web accessible.
  */
 
-/** `context` is the read-only page-context script (src/page-context): the side panel loads it, never the relay. */
-export type RuntimeName = 'page' | 'webmcp' | 'context';
+/**
+ * `context` is the read-only page-context script (src/page-context): the side panel loads it, never the relay.
+ * `overlay` is the in-page indicator of a controlled tab (src/browser/indicator): it draws, and reads nothing.
+ */
+export type RuntimeName = 'page' | 'webmcp' | 'context' | 'overlay';
 
 /** The extension file that registers each runtime. */
-export const RUNTIME_FILES: Record<RuntimeName, string> = { page: 'page-runtime.js', webmcp: 'webmcp-runtime.js', context: 'page-context-runtime.js' };
+export const RUNTIME_FILES: Record<RuntimeName, string> = { page: 'page-runtime.js', webmcp: 'webmcp-runtime.js', context: 'page-context-runtime.js', overlay: 'overlay-runtime.js' };
 
 /** Where the runtimes register, on the isolated world's global object (invisible to the page). */
 export const RUNTIME_SLOT = '__deweeRuntimes';

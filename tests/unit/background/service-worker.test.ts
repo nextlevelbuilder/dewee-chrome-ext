@@ -53,6 +53,41 @@ describe('runtime message routing', () => {
     expect(handled).not.toHaveBeenCalled();
   });
 
+  it('passes Pause from the in-page indicator of a tab to the session only', () => {
+    const pause = vi.spyOn(BrowserSession.prototype, 'onPagePause').mockImplementation(() => undefined);
+    const handled = vi.spyOn(BrowserSession.prototype, 'handleRequest');
+    const sendResponse = vi.fn();
+    expect(onRuntimeMessage({ type: 'browser.pagePause' }, pageSender(), sendResponse)).toBe(false);
+    expect(pause).toHaveBeenCalledWith(7);
+    // Nothing that could resume or widen control is accepted from a page.
+    for (const message of [{ type: 'browser.pagePause', state: 'active' }, { type: 'browser.pageResume' }, { type: 'browser.pageStop', tabId: 9 }]) {
+      expect(onRuntimeMessage(message, pageSender(), sendResponse)).toBe(false);
+    }
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(handled).not.toHaveBeenCalled();
+    expect(sendResponse).not.toHaveBeenCalled();
+  });
+
+  it('tells an in-page indicator whether its own tab is still controlled, and nothing else', async () => {
+    const controls = vi.spyOn(BrowserSession.prototype, 'controls').mockImplementation(async (tabId) => tabId === 7);
+    const yes = vi.fn();
+    expect(onRuntimeMessage({ type: 'browser.pageCheck' }, pageSender(), yes)).toBe(true);
+    await vi.waitFor(() => expect(yes).toHaveBeenCalledWith({ controlled: true }));
+    // The tab asked about is the sender's own: a page cannot ask about another one.
+    expect(controls).toHaveBeenCalledWith(7);
+
+    const no = vi.fn();
+    expect(onRuntimeMessage({ type: 'browser.pageCheck' }, pageSender({ tab: { ...tab, id: 8 } }), no)).toBe(true);
+    await vi.waitFor(() => expect(no).toHaveBeenCalledWith({ controlled: false }));
+
+    controls.mockRejectedValue(new Error('not ready'));
+    const failed = vi.fn();
+    expect(onRuntimeMessage({ type: 'browser.pageCheck' }, pageSender(), failed)).toBe(true);
+    await vi.waitFor(() => expect(failed).toHaveBeenCalled());
+    // An answer the worker could not work out never removes a live indicator.
+    expect(failed).not.toHaveBeenCalledWith({ controlled: false });
+  });
+
   it('routes browser requests from the side panel', async () => {
     const handled = vi.spyOn(BrowserSession.prototype, 'handleRequest').mockResolvedValue({ ok: true });
     const sendResponse = vi.fn();

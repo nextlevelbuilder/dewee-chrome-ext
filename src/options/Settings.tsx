@@ -4,6 +4,7 @@
  */
 import { useState } from 'react';
 import { browser } from 'wxt/browser';
+import { HIGHLIGHT_MS_CHOICES, INDICATOR_MODES, type IndicatorMode } from '@/browser/indicator/overlay-view';
 import { ASK_BUTTON_POSITIONS, ASK_ORIGINS, type AskButtonPosition } from '@/protocol/ask-selection';
 import { ConnectForm } from '@/shared/ConnectForm';
 import { removeProfile, signOutProfile, verifyProfile } from '@/shared/connect';
@@ -205,6 +206,60 @@ function AskPosition({ settings, update }: { settings: StoredSettings; update: S
   );
 }
 
+/**
+ * How much the indicator inside an agent's tab shows. Minimal adds no delay; Watch names the
+ * target, holds its highlight before the agent acts and can show the agent pointer.
+ */
+function BrowserIndicator({ settings, update }: { settings: StoredSettings; update: SettingsState['update'] }) {
+  const { t } = useI18n();
+  const { browserIndicator, browserHighlightMs } = settings.prefs;
+  // A stored time outside the offered ones is kept and shown as its own choice.
+  const times = HIGHLIGHT_MS_CHOICES.includes(browserHighlightMs as (typeof HIGHLIGHT_MS_CHOICES)[number]) ? HIGHLIGHT_MS_CHOICES : [...HIGHLIGHT_MS_CHOICES, browserHighlightMs].sort((a, b) => a - b);
+  return (
+    <>
+      <label className="field">
+        <span>{t('settings.browserIndicator')}</span>
+        <select
+          value={browserIndicator}
+          onChange={(e) => {
+            const mode = e.target.value as IndicatorMode;
+            void update((s) => ({ ...s, prefs: { ...s.prefs, browserIndicator: mode } }));
+          }}
+        >
+          {INDICATOR_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {t(`settings.browserIndicator.${mode}`)}
+            </option>
+          ))}
+        </select>
+        <span className="muted small">{t('settings.browserIndicator.hint')}</span>
+      </label>
+      {browserIndicator === 'watch' ? (
+        <>
+          <label className="field">
+            <span>{t('settings.browserHighlight')}</span>
+            <select
+              value={browserHighlightMs}
+              onChange={(e) => {
+                const ms = Number(e.target.value);
+                void update((s) => ({ ...s, prefs: { ...s.prefs, browserHighlightMs: ms } }));
+              }}
+            >
+              {times.map((ms) => (
+                <option key={ms} value={ms}>
+                  {t('settings.browserHighlight.seconds', { seconds: (ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 }) })}
+                </option>
+              ))}
+            </select>
+            <span className="muted small">{t('settings.browserHighlight.hint')}</span>
+          </label>
+          <PrefToggle pref="browserAgentCursor" label={t('settings.browserCursor')} hint={t('settings.browserCursor.hint')} settings={settings} update={update} />
+        </>
+      ) : null}
+    </>
+  );
+}
+
 export function Settings() {
   const state = useSettings();
   const { settings, connected, update, t, locale } = state;
@@ -277,6 +332,7 @@ export function Settings() {
             <PrefToggle pref="pageContext" label={t('settings.pageContext')} hint={t('settings.pageContext.hint')} settings={settings} update={update} />
             {settings?.prefs.pageContext ? <PageContextSites settings={settings} update={update} /> : null}
             <PrefToggle pref="connectedBrowser" label={t('settings.connectedBrowser')} hint={t('settings.connectedBrowser.hint')} settings={settings} update={update} />
+            {settings?.prefs.connectedBrowser ? <BrowserIndicator settings={settings} update={update} /> : null}
           </div>
           <p className="privacy muted small">
             <IconLock size={13} />

@@ -6,6 +6,7 @@
 import { browser } from 'wxt/browser';
 import { z } from 'zod';
 import { isApiError } from '@/api/errors';
+import { PAGE_CHECK, PAGE_PAUSE, PAGE_STOP } from '@/browser/indicator/overlay-view';
 import { BROWSER_PORT } from '@/browser/panel-state';
 import { BROWSER_ALARM, BrowserSession } from '@/browser/session';
 import { requestSchema, type BackgroundRequest, type BackgroundResponse, type BrowserRequest } from '@/protocol/messages';
@@ -20,7 +21,10 @@ import { authorizationFor, renewFor, signIn, signOut } from './token-manager';
 const browserSession = new BrowserSession();
 /** Sent by the bundled watcher in an owned tab when the person clicks or types there. */
 const userInputSchema = z.object({ type: z.literal('browser.userInput') }).strict();
-const pageStopSchema = z.object({ type: z.literal('browser.pageStop') }).strict();
+/** Sent by the in-page indicator of a controlled tab: the person's Pause or Stop, and "is this tab still controlled?". */
+const pageStopSchema = z.object({ type: z.literal(PAGE_STOP) }).strict();
+const pagePauseSchema = z.object({ type: z.literal(PAGE_PAUSE) }).strict();
+const pageCheckSchema = z.object({ type: z.literal(PAGE_CHECK) }).strict();
 
 function isBrowserRequest(request: BackgroundRequest): request is BrowserRequest {
   return request.type.startsWith('browser.');
@@ -60,7 +64,8 @@ async function handle(message: unknown, sender: chrome.runtime.MessageSender): P
 /**
  * Routes one `runtime.onMessage` message. A web page's content script may only send `ask.selection`,
  * `ask.openSidePanelWithContext`, `ask.openOptions`, the two read-only `ask.position` and
- * `ask.actions.list` requests, or the owned-tab input notice; it never reaches the auth or
+ * `ask.actions.list` requests, the owned-tab input notice, or the in-page indicator's Pause, Stop
+ * and "still controlled?" (answered only with yes or no); it never reaches the auth or
  * `browser.*` handlers. Returns true when `sendResponse` will be called later.
  */
 export function onRuntimeMessage(message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: BackgroundResponse) => void): boolean {
@@ -69,6 +74,18 @@ export function onRuntimeMessage(message: unknown, sender: chrome.runtime.Messag
       if (sender.tab.id !== undefined) browserSession.onUserInput(sender.tab.id);
     } else if (pageStopSchema.safeParse(message).success) {
       if (sender.tab.id !== undefined) browserSession.onPageStop(sender.tab.id);
+    } else if (pagePauseSchema.safeParse(message).success) {
+      if (sender.tab.id !== undefined) browserSession.onPagePause(sender.tab.id);
+    } else if (pageCheckSchema.safeParse(message).success) {
+      const answer = sendResponse as unknown as (response: { controlled?: boolean }) => void;
+      if (sender.tab.id === undefined) answer({ controlled: false });
+      else
+        void browserSession.controls(sender.tab.id).then(
+          (controlled) => answer({ controlled }),
+          // Not known: an indicator is only removed on a clear "no".
+          () => answer({}),
+        );
+      return true;
     } else if (handleAskPosition(message, sender, sendResponse as (position: unknown) => void)) {
       return true;
     } else if (handleAskActionsList(message, sender, sendResponse as (response: unknown) => void)) {

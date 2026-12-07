@@ -13,6 +13,8 @@ import type { ApprovalBroker } from '../approvals';
 import type { BrowserApi } from '../chrome-api';
 import type { CloudRelayApi } from '../cloud-relay';
 import type { CommandRunner } from '../command-runner';
+import type { IndicatorPrefs } from '../indicator/indicator-text';
+import { HIGHLIGHT_MS_DEFAULT } from '../indicator/overlay-view';
 import type { AdvancedEngine, EngineRouter } from '../engine-router';
 import type { PanelState } from '../panel-state';
 import { NavigationFence, chromeFenceApi, type FenceApi, type FencedTabs } from '../navigation-fence';
@@ -59,7 +61,7 @@ export interface SessionDeps {
   cdp?: ((options: CdpAdapterOptions) => AdvancedEngine) | null;
   /** The toolbar action, for the badge on agent-controlled tabs; null leaves tabs unmarked. */
   action?: ActionApi | null;
-  /** Tab group and in-page frame for agent-controlled tabs; null shows neither. */
+  /** Tab group and in-page indicator for agent-controlled tabs; null shows neither. */
   presence?: PresenceApi | null;
   /** Chrome's request rules, for the navigation fence on agent-controlled tabs. */
   fence?: FenceApi;
@@ -130,6 +132,8 @@ export class SessionContext {
   mode: PanelState['mode'] = 'off';
   device: z.infer<typeof deviceRecord> | null = null;
   locale: LocalePref = 'auto';
+  /** How the in-page indicator looks and how much it shows (the person's preferences). */
+  indicator: IndicatorPrefs = { mode: 'minimal', cursor: true, highlightMs: HIGHLIGHT_MS_DEFAULT, theme: 'system' };
   readonly tabs = new TabRegistry();
   readonly fence: NavigationFence;
 
