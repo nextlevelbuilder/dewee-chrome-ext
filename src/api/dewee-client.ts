@@ -59,6 +59,12 @@ export interface RespondBody {
 
 const DEFAULT_TIMEOUT = 15_000;
 const DEFAULT_STREAM_IDLE = 120_000;
+/** Times one read is sent again after a 429 before the refusal is surfaced. */
+const READ_RETRIES = 2;
+/** Longest a refused read waits for its turn, queue included; a longer wait surfaces the 429. */
+export const MAX_READ_RETRY_WAIT_MS = 10_000;
+/** The wait when a 429 carries no hint: the Gateway's own minimum. */
+const DEFAULT_READ_RETRY_MS = 1_000;
 
 export class DeweeClient {
   private readonly baseUrl: string;
@@ -66,6 +72,8 @@ export class DeweeClient {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly streamIdleMs: number;
+  /** When the last refused read is due to be sent again; later ones queue behind it. */
+  private nextReadRetryAt = 0;
 
   constructor(options: ClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
@@ -76,15 +84,15 @@ export class DeweeClient {
   }
 
   me() {
-    return this.json('GET', '/me', meResponse);
+    return this.read('GET', '/me', meResponse);
   }
 
   async workspaces() {
-    return (await this.json('GET', '/workspaces', workspacesResponse)).workspaces;
+    return (await this.read('GET', '/workspaces', workspacesResponse)).workspaces;
   }
 
   agents(workspaceId: string) {
-    return this.json('GET', `${ws(workspaceId)}/agents`, agentsResponse);
+    return this.read('GET', `${ws(workspaceId)}/agents`, agentsResponse);
   }
 
   sessions(workspaceId: string, query: { agentKey?: string; limit?: number; offset?: number } = {}) {
@@ -92,11 +100,11 @@ export class DeweeClient {
     if (query.agentKey) params.set('agent_key', query.agentKey);
     params.set('limit', String(query.limit ?? 20));
     params.set('offset', String(query.offset ?? 0));
-    return this.json('GET', `${ws(workspaceId)}/sessions?${params.toString()}`, sessionsResponse);
+    return this.read('GET', `${ws(workspaceId)}/sessions?${params.toString()}`, sessionsResponse);
   }
 
   history(workspaceId: string, body: { session_key: string; cursor?: string; limit?: number }): Promise<History> {
-    return this.json('POST', `${ws(workspaceId)}/chat/history`, historyResponse, body);
+    return this.read('POST', `${ws(workspaceId)}/chat/history`, historyResponse, body);
   }
 
   async abort(workspaceId: string, body: { session_key: string; run_id?: string; agent_key?: string }): Promise<boolean> {
@@ -104,7 +112,7 @@ export class DeweeClient {
   }
 
   status(workspaceId: string, sessionKey: string): Promise<RunStatus> {
-    return this.json('GET', `${ws(workspaceId)}/sessions/${encodeURIComponent(sessionKey)}/status`, statusResponse);
+    return this.read('GET', `${ws(workspaceId)}/sessions/${encodeURIComponent(sessionKey)}/status`, statusResponse);
   }
 
   async actions(workspaceId: string, query: { sessionKey?: string; status?: string } = {}): Promise<UiActionCard[]> {
@@ -112,7 +120,7 @@ export class DeweeClient {
     if (query.sessionKey) params.set('session_key', query.sessionKey);
     if (query.status) params.set('status', query.status);
     const suffix = params.size ? `?${params.toString()}` : '';
-    return (await this.json('GET', `${ws(workspaceId)}/actions${suffix}`, actionsResponse)).actions;
+    return (await this.read('GET', `${ws(workspaceId)}/actions${suffix}`, actionsResponse)).actions;
   }
 
   /**
@@ -125,7 +133,7 @@ export class DeweeClient {
 
   /** Cloud only: browser use in a workspace (needs the `workspaces` scope). */
   browserStatus(workspaceId: string): Promise<BrowserWorkspaceStatus> {
-    return this.json('GET', `${ws(workspaceId)}/browser/status`, browserStatusResponse);
+    return this.read('GET', `${ws(workspaceId)}/browser/status`, browserStatusResponse);
   }
 
   /** Cloud only: an owner/admin turns browser use on for the workspace (`admin_required` for members). */
@@ -197,6 +205,31 @@ export class DeweeClient {
       controller.abort();
       // Releases the body reader when the caller stops iterating early.
       void frames?.return(undefined).catch(() => {});
+    }
+  }
+
+  /**
+   * A request that changes nothing on the server, so it may be sent again. The Gateway limits reads
+   * per key, and opening the panel sends several at once: a 429 here is waited out instead of
+   * failing the load. Refused reads are sent again one at a time, each one hint after the previous,
+   * because a drained bucket refills one request per hint; retrying them together would only be
+   * refused together. A hint or queue longer than `MAX_READ_RETRY_WAIT_MS` surfaces the 429, and so
+   * does a read still refused after `READ_RETRIES`. Writes (`chat/stream`, respond, abort, browser
+   * enable and ticket) never come through here: they are never sent again by the client.
+   */
+  private async read<T extends z.ZodType>(method: string, path: string, schema: T, body?: unknown): Promise<z.output<T>> {
+    for (let retries = 0; ; retries++) {
+      try {
+        return await this.json(method, path, schema, body);
+      } catch (error) {
+        if (!(error instanceof DeweeApiError) || error.status !== 429 || retries >= READ_RETRIES) throw error;
+        const now = Date.now();
+        const hint = error.retryAfterSeconds ? error.retryAfterSeconds * 1_000 : DEFAULT_READ_RETRY_MS;
+        const due = Math.max(now, this.nextReadRetryAt) + hint;
+        if (due - now > MAX_READ_RETRY_WAIT_MS) throw error;
+        this.nextReadRetryAt = due;
+        await new Promise<void>((resolve) => setTimeout(resolve, due - now));
+      }
     }
   }
 
