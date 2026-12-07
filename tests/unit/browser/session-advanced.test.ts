@@ -4,7 +4,7 @@ import type { CdpAdapterOptions } from '@/browser/adapters/cdp';
 import { CdpAdapter } from '@/browser/adapters/cdp/cdp-adapter';
 import { CdpClient, type DebuggerApi } from '@/browser/adapters/cdp/cdp-client';
 import type { ImageCodec } from '@/browser/adapters/cdp/screenshot';
-import type { DriverRequest, DriverResponse } from '@/browser/adapters/page-driver';
+import type { DriverRequest, DriverResponse, ScreenshotGeometry } from '@/browser/adapters/page-driver';
 import type { BrowserApi, TabInfo } from '@/browser/chrome-api';
 import type { AdvancedEngine } from '@/browser/engine-router';
 import { BrowserSession, debuggerKey, deviceKey, grantsKey } from '@/browser/session';
@@ -27,6 +27,9 @@ class FakeEngine implements AdvancedEngine {
   attachResult: DriverResponse | null = null;
   dispatching = false;
   readonly calls: string[] = [];
+  /** What a screenshot measured, when it is asked to (a request with a generation). */
+  geometry: ScreenshotGeometry | null = null;
+  readonly requests: DriverRequest[] = [];
   constructor(readonly options: CdpAdapterOptions) {}
   get attachedTabs() {
     return [...this.attached];
@@ -44,7 +47,9 @@ class FakeEngine implements AdvancedEngine {
     const refused = await this.options.check(tabId, 'attach');
     if (refused) return { ok: false, code: refused };
     this.attached.add(tabId);
-    if (request.op === 'screenshot') return { ok: true, op: 'screenshot', data: '/9j/AAAA' };
+    this.requests.push(request);
+    if (request.op === 'screenshot') return { ok: true, op: 'screenshot', data: '/9j/AAAA', ...(request.generation !== undefined && this.geometry ? { geometry: this.geometry } : {}) };
+    if (request.op === 'locate') return { ok: true, op: 'locate', outcome: 'resolved', ref: 'e1', role: 'button', name: 'Next' };
     if (request.op === 'snapshot') return { ok: true, op: 'snapshot', text: '[e1] button "Next"', url: `${ORIGIN}/`, title: 'Shop' };
     return { ok: true, op: request.op } as DriverResponse;
   }
@@ -188,7 +193,7 @@ describe('BrowserSession: Advanced build', () => {
 
     const on = t.session.handleRequest({ type: 'browser.advanced', enabled: true, fallback: false });
     await flush();
-    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard', 'advanced'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard', 'advanced'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, visual_contract: 1 });
     t.socket().reply(t.socket().last('browser.device.attach'), { device_id: DEVICE_ID, grants: [grant()] });
     await expect(on).resolves.toEqual({ ok: true });
     expect(t.session.state().advanced).toMatchObject({ enabled: true, fallback: false });
@@ -396,5 +401,158 @@ describe('BrowserSession: Advanced build', () => {
     await vi.waitFor(() => expect(t.engine()?.calls).toContain('forget:40'), { timeout: 2000 });
     expect(t.badges).toContain('40:reset');
     await expect(t.command('snapshot', { tab: 't1' })).resolves.toMatchObject({ ok: false, error: { code: 'grant_expired' } });
+  });
+});
+
+describe('BrowserSession: visual contract', () => {
+  const unknownField = (field: string) => `params must be an object with only the documented fields: json: unknown field "${field}"`;
+  const GEOMETRY: ScreenshotGeometry = {
+    digest: 'd'.repeat(64),
+    source: { width: 1600, height: 1200 },
+    image: { width: 1600, height: 1200 },
+    view: { width: 800, height: 600, scrollX: 0, scrollY: 0 },
+    pixelRatio: { x: 2, y: 2 },
+    masks: [{ x: 16, y: 236, width: 208, height: 28 }],
+    refs: [{ ref: 'e1', box: { left: 0.0125, top: 0.2333, right: 0.1375, bottom: 0.25 } }],
+  };
+  const BOX = { left: 0.0125, top: 0.2333, right: 0.1375, bottom: 0.25 };
+  const attaches = (t: ReturnType<typeof setup>) => t.socket().sent.filter((frame) => frame.method === 'browser.device.attach');
+  /** Turns the debugger on; the Gateway refuses the re-attach for each field in `unknown`, then accepts. */
+  const enableAgainst = async (t: ReturnType<typeof setup>, unknown: string[]) => {
+    const done = t.session.handleRequest({ type: 'browser.advanced', enabled: true, fallback: true });
+    await flush();
+    for (const field of unknown) {
+      t.socket().refuse(t.socket().last('browser.device.attach'), 'INVALID_REQUEST', unknownField(field));
+      await flush();
+    }
+    t.socket().reply(t.socket().last('browser.device.attach'), { device_id: DEVICE_ID, grants: [grant()] });
+    await expect(done).resolves.toEqual({ ok: true });
+  };
+  /** An owned tab with a debugger snapshot and a measured screenshot; answers the capture id. */
+  const capture = async (t: ReturnType<typeof setup>) => {
+    const engine = t.engine();
+    if (engine) engine.geometry = GEOMETRY;
+    await t.command('snapshot', { tab: 't1' });
+    const shot = await t.command('screenshot', { tab: 't1' });
+    return shot.result?.capture as { id: string } | undefined;
+  };
+
+  it('offers the visual contract last, and only while the debugger is on', async () => {
+    const t = setup();
+    await t.ready();
+    expect(Object.keys(attaches(t)[0]?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract']);
+    await t.enable();
+    expect(Object.keys(attaches(t).at(-1)?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'visual_contract']);
+    expect(attaches(t).at(-1)?.params).toMatchObject({ capabilities: ['standard', 'advanced'], visual_contract: 1 });
+
+    // Turned off again: the next attach offers it no more, and the connection is back to contract 1 screenshots.
+    const off = t.session.handleRequest({ type: 'browser.advanced', enabled: false, fallback: false });
+    await flush();
+    t.socket().reply(t.socket().last('browser.device.attach'), { device_id: DEVICE_ID, grants: [grant()] });
+    await off;
+    expect(attaches(t).at(-1)?.params).not.toHaveProperty('visual_contract');
+  });
+
+  it('never offers it in a Standard build', async () => {
+    const t = setup({ advanced: false });
+    await t.ready();
+    expect(attaches(t).every((frame) => !('visual_contract' in frame.params))).toBe(true);
+    await t.command('open', { url: `${ORIGIN}/` });
+    await expect(t.command('resolve_visual', { tab: 't1', capture_id: '66666666-6666-4666-8666-666666666666', box: BOX })).resolves.toMatchObject({ ok: false, error: { code: 'unsupported_capability' } });
+  });
+
+  it('measures screenshots and resolves a box with a Gateway that accepts the field', async () => {
+    const t = setup();
+    await t.ready();
+    await t.command('open', { url: `${ORIGIN}/` });
+    await t.enable();
+    const captured = await capture(t);
+    expect(captured).toMatchObject({ grant_id: GRANT_ID, generation: 1, origin: ORIGIN, pixel_ratio: { x: 2, y: 2 }, masks: GEOMETRY.masks, refs: GEOMETRY.refs });
+    expect(t.engine()?.requests.find((request) => request.op === 'screenshot')).toMatchObject({ generation: 1 });
+
+    const resolved = await t.command('resolve_visual', { tab: 't1', capture_id: captured?.id, box: BOX });
+    expect(resolved).toMatchObject({ ok: true, result: { tab: 't1', generation: 1, capture_id: captured?.id, resolved: true, ref: 'e1', role: 'button', name: 'Next' } });
+    // The debugger is let go after it, like after any command, and nothing was clicked.
+    expect(t.session.state().advanced.attached).toBe(0);
+    expect(t.engine()?.requests.map((request) => request.op)).toEqual(['snapshot', 'screenshot', 'locate']);
+  });
+
+  it('falls back with today’s Gateway, which rejects the unknown field: screenshots are exactly as before', async () => {
+    const t = setup();
+    await t.ready();
+    await t.command('open', { url: `${ORIGIN}/` });
+    const before = attaches(t).length;
+    await enableAgainst(t, ['visual_contract']);
+    const sent = attaches(t).slice(before);
+    expect(sent).toHaveLength(2);
+    // Only the visual field is dropped: relay contract 2 stays.
+    expect(sent[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard', 'advanced'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    expect(t.session.state().connection).toBe('connected');
+
+    const engine = t.engine();
+    if (engine) engine.geometry = GEOMETRY;
+    await t.command('snapshot', { tab: 't1' });
+    const shot = await t.command('screenshot', { tab: 't1' });
+    expect(shot.result).toEqual({ tab: 't1', url: `${ORIGIN}/`, mime: 'image/jpeg', data_base64: '/9j/AAAA' });
+    // The adapter is not asked to measure, and a box is refused rather than half-served.
+    expect(t.engine()?.requests.find((request) => request.op === 'screenshot')).toEqual({ op: 'screenshot', origins: [ORIGIN] });
+    await expect(t.command('resolve_visual', { tab: 't1', capture_id: '66666666-6666-4666-8666-666666666666', box: BOX })).resolves.toMatchObject({ ok: false, error: { code: 'unsupported_capability' } });
+    expect(t.engine()?.requests.map((request) => request.op)).not.toContain('locate');
+  });
+
+  it('drops it together with relay contract 2 for a Gateway that names that field first', async () => {
+    const t = setup();
+    await t.ready();
+    const before = attaches(t).length;
+    await enableAgainst(t, ['relay_contract']);
+    const sent = attaches(t).slice(before);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard', 'advanced'], shared_tab_contract: 1, webmcp_contract: 1 });
+    await t.command('open', { url: `${ORIGIN}/` });
+    const engine = t.engine();
+    if (engine) engine.geometry = GEOMETRY;
+    const shot = await t.command('screenshot', { tab: 't1' });
+    expect(shot.result).not.toHaveProperty('capture');
+  });
+
+  it('walks down past the older fields too, without ever keeping the visual one', async () => {
+    const t = setup();
+    await t.ready();
+    const before = attaches(t).length;
+    await enableAgainst(t, ['webmcp_contract', 'shared_tab_contract']);
+    const sent = attaches(t).slice(before);
+    expect(sent.map((frame) => Object.keys(frame.params))).toEqual([
+      ['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'visual_contract'],
+      ['device_id', 'capabilities', 'shared_tab_contract'],
+      ['device_id', 'capabilities'],
+    ]);
+  });
+
+  it('forgets every capture on Pause: a box drawn before it names nothing after Resume', async () => {
+    const t = setup();
+    await t.ready();
+    await t.command('open', { url: `${ORIGIN}/` });
+    await t.enable();
+    const captured = await capture(t);
+    void t.session.handleRequest({ type: 'browser.control', state: 'paused' });
+    await flush();
+    await expect(t.command('resolve_visual', { tab: 't1', capture_id: captured?.id, box: BOX })).resolves.toMatchObject({ ok: false, error: { code: 'device_paused' } });
+    void t.session.handleRequest({ type: 'browser.control', state: 'active' });
+    await flush();
+    await expect(t.command('resolve_visual', { tab: 't1', capture_id: captured?.id, box: BOX })).resolves.toMatchObject({ ok: true, result: { resolved: false, refusal: 'stale_capture', resnapshot: true } });
+    expect(t.engine()?.requests.map((request) => request.op)).not.toContain('locate');
+  });
+
+  it('forgets the capture when its grant is revoked', async () => {
+    const t = setup();
+    await t.ready();
+    await t.command('open', { url: `${ORIGIN}/` });
+    await t.enable();
+    const captured = await capture(t);
+    t.socket().event('browser.grant.revoked', { grant_id: GRANT_ID });
+    await flush();
+    const answer = await t.command('resolve_visual', { tab: 't1', capture_id: captured?.id, box: BOX });
+    expect(answer.ok).toBe(false);
+    expect(t.engine()?.requests.map((request) => request.op)).not.toContain('locate');
   });
 });

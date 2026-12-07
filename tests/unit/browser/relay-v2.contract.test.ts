@@ -23,6 +23,7 @@ import {
   SNAPSHOT_MAX_CHARS,
   SNAPSHOT_MODES,
   usesRelayV2,
+  VISUAL_ACTIONS,
   type BrowserCommand,
 } from '@/browser/protocol';
 import { payload } from './fixtures';
@@ -64,6 +65,8 @@ const keysOf = (schema: unknown): string[] => {
 };
 const V2_PARAMS = ['mode', 'scope', 'viewport_only', 'return_snapshot'];
 const V2_RESULTS = ['mode', 'delta_fallback', 'generation', 'snapshot_text', 'snapshot_mode', 'webmcp_available'];
+/** The actions of the relay contract itself; `resolve_visual` belongs to the visual contract (see visual.contract.test.ts). */
+const RELAY_ACTIONS = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action));
 /** Results that carried a generation in contract 1 already. */
 const V1_GENERATION: Action[] = ['snapshot', 'webmcp_discover'];
 
@@ -75,7 +78,7 @@ describe('Connected Browser Relay contract 2', () => {
   });
 
   it('adds no action, error code or key to contract 1', () => {
-    expect([...ACTIONS].sort()).toEqual(Object.keys(v1.actions).sort());
+    expect([...RELAY_ACTIONS].sort()).toEqual(Object.keys(v1.actions).sort());
     expect([...ERROR_CODES].sort()).toEqual([...v1.error_codes].sort());
     expect([...PRESS_KEYS]).toEqual(v1.press_keys);
   });
@@ -102,7 +105,7 @@ describe('Connected Browser Relay contract 2', () => {
 
   it('adds exactly the listed result fields', () => {
     const v1Press = ['tab'];
-    for (const action of ACTIONS) {
+    for (const action of RELAY_ACTIONS) {
       const keys = keysOf(actionResultSchemas[action]);
       const added = action === 'press' ? keys.filter((key) => !v1Press.includes(key)) : keys.filter((key) => V2_RESULTS.includes(key) && !(key === 'generation' && V1_GENERATION.includes(action)));
       expect({ action, added: added.sort() }).toEqual({ action, added: [...(contract.result_fields[action] ?? [])].sort() });

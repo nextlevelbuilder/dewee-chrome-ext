@@ -97,6 +97,7 @@ export class GrantStore {
     for (const tab of this.s.tabs.releaseGrant(grantId)) {
       this.s.panel.forgetTab(tab.handle);
       void this.s.router.forget(tab.tabId);
+      this.s.captures.drop(tab.tabId);
     }
   }
 

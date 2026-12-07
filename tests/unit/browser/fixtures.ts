@@ -38,6 +38,7 @@ const CLASS: Record<BrowserCommand['action'], 'read' | 'interact'> = {
   wait: 'read',
   close: 'interact',
   screenshot: 'read',
+  resolve_visual: 'read',
   webmcp_discover: 'read',
   webmcp_invoke: 'interact',
 };

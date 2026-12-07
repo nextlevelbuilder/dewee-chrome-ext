@@ -77,7 +77,7 @@ export class LocalGuard {
     if (!grant.agent_ids.includes(command.agent_id)) return refuse('no_grant', 'This agent is not in the grant');
     const needs = ACTION_CLASS[command.action] === 'read' ? 'browser.read' : 'browser.control';
     if (!grant.capabilities.includes(needs)) return refuse('capability_not_granted', `The grant does not allow ${needs}`);
-    if (command.action === 'screenshot' && !screenshots) return refuse('unsupported_capability', 'Screenshots need the advanced build with the debugger turned on');
+    if ((command.action === 'screenshot' || command.action === 'resolve_visual') && !screenshots) return refuse('unsupported_capability', 'Screenshots need the advanced build with the debugger turned on');
     return this.checkSharedTab(command, grant);
   }
 

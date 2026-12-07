@@ -59,6 +59,8 @@ export class DeviceControl {
       this.s.runner.cancelAll();
       this.s.approvals.denyAll();
       void this.s.router.detachAll();
+      // The person has the page now: no screenshot taken before applies when control comes back.
+      this.s.captures.clear();
     }
     // Paused or stopped, no agent acts: its tabs are the person's to take anywhere. Resumed, they are fenced again.
     // The tab's own indicator shows the new state at once, not when the Gateway has answered (Stop redraws below, once the tabs are let go).

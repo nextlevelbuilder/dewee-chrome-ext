@@ -172,3 +172,47 @@ describe('EngineRouter', () => {
     expect(t.router.engineFor(1, 1)).toBe('standard');
   });
 });
+
+describe('EngineRouter: what a box on a screenshot names', () => {
+  const locate = { op: 'locate', origins, generation: 1, box: { left: 10, top: 140, right: 110, bottom: 150 }, view: { width: 800, height: 600, scrollX: 0, scrollY: 0 } } as const;
+
+  it('is looked up by the debugger, for refs its own snapshot handed out', async () => {
+    const t = setup();
+    await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    await t.router.run(1, locate);
+    expect(t.log).toEqual(['cdp:snapshot', 'cdp:locate']);
+  });
+
+  it('is never looked up without the debugger, and never by the page script', async () => {
+    const off = setup({ prefs: { enabled: false, fallback: true } });
+    await off.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    await expect(off.router.run(1, locate)).resolves.toEqual({ ok: false, code: 'unsupported_capability' });
+    expect(off.log).toEqual(['standard:snapshot']);
+
+    const standard = setup({ withCdp: false });
+    await expect(standard.router.run(1, locate)).resolves.toEqual({ ok: false, code: 'unsupported_capability' });
+    expect(standard.log).toEqual([]);
+  });
+
+  it('answers stale when the refs of that generation came from the page script, or from no snapshot at all', async () => {
+    const t = setup({ attach: 'debugger_unavailable' });
+    // The debugger could not attach: the snapshot fell back to Standard refs.
+    await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    t.setAttach(null);
+    await expect(t.router.run(1, locate)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+    await expect(t.router.run(1, { ...locate, generation: 2 })).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+    expect(t.log).toEqual(['standard:snapshot']);
+
+    const fresh = setup();
+    await expect(fresh.router.run(1, locate)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+    expect(fresh.log).toEqual([]);
+  });
+
+  it('passes on the debugger refusing, without falling back', async () => {
+    const t = setup();
+    await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    t.setAttach('debugger_unavailable');
+    await expect(t.router.run(1, locate)).resolves.toEqual({ ok: false, code: 'debugger_unavailable' });
+    expect(t.log).not.toContain('standard:locate');
+  });
+});

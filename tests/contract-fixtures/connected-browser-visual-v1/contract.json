@@ -1,0 +1,155 @@
+{
+  "visual_contract": 1,
+  "attach": {
+    "field": "visual_contract",
+    "requires_capability": "advanced",
+    "request": { "device_id": "11111111-1111-4111-8111-111111111111", "capabilities": ["standard", "advanced"], "shared_tab_contract": 1, "webmcp_contract": 1, "relay_contract": 2, "visual_contract": 1 },
+    "field_order": ["device_id", "capabilities", "shared_tab_contract", "webmcp_contract", "relay_contract", "visual_contract"],
+    "rejection": { "code": "invalid_request", "message": "params must be an object with only the documented fields: json: unknown field \"visual_contract\"" }
+  },
+  "actions": { "resolve_visual": "read" },
+  "result_fields": { "screenshot": ["capture"] },
+  "capture_fields": {
+    "required": ["id", "digest", "captured_at", "grant_id", "generation", "origin", "source", "image", "scale", "viewport", "scroll", "pixel_ratio", "masks"],
+    "optional": ["page_scale", "zoom", "refs"]
+  },
+  "refusals": ["stale_capture", "no_target", "ambiguous", "covered", "not_interactable", "masked"],
+  "resnapshot_refusals": ["stale_capture", "no_target"],
+  "limits": { "min_iou": 0.5, "min_margin": 0.2, "capture_ttl_ms": 60000, "max_masks": 1024, "max_refs": 400, "name_max_chars": 200, "role_max_chars": 64 },
+  "unchanged_from_relay": ["error_codes", "press_keys", "grant_capabilities", "device_capabilities", "cdp_methods"],
+  "examples": {
+    "commands": [
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": 0.0125, "top": 0.2333, "right": 0.1375, "bottom": 0.25 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": 0, "top": 0, "right": 1, "bottom": 1 } } }
+    ],
+    "rejected_commands": [
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666" } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "box": { "left": 0.1, "top": 0.1, "right": 0.2, "bottom": 0.2 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "not-a-capture", "box": { "left": 0.1, "top": 0.1, "right": 0.2, "bottom": 0.2 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": -0.1, "top": 0.1, "right": 0.2, "bottom": 0.2 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": 0.1, "top": 0.1, "right": 1.2, "bottom": 0.2 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": 0.6, "top": 0.1, "right": 0.4, "bottom": 0.2 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": 0.1, "top": 0.5, "right": 0.2, "bottom": 0.5 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": "0.1", "top": 0.1, "right": 0.2, "bottom": 0.2 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": null, "top": 0.1, "right": 0.2, "bottom": 0.2 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": 0.1, "top": 0.1, "right": 0.2, "bottom": 0.2, "page": 2 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "x": 120, "y": 340, "width": 80, "height": 24 } } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": [0.1, 0.1, 0.2, 0.2] } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": 0.1, "top": 0.1, "right": 0.2, "bottom": 0.2 }, "click": true } },
+      { "action": "resolve_visual", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "x": 120, "y": 340 } },
+      { "action": "click", "params": { "tab": "t1", "x": 120, "y": 340 } },
+      { "action": "click", "params": { "tab": "t1", "ref": "e3", "generation": 1, "x": 120, "y": 340 } },
+      { "action": "click", "params": { "tab": "t1", "capture_id": "66666666-6666-4666-8666-666666666666", "box": { "left": 0.1, "top": 0.1, "right": 0.2, "bottom": 0.2 } } },
+      { "action": "screenshot", "params": { "tab": "t1", "full_page": true } }
+    ],
+    "results": [
+      {
+        "action": "screenshot",
+        "result": {
+          "tab": "t1",
+          "url": "https://shop.example.test/cart",
+          "mime": "image/jpeg",
+          "data_base64": "/9j/AAAA",
+          "capture": {
+            "id": "66666666-6666-4666-8666-666666666666",
+            "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "captured_at": "2026-10-14T08:00:00.000Z",
+            "grant_id": "22222222-2222-4222-8222-222222222222",
+            "generation": 1,
+            "origin": "https://shop.example.test",
+            "source": { "width": 1600, "height": 1200 },
+            "image": { "width": 800, "height": 600 },
+            "scale": { "x": 0.5, "y": 0.5 },
+            "viewport": { "width": 800, "height": 600 },
+            "scroll": { "x": 0, "y": 120 },
+            "pixel_ratio": { "x": 2, "y": 2 },
+            "page_scale": 1,
+            "zoom": 1,
+            "masks": [{ "x": 8, "y": 118, "width": 104, "height": 14 }],
+            "refs": [{ "ref": "e3", "box": { "left": 0.0125, "top": 0.2333, "right": 0.1375, "bottom": 0.25 } }]
+          }
+        }
+      },
+      {
+        "action": "screenshot",
+        "result": {
+          "tab": "t1",
+          "url": "https://shop.example.test/cart",
+          "mime": "image/jpeg",
+          "data_base64": "/9j/AAAA",
+          "capture": {
+            "id": "66666666-6666-4666-8666-666666666666",
+            "digest": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "captured_at": "2026-10-14T08:00:00.000Z",
+            "grant_id": "22222222-2222-4222-8222-222222222222",
+            "generation": 0,
+            "origin": "https://shop.example.test",
+            "source": { "width": 1000, "height": 750 },
+            "image": { "width": 1000, "height": 750 },
+            "scale": { "x": 1, "y": 1 },
+            "viewport": { "width": 800, "height": 600 },
+            "scroll": { "x": 0, "y": 0 },
+            "pixel_ratio": { "x": 1.25, "y": 1.25 },
+            "masks": []
+          }
+        }
+      },
+      { "action": "screenshot", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "mime": "image/jpeg", "data_base64": "/9j/AAAA" } },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": true, "ref": "e3", "role": "button", "name": "Next" }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 2, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": false, "refusal": "stale_capture", "resnapshot": true }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": false, "refusal": "no_target", "resnapshot": true }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": false, "refusal": "ambiguous", "resnapshot": false }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": false, "refusal": "covered", "resnapshot": false }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": false, "refusal": "not_interactable", "resnapshot": false }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": false, "refusal": "masked", "resnapshot": false }
+      }
+    ],
+    "rejected_results": [
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": true, "ref": "e3", "role": "button", "name": "Next", "x": 60, "y": 145 }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": true, "ref": "#next", "role": "button", "name": "Next" }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": true, "ref": "e3", "role": "button", "name": "Next", "value": "typed text" }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": false, "refusal": "closest", "resnapshot": false }
+      },
+      {
+        "action": "resolve_visual",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "title": "Cart", "generation": 1, "capture_id": "66666666-6666-4666-8666-666666666666", "resolved": false, "refusal": "no_target", "resnapshot": true, "ref": "e3" }
+      },
+      {
+        "action": "screenshot",
+        "result": { "tab": "t1", "url": "https://shop.example.test/cart", "mime": "image/jpeg", "data_base64": "/9j/AAAA", "capture": { "id": "66666666-6666-4666-8666-666666666666" } }
+      },
+      { "action": "screenshot", "result": { "tab": "t1", "url": "https://shop.example.test/cart", "mime": "image/jpeg", "data_base64": "/9j/AAAA", "geometry": {} } }
+    ]
+  }
+}

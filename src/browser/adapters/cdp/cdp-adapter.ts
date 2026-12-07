@@ -18,7 +18,9 @@
  *   read: a failed read never turns typing that happened into a failure.
  * - screenshot: the visible viewport only, sensitive fields and every frame that cannot be
  *   redacted field by field blacked out; the boxes are measured before and after the capture and
- *   must agree, otherwise no image is returned.
+ *   must agree, otherwise no image is returned. On request it also reports its own geometry.
+ * - locate: which element with a ref a box drawn on such a screenshot names. It reads and measures
+ *   only; the box never becomes a place that is clicked.
  * - frames: in-process frames whose origin is in the grant are read and driven; out-of-process
  *   (cross-site) frames are left out and their elements cannot be targeted. A frame showing
  *   `about:blank` or `srcdoc` has no origin of its own in the frame tree: it is neither read nor
@@ -30,13 +32,14 @@ import { TYPED_VALUE_MAX } from '../../limits';
 import type { PressKey } from '../../protocol';
 import { urlOrigin } from '../../policy';
 import { isHighRiskTarget, riskRole } from '../../risk';
-import type { DriverErrorCode, DriverRequest, DriverResponse, PageDriver } from '../page-driver';
+import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
 import { overflows, type OutlineItem, type OutlineMode } from '../../outline/items';
 import { render, type Baseline } from '../../outline/render';
 import { collectAxItems } from './cdp-items';
 import { formatOutline, indexDom, isEditableNode, isSensitiveNode, isTextEntryNode, nameOf, property, roleOf, shownName, titleOf, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
-import { bytesToBase64, fitScreenshot, quadsToRects, type DecodedImage, type ImageCodec } from './screenshot';
+import { clipBox, cssToNormalized, isPlainViewport, measurePixelRatio, pickTarget, quadsBounds, sameViewport, type EdgeBox, type ViewportMetrics } from '../../visual/geometry';
+import { bytesToBase64, fitScreenshotStep, quadsToRects, scaledRects, sha256Hex, type DecodedImage, type ImageCodec } from './screenshot';
 
 /** How long trusted input from the debugger is not taken for the person's own input. */
 export const DISPATCH_GRACE_MS = 600;
@@ -103,13 +106,25 @@ interface Viewport {
   pageY: number;
   clientWidth: number;
   clientHeight: number;
+  /** Pinch zoom. */
+  scale?: number;
+  /** Browser zoom of the tab. */
+  zoom?: number;
 }
 
 /** What a screenshot blacks out, measured at one moment. `key` compares two measurements. */
 interface Layout {
   key: string;
   quads: number[][];
-  width: number;
+  /** The nodes that are blacked out. */
+  targets: number[];
+  view: ViewportMetrics;
+}
+
+/** Where an element with a ref is in the viewport (CSS pixels, the part of it on screen). */
+interface RefBox {
+  ref: string;
+  box: EdgeBox;
 }
 
 const KEYS: Record<PressKey, { key: string; code: string; keyCode: number; text?: string }> = {
@@ -357,7 +372,9 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         return { ok: true, op: 'press' };
       }
       case 'screenshot':
-        return this.screenshot(tabId, request.origins);
+        return this.screenshot(tabId, request.origins, request.generation);
+      case 'locate':
+        return this.locate(tabId, request.origins, request.generation, request.box, request.view);
       default:
         // Scrolling, waiting for text, the focused element and the input watcher stay with the page script.
         return fail('internal');
@@ -599,13 +616,15 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   }
 
   /**
-   * Scrolls the element into view and checks that its centre is inside the viewport and that a
-   * pointer there lands on the element itself (or a label for it), as the Standard adapter does.
+   * Scrolls the element into view (unless `scroll` is false) and checks that its centre is inside
+   * the viewport and that a pointer there lands on the element itself (or a label for it), as the
+   * Standard adapter does.
    */
-  private async reachable(tabId: number, target: RefTarget): Promise<{ x: number; y: number }> {
+  private async reachable(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number }> {
     let quads: number[][];
     try {
-      await this.send(tabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backend });
+      // Looking a box of a screenshot up must leave the page as that screenshot showed it.
+      if (scroll) await this.send(tabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backend });
       ({ quads } = await this.send<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: target.backend }));
     } catch (error) {
       throw this.nodeError(error);
@@ -874,7 +893,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    * scroll position, viewport, fields and boxes, every box found); otherwise it tries once more and
    * then refuses, so an image is never returned with boxes taken from a different layout.
    */
-  private async screenshot(tabId: number, origins: string[]): Promise<DriverResponse> {
+  private async screenshot(tabId: number, origins: string[], generation?: number): Promise<DriverResponse> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const frames = await this.frames(tabId);
       if (!origins.includes(frames.origins.get(frames.main) ?? '')) return fail('origin_not_granted');
@@ -883,27 +902,142 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       // A navigation while capturing could have put another site in the picture.
       const after = await this.frames(tabId);
       if (after.main !== frames.main || !origins.includes(after.origins.get(after.main) ?? '')) return fail('origin_not_granted');
+      // Geometry was asked for: where the refs are, measured between the capture and the second
+      // layout, so they belong to the layout the two measurements agree on.
+      const refs = generation === undefined || !before ? undefined : await this.refBoxes(tabId, this.refs.get(tabId), generation, after, origins, new Set(before.targets), before.view);
       const again = await this.layout(tabId, after, origins);
-      if (before && again && before.key === again.key) return this.encode(data, again);
+      if (before && again && before.key === again.key) return this.encode(data, again, generation === undefined ? undefined : { refs: refs ?? null });
     }
     return fail('internal');
   }
 
-  private async encode(data: string, layout: Layout): Promise<DriverResponse> {
+  /**
+   * Blacks the boxes out and encodes. With `wanted`, the capture's geometry comes along, but only
+   * what was measured: no geometry at all when the pixel ratio cannot be shown or the viewport is
+   * pinch-zoomed, and no ref boxes when the page has more refs than are measured.
+   */
+  private async encode(data: string, layout: Layout, wanted?: { refs: RefBox[] | null }): Promise<DriverResponse> {
     const image = await this.deps.codec.decode(data);
     try {
-      const ratio = layout.width > 0 ? image.width / layout.width : 1;
-      const bytes = await fitScreenshot(this.deps.codec, image, quadsToRects(layout.quads, ratio, image));
-      if (!bytes) return fail('internal');
-      return { ok: true, op: 'screenshot', data: bytesToBase64(bytes) };
+      const source = { width: image.width, height: image.height };
+      const measured = measurePixelRatio(source, layout.view);
+      // Without a measured ratio the boxes go where the image's width over the viewport's puts them.
+      const redact = quadsToRects(layout.quads, measured ?? (layout.view.width > 0 ? image.width / layout.view.width : 1), image);
+      const fitted = await fitScreenshotStep(this.deps.codec, image, redact);
+      if (!fitted) return fail('internal');
+      const shot = { ok: true, op: 'screenshot', data: bytesToBase64(fitted.bytes) } as const;
+      if (!wanted || !measured || !isPlainViewport(layout.view)) return shot;
+      const size = { width: fitted.width, height: fitted.height };
+      const refs = wanted.refs?.flatMap(({ ref, box }) => {
+        const normalized = cssToNormalized(box, source, measured);
+        return normalized ? [{ ref, box: normalized }] : [];
+      });
+      return {
+        ...shot,
+        geometry: { digest: await sha256Hex(fitted.bytes), source, image: size, view: layout.view, pixelRatio: measured, masks: scaledRects(redact, fitted.scale, size), ...(refs ? { refs } : {}) },
+      };
     } finally {
       image.close?.();
     }
   }
 
+  /** The visible viewport right now, as Chrome reports it. */
+  private async viewport(tabId: number): Promise<ViewportMetrics> {
+    const { cssVisualViewport: css, visualViewport: device } = await this.send<{ cssVisualViewport: Viewport; visualViewport?: { clientWidth?: number; clientHeight?: number } }>(tabId, 'Page.getLayoutMetrics');
+    return {
+      width: css.clientWidth,
+      height: css.clientHeight,
+      scrollX: css.pageX,
+      scrollY: css.pageY,
+      ...(typeof css.scale === 'number' ? { pageScale: css.scale } : {}),
+      ...(typeof css.zoom === 'number' ? { zoom: css.zoom } : {}),
+      ...(typeof device?.clientWidth === 'number' && typeof device.clientHeight === 'number' ? { deviceWidth: device.clientWidth, deviceHeight: device.clientHeight } : {}),
+    };
+  }
+
+  /**
+   * Where the elements with a ref of this generation are on screen: only elements that take input
+   * (no landmarks), in frames the grant covers, and none of the `hidden` nodes (what a screenshot
+   * blacks out). An element that is not rendered, gone or off screen has no box. Null when the page
+   * has more refs than are measured, so a missing box is never taken for a missing element.
+   */
+  private async refBoxes(tabId: number, state: TabRefs | undefined, generation: number, frames: Frames, origins: string[], hidden: ReadonlySet<number>, view: ViewportMetrics): Promise<RefBox[] | null> {
+    if (!state || state.generation !== generation) return [];
+    const targets = [...state.byRef].filter(([, target]) => !target.container && !hidden.has(target.backend) && origins.includes(frames.origins.get(target.frame) ?? ''));
+    if (targets.length > MAX_MEASURED) return null;
+    const boxes: Array<EdgeBox | null> = new Array<EdgeBox | null>(targets.length).fill(null);
+    let next = 0;
+    const measure = async () => {
+      while (next < targets.length) {
+        const at = next++;
+        try {
+          const { quads } = await this.send<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: (targets[at] as [string, RefTarget])[1].backend });
+          const bounds = quadsBounds(quads);
+          boxes[at] = bounds && clipBox(bounds, view);
+        } catch (error) {
+          // Not rendered, or gone by now: no box. A refusal, a timeout or a cancellation ends the command.
+          if (!(error instanceof CdpFailure) || error.code !== 'internal') throw error;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(QUAD_CONCURRENCY, targets.length) }, measure));
+    return targets.flatMap(([ref], at) => {
+      const box = boxes[at];
+      return box ? [{ ref, box }] : [];
+    });
+  }
+
+  // ---------- Visual target ----------
+
+  /**
+   * Which element a box drawn on a screenshot names. The box is only compared with the boxes of
+   * elements that already have a ref, measured now; it is never used as a place to click, and no
+   * ref is made for it. The viewport must be the one the screenshot showed, before and after the
+   * measuring. The one element the box fits (see `pickTarget`) must still exist, be enabled, be no
+   * secret field, sit in a granted frame, and be what a pointer at its own centre would reach,
+   * without scrolling. Anything else is a refusal that says why.
+   */
+  private async locate(tabId: number, origins: string[], generation: number, box: EdgeBox, view: ViewportMetrics): Promise<DriverResponse> {
+    const refuse = (outcome: LocateRefusal): DriverResponse => ({ ok: true, op: 'locate', outcome });
+    const frames = await this.frames(tabId);
+    if (!origins.includes(frames.origins.get(frames.main) ?? '')) return fail('origin_not_granted');
+    const state = this.refs.get(tabId);
+    if (!state || state.generation !== generation) return refuse('stale_capture');
+    const [dom, now] = await Promise.all([this.document(tabId, frames.main), this.viewport(tabId)]);
+    if (!sameViewport(now, view)) return refuse('stale_capture');
+    const boxes = await this.refBoxes(tabId, state, generation, frames, origins, new Set(this.redactionTargets(dom, frames, origins)), now);
+    // More refs than are measured: that the box fits one element only cannot be shown.
+    if (boxes === null) return refuse('ambiguous');
+    const picked = pickTarget(box, boxes);
+    if (picked.outcome !== 'resolved') return refuse(picked.outcome);
+    const refused = (error: unknown, outcome: LocateRefusal): DriverResponse => {
+      if (!(error instanceof CdpFailure)) throw error;
+      if (error.code === 'element_not_interactable') return refuse(outcome);
+      if (error.code === 'element_not_found') return refuse('stale_capture');
+      throw error;
+    };
+    let target: ActionTarget;
+    let described: { role: string; name: string; sensitive: boolean };
+    try {
+      target = await this.target(tabId, origins, generation, picked.ref);
+      ({ described } = await this.describe(tabId, target));
+    } catch (error) {
+      return refused(error, 'not_interactable');
+    }
+    if (described.sensitive) return refuse('masked');
+    try {
+      await this.reachable(tabId, target, false);
+    } catch (error) {
+      return refused(error, 'covered');
+    }
+    // The page must not have moved while it was measured.
+    if (!sameViewport(await this.viewport(tabId), view)) return refuse('stale_capture');
+    return { ok: true, op: 'locate', outcome: 'resolved', ref: picked.ref, role: described.role, name: described.name };
+  }
+
   /** The boxes to black out right now, or null when one of them could not be measured. */
   private async layout(tabId: number, frames: Frames, origins: string[]): Promise<Layout | null> {
-    const [dom, { cssVisualViewport: view }] = await Promise.all([this.document(tabId, frames.main), this.send<{ cssVisualViewport: Viewport }>(tabId, 'Page.getLayoutMetrics')]);
+    const [dom, view] = await Promise.all([this.document(tabId, frames.main), this.viewport(tabId)]);
     const targets = this.redactionTargets(dom, frames, origins);
     if (targets.length > MAX_REDACTIONS) throw new CdpFailure('internal', false, 'too many areas to black out');
     // Measured a few at a time; the results keep the order of `targets`, which the two measurements are compared by.
@@ -927,7 +1061,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     await Promise.all(Array.from({ length: Math.min(QUAD_CONCURRENCY, targets.length) }, measure));
     if (untrusted) return null;
     const quads = measured.flatMap((found) => found ?? []);
-    return { key: JSON.stringify([view.pageX, view.pageY, view.clientWidth, view.clientHeight, targets, quads]), quads, width: view.clientWidth };
+    return { key: JSON.stringify([view.scrollX, view.scrollY, view.width, view.height, view.pageScale ?? null, view.zoom ?? null, targets, quads]), quads, targets, view };
   }
 
   /**

@@ -66,8 +66,8 @@ async function watchChildFrames(tabId: number, origins: string[]): Promise<void>
 
 /** Runs one request through the bundled page script (the Standard adapter). */
 export async function runPageScript(tabId: number, request: DriverRequest): Promise<DriverResponse> {
-  // Screenshots need the debugger (Advanced adapter); the page script cannot take one.
-  if (request.op === 'screenshot') return { ok: false, code: 'unsupported_capability' };
+  // Screenshots need the debugger (Advanced adapter); the page script cannot take one, or place a box on one.
+  if (request.op === 'screenshot' || request.op === 'locate') return { ok: false, code: 'unsupported_capability' };
   // The page function runs in a content-script world: `storage.local` must be closed to it first.
   if (!(await lockLocalStorage())) return { ok: false, code: 'internal' };
   // For input, a lost answer does not mean nothing happened: the script may have run before the

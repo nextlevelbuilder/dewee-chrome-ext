@@ -1,0 +1,6 @@
+{
+  "repo": "nextlevelbuilder/dewee",
+  "issue": "https://github.com/nextlevelbuilder/dewee/issues/1364",
+  "derived": "by hand",
+  "note": "The visual contract is not merged in nextlevelbuilder/dewee yet, so there is no Go source to vendor from. This fixture is written from the text of dewee#1364 and nextlevelbuilder/dewee-chrome-ext#29 and states what this extension implements. scripts/sync-dewee-contract.mjs does not touch it. Replace it with a vendored fixture once the Gateway ships its declarations."
+}

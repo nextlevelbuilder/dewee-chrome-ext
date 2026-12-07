@@ -3,16 +3,35 @@
  * page adapter (the bundled page runtime, or the debugger in the Advanced build; see
  * engine-router.ts). Checks run again right before every side effect (the grant can be revoked,
  * Pause pressed or the tab navigated while a step was waiting). Results carry only what the
- * contract returns; page text, typed text, screenshots and DOM are never logged or stored.
+ * contract returns; page text, typed text, screenshots and DOM are never logged or stored. Of a
+ * screenshot only its measurements are kept, in memory, to check a later `resolve_visual` against.
  */
-import { MAX_SCREENSHOT_BYTES, type DriverRequest, type DriverResponse } from './adapters/page-driver';
+import { MAX_SCREENSHOT_BYTES, type DriverRequest, type DriverResponse, type ScreenshotGeometry } from './adapters/page-driver';
 import { approvalPreview, type ApprovalBroker, type ApprovalRequest } from './approvals';
 import type { BrowserApi } from './chrome-api';
 import { actionTarget } from './indicator/indicator-text';
 import type { Box } from './indicator/overlay-view';
 import { isHighRiskName, isRestrictedUrl, LocalGuard, urlOrigin, type ControlState, type GuardResult } from './policy';
-import { ACTION_CLASS, SNAPSHOT_DEFAULT_CHARS, usesRelayV2, type ActionResult, type BrowserCommand, type BrowserErrorCode, type Grant, type ReturnSnapshotMode, type SnapshotMode } from './protocol';
+import {
+  ACTION_CLASS,
+  SNAPSHOT_DEFAULT_CHARS,
+  usesRelayV2,
+  usesVisual,
+  VISUAL_MAX_MASKS,
+  VISUAL_NAME_MAX,
+  VISUAL_REFUSALS,
+  type ActionResult,
+  type BrowserCommand,
+  type BrowserErrorCode,
+  type Capture,
+  type Grant,
+  type ReturnSnapshotMode,
+  type SnapshotMode,
+  type VisualRefusal,
+} from './protocol';
 import type { OwnedTab, TabRegistry } from './tabs';
+import { CaptureStore, captureResult, type CaptureRecord } from './visual/capture-store';
+import { CAPTURE_TTL_MS, imageToCss, isNormalizedBox, toImagePixels, touchesMask } from './visual/geometry';
 import { redactWebMcpArgsPreview } from './webmcp';
 
 export class CommandError extends Error {
@@ -75,6 +94,10 @@ export interface ExecutorDeps {
   relayContract?(): number;
   /** The Gateway agreed to the WebMCP contract at attach. */
   webmcp?(): boolean;
+  /** The Gateway agreed to the visual contract at attach: screenshots carry their geometry and `resolve_visual` is served. */
+  visual?(): boolean;
+  /** The captures a box can be resolved against; the session clears it on Pause, Stop, a revoke or a dropped connection. */
+  captures?: CaptureStore;
   indicator?: IndicatorHooks;
   onActivity(activity: Activity, running: boolean): void;
   onTabsChanged(): void;
@@ -171,8 +194,10 @@ export class Executor {
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   /** Tabs whose current document has the input watcher, with the generation it was installed under. */
   private readonly watchedTabs = new Map<number, number>();
+  private readonly captures: CaptureStore;
 
   constructor(private readonly deps: ExecutorDeps) {
+    this.captures = deps.captures ?? new CaptureStore();
     this.now = deps.now ?? Date.now;
     this.sleep = deps.sleep ?? abortableSleep;
   }
@@ -181,6 +206,8 @@ export class Executor {
     const grant = this.recheck(command, signal);
     // Snapshot modes and inline snapshots belong to relay contract 2: a Gateway that did not agree to it never gets them.
     if (usesRelayV2(command) && (this.deps.relayContract?.() ?? 1) < 2) throw new CommandError('unsupported_capability', 'This connection did not negotiate relay contract 2');
+    // The same for the visual contract: without it no box is ever looked at.
+    if (usesVisual(command) && !(this.deps.visual?.() ?? false)) throw new CommandError('unsupported_capability', 'This connection did not negotiate the visual contract');
     await this.checkSharedOrigin(command, grant);
     const activity: Activity = { commandId: command.command_id, grantId: command.grant_id, agentName: command.agent_name ?? '', channel: command.channel ?? '', domain: '', action: command.action };
     this.deps.onActivity(activity, true);
@@ -449,6 +476,7 @@ export class Executor {
         await api.removeTab(tab.tabId).catch(() => undefined);
         tabs.markClosed(tab.tabId);
         this.watchedTabs.delete(tab.tabId);
+        this.captures.drop(tab.tabId);
         this.deps.onTabsChanged();
         return {};
       }
@@ -456,9 +484,12 @@ export class Executor {
         this.recheck(command, signal);
         // The indicator is for the person: it is taken off the page while the picture is made.
         await this.deps.indicator?.conceal(tab.tabId, true).catch(() => undefined);
+        // Under the visual contract the capture also measures itself, against the refs of this generation.
+        const visual = this.deps.visual?.() ?? false;
+        const generation = tab.generation;
         let shot: Extract<DriverResponse, { ok: true }>;
         try {
-          shot = await this.page(tab.tabId, { op: 'screenshot', origins }, signal);
+          shot = await this.page(tab.tabId, { op: 'screenshot', origins, ...(visual ? { generation } : {}) }, signal);
         } finally {
           await this.deps.indicator?.conceal(tab.tabId, false).catch(() => undefined);
         }
@@ -466,8 +497,12 @@ export class Executor {
         // The adapter keeps it within the Gateway's limit; check again rather than send an oversized frame.
         if (Math.floor((shot.data.length * 3) / 4) > MAX_SCREENSHOT_BYTES + 2) throw new CommandError('internal', 'The screenshot is too large');
         const landed = await this.landed(tab, grant);
-        return { tab: tab.handle, url: landed.url, mime: 'image/jpeg', data_base64: shot.data };
+        const result = { tab: tab.handle, url: landed.url, mime: 'image/jpeg' as const, data_base64: shot.data };
+        const capture = visual ? this.bindCapture(command, tab, generation, landed.url, shot.geometry) : undefined;
+        return capture ? { ...result, capture } : result;
       }
+      case 'resolve_visual':
+        return this.resolveVisual(command, grant, tab, signal);
       case 'webmcp_discover': {
         this.recheck(command, signal);
         const discovered = await this.page(tab.tabId, { op: 'webmcpDiscover', origins }, signal);
@@ -532,6 +567,81 @@ export class Executor {
         };
       }
     }
+  }
+
+  /**
+   * Remembers what a screenshot measured, bound to the tab, grant, agent, generation and origin it
+   * was taken under, and returns it for the result. The picture just taken replaces the tab's
+   * earlier capture either way. Nothing is returned (the result is the contract 1 one) when the
+   * geometry was not measured or the page moved on while it was captured.
+   */
+  private bindCapture(command: BrowserCommand, tab: OwnedTab, generation: number, url: string, geometry: ScreenshotGeometry | undefined): Capture | undefined {
+    this.captures.drop(tab.tabId);
+    const origin = urlOrigin(url);
+    if (!geometry || !origin || tab.generation !== generation || geometry.masks.length > VISUAL_MAX_MASKS) return undefined;
+    const { source, image, view, pixelRatio, masks } = geometry;
+    const record: CaptureRecord = { id: crypto.randomUUID(), tabId: tab.tabId, grantId: command.grant_id, agentId: command.agent_id, generation, origin, capturedAt: this.now(), geometry: { source, image, view, pixelRatio, masks } };
+    this.captures.put(record);
+    return captureResult(record, geometry);
+  }
+
+  /**
+   * Which element a box on a capture names. The box is a hint from outside (a vision model saw the
+   * picture): it is checked, turned into pixels with the numbers measured for that exact capture,
+   * and compared with elements a snapshot already named. The answer is one of those refs or a
+   * refusal; this command never clicks, types, scrolls or makes a ref, and the `click` that may
+   * follow is checked like any other (grant, generation, origin, approval for a risky target).
+   *
+   * The capture must be the tab's latest, taken under the same grant, agent, generation and origin,
+   * and recent. That is checked again once the element was looked up, together with Pause/Stop, the
+   * grant and the tab, so nothing is named after any of them changed.
+   */
+  private async resolveVisual(command: Extract<BrowserCommand, { action: 'resolve_visual' }>, grant: Grant, tab: OwnedTab, signal: AbortSignal): Promise<ActionResult['resolve_visual']> {
+    const { capture_id: captureId, box } = command.params;
+    if (!isNormalizedBox(box)) throw new CommandError('invalid_params', 'The box is not inside the image');
+    this.recheck(command, signal);
+    const page = await this.landed(tab, grant);
+    const record = this.captures.get(tab.tabId);
+    const current = (at: { url: string }): boolean => {
+      const age = record ? this.now() - record.capturedAt : -1;
+      return (
+        record !== undefined &&
+        this.captures.get(tab.tabId) === record &&
+        record.id === captureId &&
+        record.grantId === grant.grant_id &&
+        record.agentId === command.agent_id &&
+        record.generation === tab.generation &&
+        record.origin === urlOrigin(at.url) &&
+        age >= 0 &&
+        age <= CAPTURE_TTL_MS
+      );
+    };
+    const refuse = (at: { url: string; title: string }, refusal: VisualRefusal): ActionResult['resolve_visual'] => ({
+      tab: tab.handle,
+      url: at.url,
+      title: at.title,
+      generation: tab.generation,
+      capture_id: captureId,
+      resolved: false,
+      refusal,
+      // A new snapshot gives refs to what has none yet; a new screenshot replaces a stale capture.
+      resnapshot: refusal === 'stale_capture' || refusal === 'no_target',
+    });
+    if (!record || !current(page)) return refuse(page, 'stale_capture');
+    const { image, source, pixelRatio, masks, view } = record.geometry;
+    const pixels = toImagePixels(box, image);
+    // What was blacked out was never seen: a box there cannot name anything.
+    if (touchesMask(pixels, masks)) return refuse(page, 'masked');
+    const located = await this.page(tab.tabId, { op: 'locate', origins: grant.origins, generation: record.generation, box: imageToCss(pixels, image, source, pixelRatio), view }, signal);
+    if (located.op !== 'locate') pageError(located);
+    // Paused, stopped, revoked, navigated or captured again while the element was looked up: nothing is named.
+    this.recheck(command, signal);
+    ensure(await this.deps.guard.checkTab(tab.handle, grant, true));
+    const after = await this.landed(tab, grant);
+    if (!current(after)) return refuse(after, 'stale_capture');
+    if (located.outcome !== 'resolved') return refuse(after, VISUAL_REFUSALS.includes(located.outcome) ? located.outcome : 'stale_capture');
+    const clip = (text: string, max: number) => Array.from(text).slice(0, max).join('');
+    return { tab: tab.handle, url: after.url, title: after.title, generation: tab.generation, capture_id: captureId, resolved: true, ref: located.ref, role: clip(located.role, 64), name: clip(located.name, VISUAL_NAME_MAX) };
   }
 
   /**
@@ -694,6 +804,8 @@ export class Executor {
   /** The tab started loading, changed address or finished loading: its document may be a new one, without the watcher. */
   pageChanged(tabId: number): void {
     this.watchedTabs.delete(tabId);
+    // A capture shows the document that was there before.
+    this.captures.drop(tabId);
   }
 
   private async tabInfo(tabId: number) {
@@ -701,6 +813,7 @@ export class Executor {
     if (!info) {
       this.deps.tabs.markClosed(tabId);
       this.watchedTabs.delete(tabId);
+      this.captures.drop(tabId);
       this.deps.onTabsChanged();
       throw new CommandError('tab_closed', 'The tab was closed');
     }

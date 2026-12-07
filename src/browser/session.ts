@@ -134,6 +134,8 @@ export class BrowserSession {
       screenshots: () => s.router.advancedAvailable && s.cdp.prefs.enabled,
       relayContract: () => s.relay.relayContract,
       webmcp: () => s.relay.webmcpContract,
+      visual: () => s.relay.visualContract,
+      captures: s.captures,
       indicator: s.panel.indicator,
       onActivity: (activity, running) => s.panel.onActivity(activity, running),
       onTabsChanged: () => s.persistTabs(),
@@ -297,6 +299,7 @@ export class BrowserSession {
     s.grants.live.clear();
     s.grants.own = [];
     s.tabs.clear();
+    s.captures.clear();
     s.tabsChanged();
     s.panel.broadcast();
     if (shared.length && live && liveReady) {
@@ -326,6 +329,7 @@ export class BrowserSession {
     s.runner.cancelWhere((command) => tabOf(command.params) === tab.handle, 'tab_closed');
     s.panel.forgetTab(tab.handle);
     void s.router.forget(tabId);
+    s.captures.drop(tabId);
     s.persistTabs();
     if (tab.shared) void s.shares.end(tab.grantId);
   }
