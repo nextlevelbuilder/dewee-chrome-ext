@@ -18,7 +18,10 @@
  *   redacted field by field blacked out; the boxes are measured before and after the capture and
  *   must agree, otherwise no image is returned.
  * - frames: in-process frames whose origin is in the grant are read and driven; out-of-process
- *   (cross-site) frames are left out and their elements cannot be targeted.
+ *   (cross-site) frames are left out and their elements cannot be targeted. A frame showing
+ *   `about:blank` or `srcdoc` has no origin of its own in the frame tree: it is neither read nor
+ *   driven, and only counts as part of the granted page when a key has no visible focus to go to
+ *   (see `holdsNoUnseenFocus`).
  */
 import { TYPED_VALUE_MAX } from '../../limits';
 import type { PressKey } from '../../protocol';
@@ -59,6 +62,10 @@ interface Frames {
   main: string;
   mainUrl: string;
   origins: Map<string, string | null>;
+  /** The frame each listed child frame sits in. */
+  parents: Map<string, string>;
+  /** Listed frames whose document is `about:blank` or `srcdoc`: they have no origin of their own here. */
+  blank: Set<string>;
 }
 
 /** The command running on a tab: its cancellation, and whether input already went out. */
@@ -113,6 +120,56 @@ export const FOCUS_MAY_BE_IN_FRAME =
 function ownsReadableFrame(info: DomInfo, frames: Frames, mainOrigin: string | null, origins: string[]): boolean {
   const origin = info.childFrame === undefined ? null : (frames.origins.get(info.childFrame) ?? null);
   return info.contentIndexed === true && origin !== null && origin === mainOrigin && origins.includes(origin);
+}
+
+/** URLs of a document that takes its origin from the page that put it there (HTML's origin inheritance), not from the URL. */
+const INHERITING_URLS = new Set(['about:blank', 'about:srcdoc']);
+/** Blank frames nested inside each other that are followed up to a frame with an origin of its own. */
+const MAX_BLANK_DEPTH = 16;
+
+/**
+ * The owner is an `<iframe>` or `<frame>` whose blank document is its parent's own. Not when it is
+ * sandboxed without `allow-same-origin` (the document then has an origin of its own), and not when
+ * its `src` names a page: a blank document takes the origin of whoever navigated the frame to it,
+ * so a frame that loaded another origin's page and went blank afterwards may still belong to that
+ * origin, which nothing read here can tell apart. `srcdoc` content always comes from the parent.
+ */
+function keepsParentOrigin(info: DomInfo): boolean {
+  if (info.tag !== 'IFRAME' && info.tag !== 'FRAME') return false;
+  const sandbox = info.attrs.get('sandbox');
+  if (sandbox !== undefined && !sandbox.toLowerCase().split(/\s+/).includes('allow-same-origin')) return false;
+  if (info.attrs.has('srcdoc')) return true;
+  const src = (info.attrs.get('src') ?? '').trim().toLowerCase();
+  return src === '' || src === 'about:blank' || src.startsWith('javascript:');
+}
+
+/**
+ * The owner holds an `about:blank` or `srcdoc` document that counts as the granted main page's
+ * own: Chrome returned the document here and lists its frame (same process), the owner neither
+ * sandboxes it into another origin nor names a page to load, and every frame above it up to the
+ * main one is either blank too or shows the main page's granted origin. A document that is missing (out of process), a frame
+ * the tree does not list, or any other URL without an origin (`data:`, `blob:`, other `about:`
+ * pages) does not.
+ */
+function ownsInheritedFrame(info: DomInfo, frames: Frames, mainOrigin: string | null, origins: string[]): boolean {
+  if (info.contentIndexed !== true || info.childFrame === undefined || !frames.blank.has(info.childFrame) || !keepsParentOrigin(info)) return false;
+  let frame = frames.parents.get(info.childFrame);
+  for (let depth = 0; frame !== undefined && depth < MAX_BLANK_DEPTH; depth += 1) {
+    if (!frames.blank.has(frame)) {
+      const origin = frames.origins.get(frame) ?? null;
+      return origin !== null && origin === mainOrigin && origins.includes(origin);
+    }
+    frame = frames.parents.get(frame);
+  }
+  return false;
+}
+
+/**
+ * Focus cannot sit unseen in the frame this owner holds: its document is one this session reads,
+ * and it is the granted main page's own, by its URL or (blank and `srcdoc` frames) by inheritance.
+ */
+function holdsNoUnseenFocus(info: DomInfo, frames: Frames, mainOrigin: string | null, origins: string[]): boolean {
+  return ownsReadableFrame(info, frames, mainOrigin, origins) || ownsInheritedFrame(info, frames, mainOrigin, origins);
 }
 
 const fail = (code: DriverErrorCode): DriverResponse => ({ ok: false, code });
@@ -335,12 +392,19 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   private async frames(tabId: number): Promise<Frames> {
     const { frameTree } = await this.send<{ frameTree: FrameTreeNode }>(tabId, 'Page.getFrameTree');
     const origins = new Map<string, string | null>();
-    const visit = (node: FrameTreeNode) => {
+    const parents = new Map<string, string>();
+    const blank = new Set<string>();
+    const visit = (node: FrameTreeNode, parent?: string) => {
       origins.set(node.frame.id, urlOrigin(node.frame.url));
-      for (const child of node.childFrames ?? []) visit(child);
+      if (parent !== undefined) {
+        parents.set(node.frame.id, parent);
+        // Only a child frame inherits; a blank main page has no granted origin at all.
+        if (INHERITING_URLS.has(node.frame.url)) blank.add(node.frame.id);
+      }
+      for (const child of node.childFrames ?? []) visit(child, node.frame.id);
     };
     visit(frameTree);
-    return { main: frameTree.frame.id, mainUrl: frameTree.frame.url + (frameTree.frame.urlFragment ?? ''), origins };
+    return { main: frameTree.frame.id, mainUrl: frameTree.frame.url + (frameTree.frame.urlFragment ?? ''), origins, parents, blank };
   }
 
   private async document(tabId: number, mainFrame: string): Promise<Map<number, DomInfo>> {
@@ -573,18 +637,23 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     // does not mark the page itself focused, though a focused element is still marked. It also
     // shows nothing when focus is inside an out-of-process frame: such frames are missing from the frame tree and their trees cannot be read from here. The
     // DOM (closed shadow roots included) lists every frame owner, so the key goes to the main
-    // document only when each one holds a same-process, same-origin, granted document.
+    // document only when each one holds a same-process, same-origin, granted document. A blank or
+    // `srcdoc` frame (an editor's iframe, an empty ad slot) is treated as same-origin with the frame
+    // it sits in, as HTML has it inherit that origin.
     if (!this.framesAllReadable(await this.document(tabId, frames.main), frames, origins)) {
       throw new CdpFailure('origin_not_granted', false, '', FOCUS_MAY_BE_IN_FRAME);
     }
     return { frame: frames.main };
   }
 
-  /** Every frame owner on the page holds a document this session reads, same-origin with the granted main page. */
+  /**
+   * Every frame owner on the page holds a document this session reads, same-origin with the granted
+   * main page (blank and `srcdoc` frames through the frames they sit in).
+   */
   private framesAllReadable(dom: Map<number, DomInfo>, frames: Frames, origins: string[]): boolean {
     const mainOrigin = frames.origins.get(frames.main) ?? null;
     for (const info of dom.values()) {
-      if (isFrameOwner(info) && !ownsReadableFrame(info, frames, mainOrigin, origins)) return false;
+      if (isFrameOwner(info) && !holdsNoUnseenFocus(info, frames, mainOrigin, origins)) return false;
     }
     return true;
   }

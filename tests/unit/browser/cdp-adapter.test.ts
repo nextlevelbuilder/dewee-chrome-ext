@@ -22,7 +22,24 @@ const ax = (nodeId: string, role: string, name: string, backend?: number, extra:
   ...extra,
 });
 
+/** One more `<iframe>` on the page. Frame `Xn` is owned by node 200+n; its document, root element and body are 300+n, 400+n and 500+n. */
+interface ExtraFrame {
+  url: string;
+  /** The frame it sits in: the main one (`F1`, the default), the coupons frame (`F2`) or an earlier extra frame (`X0`, ...). */
+  within?: string;
+  /** Attributes of the owner element. */
+  attrs?: string[];
+  /** The owner element (an `<iframe>` by default). */
+  tag?: string;
+  /** Chrome returns no document for it (as for an out-of-process frame, which the frame tree does not list either). */
+  noDocument?: boolean;
+  /** `Page.getFrameTree` does not list it. */
+  unlisted?: boolean;
+}
+
 interface PageOptions {
+  /** Frames besides the coupons frame and the ad. */
+  extra?: ExtraFrame[];
   /** A web component with a password field in a closed shadow root, and a password field in the same-site frame. */
   secrets?: boolean;
   /** The same-site frame runs out of process: Chrome returns no document for it. */
@@ -52,7 +69,38 @@ function page(options: PageOptions = {}) {
   /** What the message editor (node 28) holds, as text nodes below it. */
   const editor = { text: '' };
   const frames = { main: `${ORIGIN}/cart`, inner: `${ORIGIN}/frame`, ads: `${ADS}/banner` };
-  const innerChildren = [el(21, 'BUTTON'), ...(options.secrets ? [el(22, 'INPUT', ['type', 'password', 'name', 'pin'])] : [])];
+  const extra = (options.extra ?? []).map((frame, n) => ({ ...frame, id: `X${n}`, n, within: frame.within ?? 'F1' }));
+  /** The owner elements of the extra frames that sit in `frame`, each with the document Chrome returns for it. */
+  const extraOwners = (frame: string): DomNode[] =>
+    extra
+      .filter((x) => x.within === frame)
+      .map((x) =>
+        el(200 + x.n, x.tag ?? 'IFRAME', x.attrs ?? [], {
+          frameId: x.id,
+          ...(x.noDocument
+            ? {}
+            : {
+                contentDocument: {
+                  nodeId: 300 + x.n,
+                  backendNodeId: 300 + x.n,
+                  nodeType: 9,
+                  nodeName: '#document',
+                  // Like every document's root element, it carries the id of the frame it is in.
+                  children: [el(400 + x.n, 'HTML', [], { frameId: x.id, children: [el(500 + x.n, 'BODY', ['contenteditable', 'true'], { children: extraOwners(x.id) })] })],
+                },
+              }),
+        }),
+      );
+  /** The listed frames inside `frame`, as `Page.getFrameTree` nests them. */
+  const extraTree = (frame: string): Array<{ frame: { id: string; url: string }; childFrames: unknown[] }> =>
+    extra.filter((x) => x.within === frame && !x.unlisted).map((x) => ({ frame: { id: x.id, url: x.url }, childFrames: extraTree(x.id) }));
+  /** The accessibility tree of an extra frame: its document and its editable body. */
+  const extraAx = (frameId: string): { root: number; nodes: AXNode[] } | undefined => {
+    const x = extra.find((frame) => frame.id === frameId && !frame.unlisted);
+    if (!x) return undefined;
+    return { root: 300 + x.n, nodes: [ax(`x${x.n}`, 'RootWebArea', '', 300 + x.n, { childIds: [`b${x.n}`] }), ax(`b${x.n}`, 'generic', 'Draft', 500 + x.n, { parentId: `x${x.n}` })] };
+  };
+  const innerChildren = [el(21, 'BUTTON'), ...(options.secrets ? [el(22, 'INPUT', ['type', 'password', 'name', 'pin'])] : []), ...extraOwners('F2')];
   const extraPasswords = Array.from({ length: options.passwords ?? 0 }, (_, i) => el(1000 + i, 'INPUT', ['type', 'password']));
   const adPlacement = options.ad ?? 'iframe';
   const adFrame = () => el(9, 'IFRAME', ['title', 'Ad'], { frameId: 'F3' });
@@ -77,7 +125,9 @@ function page(options: PageOptions = {}) {
     nodeType: 9,
     nodeName: '#document',
     children: [
+      // Chrome sets the frame id on a document's root element too, not only on frame owners.
       el(2, 'HTML', [], {
+        frameId: 'F1',
         children: [
           el(3, 'BODY', [], {
             children: [
@@ -91,6 +141,7 @@ function page(options: PageOptions = {}) {
                 ...(options.innerOutOfProcess ? {} : { contentDocument: { nodeId: 20, backendNodeId: 20, nodeType: 9, nodeName: '#document', children: innerChildren } }),
               }),
               ...ad(),
+              ...extraOwners('F1'),
               ...(options.secrets ? [el(12, 'SECRET-BOX', [], { shadowRoots: [{ nodeId: 13, backendNodeId: 13, nodeType: 11, nodeName: '#document-fragment', children: [el(14, 'INPUT', ['type', 'password'])] }] })] : []),
               ...extraPasswords,
               ...(options.widgets
@@ -134,7 +185,7 @@ function page(options: PageOptions = {}) {
     ax('101', 'button', 'Apply coupon', 21, { parentId: '100' }),
     ...(options.secrets ? [ax('102', 'textbox', 'PIN', 22, { parentId: '100' })] : []),
   ];
-  return { frames, dom, main, inner, editor };
+  return { frames, dom, main, inner, editor, extraTree, extraAx };
 }
 
 /**
@@ -182,14 +233,18 @@ function setup(options: SetupOptions = {}) {
           frameTree: {
             frame: { id: 'F1', url: p.frames.main },
             // The out-of-process ad frame is never listed here.
-            childFrames: [{ frame: { id: 'F2', url: p.frames.inner } }],
+            childFrames: [{ frame: { id: 'F2', url: p.frames.inner }, childFrames: p.extraTree('F2') }, ...p.extraTree('F1')],
           },
         };
       case 'DOM.getDocument':
         return { root: p.dom() };
       case 'Accessibility.getFullAXTree':
         if (params.frameId === 'F2') return { nodes: withFocus(p.inner, 20) };
-        if (params.frameId !== undefined) throw new Error('Frame with the given id was not found.');
+        if (params.frameId !== undefined) {
+          const frame = p.extraAx(params.frameId as string);
+          if (!frame) throw new Error('Frame with the given id was not found.');
+          return { nodes: withFocus(frame.nodes, frame.root) };
+        }
         return { nodes: withFocus(p.main, 1) };
       case 'Accessibility.getPartialAXTree': {
         const inMain = p.main.find((n) => n.backendDOMNodeId === params.backendNodeId);
@@ -558,6 +613,78 @@ describe('CdpAdapter: click, type and press', () => {
     const granted = setup({ focus: 'none' });
     await expect(granted.adapter.run(1, { op: 'press', origins: [ORIGIN, ADS], key: 'Tab' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', message: FOCUS_MAY_BE_IN_FRAME });
     expect([...outOfProcess.inputs(), ...granted.inputs()]).toEqual([]);
+  });
+
+  it.each<[string, ExtraFrame[]]>([
+    ['a blank frame', [{ url: 'about:blank' }]],
+    ['a srcdoc frame', [{ url: 'about:srcdoc', attrs: ['srcdoc', '<p>Preview</p>'] }]],
+    ['a blank frame inside a granted same-site frame', [{ url: 'about:blank', within: 'F2' }]],
+    ['a blank frame inside a blank frame', [{ url: 'about:blank' }, { url: 'about:srcdoc', within: 'X0' }]],
+    ['a sandboxed blank frame that keeps its origin', [{ url: 'about:blank', attrs: ['sandbox', 'allow-scripts ALLOW-SAME-ORIGIN'] }]],
+    ['an editor frame whose src is a script URL or blank', [{ url: 'about:blank', attrs: ['src', 'javascript:void(0)'] }, { url: 'about:blank', attrs: ['src', ' About:Blank '] }, { url: 'about:blank', attrs: ['src', ''] }]],
+  ])('sends keys to the main document of a background tab with %s, which takes the origin of the frame it sits in', async (_name, extra) => {
+    const t = setup({ focus: 'none', ad: 'none', extra });
+    await expect(t.adapter.run(1, { op: 'press', origins, key: 'PageDown' })).resolves.toEqual({ ok: true, op: 'press' });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['rawKeyDown', 'keyUp']);
+    // Each of them was looked at for focus first.
+    expect(t.sent.filter((s) => s.method === 'Accessibility.getFullAXTree').map((s) => s.params?.frameId)).toEqual([undefined, 'F2', ...extra.map((_, n) => `X${n}`)]);
+  });
+
+  it.each<[string, ExtraFrame[], PageOptions]>([
+    ['that runs out of process: neither listed nor returned', [{ url: 'about:blank', noDocument: true, unlisted: true }], {}],
+    ['whose document Chrome did not return, though the frame is listed', [{ url: 'about:blank', noDocument: true }], {}],
+    ['the frame tree does not list', [{ url: 'about:blank', unlisted: true }], {}],
+    ['sandboxed into an origin of its own', [{ url: 'about:srcdoc', attrs: ['sandbox', 'allow-scripts'] }], {}],
+    ['sandboxed with no permissions at all', [{ url: 'about:blank', attrs: ['sandbox', ''] }], {}],
+    ['inside a frame sandboxed into an origin of its own', [{ url: 'about:blank', attrs: ['sandbox', ''] }, { url: 'about:blank', within: 'X0' }], {}],
+    ['inside a frame whose document Chrome did not return', [{ url: 'about:blank', within: 'F2' }], { innerOutOfProcess: true }],
+    ['next to a cross-site frame', [{ url: 'about:blank' }], { ad: 'iframe' }],
+    ['whose owner names a page it may have loaded before going blank', [{ url: 'about:blank', attrs: ['src', `${ADS}/banner`] }], {}],
+    ['whose owner names a page of the granted site', [{ url: 'about:blank', attrs: ['src', '/frame'] }], {}],
+    ['held by an <object>', [{ url: 'about:blank', tag: 'OBJECT' }], {}],
+  ])('sends no key to a background tab with a blank frame %s', async (_name, extra, options) => {
+    const t = setup({ focus: 'none', ad: 'none', extra, ...options });
+    await expect(t.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', message: FOCUS_MAY_BE_IN_FRAME });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it.each([
+    ['a data: document', 'data:text/html,<p>hi</p>'],
+    ['a blob: document', `blob:${ORIGIN}/6b1f3c9e`],
+    ['another about: page', 'about:error'],
+    ['a blank URL with a query', 'about:blank?next'],
+  ])('sends no key to a background tab with a frame holding %s: only about:blank and srcdoc inherit', async (_name, url) => {
+    const t = setup({ focus: 'none', ad: 'none', extra: [{ url }] });
+    await expect(t.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', message: FOCUS_MAY_BE_IN_FRAME });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('sends no key to a background tab with a blank frame below a frame that shows another site, or below one that is not the granted main origin', async () => {
+    // The frame the blank one sits in left the grant.
+    const swapped = setup({ focus: 'none', ad: 'none', extra: [{ url: 'about:blank', within: 'F2' }] });
+    swapped.frames.inner = `${ADS}/swapped`;
+    await expect(swapped.adapter.run(1, { op: 'press', origins, key: 'Tab' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', message: FOCUS_MAY_BE_IN_FRAME });
+    // Granting that site too does not help: only the main page's own origin counts.
+    await expect(swapped.adapter.run(1, { op: 'press', origins: [ORIGIN, ADS], key: 'Tab' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', message: FOCUS_MAY_BE_IN_FRAME });
+    expect(swapped.inputs()).toEqual([]);
+  });
+
+  it('still sends no key while focus shows inside a blank frame, and neither reads nor shows that frame', async () => {
+    // Focus on the editable body of the blank frame (node 500): the frame has no granted origin of its own.
+    const focused = setup({ focus: 500, ad: 'none', extra: [{ url: 'about:blank' }] });
+    await expect(focused.adapter.run(1, { op: 'press', origins, key: 'Backspace' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(focused.inputs()).toEqual([]);
+
+    // The snapshot leaves the blank frame out, as before.
+    const t = setup({ ad: 'none', extra: [{ url: 'about:blank' }] });
+    const result = await snapshot(t);
+    expect(result.text).not.toContain('Draft');
+    expect(t.sent.filter((s) => s.method === 'Accessibility.getFullAXTree').map((s) => s.params?.frameId)).toEqual([undefined, 'F2']);
+
+    // A screenshot blacks the blank frame (node 200) out whole, next to the password field (node 6).
+    await expect(t.adapter.run(1, { op: 'screenshot', origins })).resolves.toMatchObject({ ok: true, op: 'screenshot' });
+    const measured = new Set(t.sent.filter((s) => s.method === 'DOM.getContentQuads').map((s) => s.params?.backendNodeId));
+    expect([...measured].sort((a, b) => Number(a) - Number(b))).toEqual([6, 200]);
   });
 
   it('sends no key when a listed frame could not be read', async () => {

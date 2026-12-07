@@ -389,6 +389,21 @@ export async function startPageServer(): Promise<{ port: number; stop(): Promise
       '<iframe title="Hidden other site" src="http://localhost:${port}/foreign" width="400" height="120"></iframe>';
   </script>
 </body></html>`;
+  // `/blank-editor` holds frames with no origin of their own, as rich-text editors and empty ad
+  // slots do: a blank frame made editable through the DOM (never `document.write`, which would
+  // give it the page's URL) and a `srcdoc` one. The page records every key it receives in `data-keys`.
+  const blankEditor = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E Blank Editor</title></head>
+<body onkeydown="this.dataset.keys = (this.dataset.keys || '') + event.key + ' '">
+  <h1>Editor</h1>
+  <iframe title="Editor" width="400" height="120"></iframe>
+  <iframe title="Preview" srcdoc="&lt;p&gt;Preview text e2e&lt;/p&gt;" width="400" height="120"></iframe>
+  <script>
+    const editor = document.querySelector('iframe[title="Editor"]').contentDocument;
+    editor.designMode = 'on';
+    editor.body.appendChild(editor.createTextNode('Draft text e2e'));
+  </script>
+</body></html>`;
   // `/slow` has a button whose mousedown handler keeps the page busy longer than one debugger
   // command may wait, so the input reaches the page but its outcome is never confirmed.
   const slow = `<!doctype html>
@@ -405,6 +420,7 @@ export async function startPageServer(): Promise<{ port: number; stop(): Promise
     if (req.url === '/inner') return void html(inner);
     if (req.url === '/foreign') return void html(foreign);
     if (req.url === '/shadow-frame') return void html(shadowFrame(port));
+    if (req.url === '/blank-editor') return void html(blankEditor);
     if (req.url === '/slow') return void html(slow);
     html(page);
   });

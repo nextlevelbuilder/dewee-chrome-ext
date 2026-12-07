@@ -43,7 +43,10 @@ export interface DomNode {
   children?: DomNode[];
   contentDocument?: DomNode;
   shadowRoots?: DomNode[];
-  /** Set on frame owner elements (`<iframe>`). */
+  /**
+   * On a frame owner element (`<iframe>`): the frame it holds. Chrome also sets it on the root
+   * element of every document (`<html>`), where it is the frame that document is in.
+   */
   frameId?: string;
 }
 
@@ -101,24 +104,27 @@ export function property(node: Pick<AXNode, 'properties'>, name: string): unknow
 /** Indexes every DOM node by backend id with its tag, attributes, parent and frame. */
 export function indexDom(root: DomNode, mainFrame: string): Map<number, DomInfo> {
   const index = new Map<number, DomInfo>();
-  const visit = (node: DomNode, parent: number | undefined, frame: string) => {
+  const visit = (node: DomNode, parent: number | undefined, frame: string, documentChild: boolean) => {
     const attrs = new Map<string, string>();
     const list = node.attributes ?? [];
     for (let i = 0; i + 1 < list.length; i += 2) attrs.set((list[i] as string).toLowerCase(), list[i + 1] as string);
-    const owner = node.nodeType === 1 && (node.frameId !== undefined || node.contentDocument !== undefined);
+    // A document's root element carries the id of the frame it is in: it holds no frame. Any other
+    // frame id on an element (one that differs, or sits deeper in the document) is a frame it holds.
+    const held = node.nodeType === 1 && !(documentChild && node.frameId === frame) ? node.frameId : undefined;
+    const owner = node.nodeType === 1 && (held !== undefined || node.contentDocument !== undefined);
     index.set(node.backendNodeId, {
       tag: node.nodeName.toUpperCase(),
       attrs,
       parent,
       frame,
-      childFrame: node.frameId && node.nodeType === 1 ? node.frameId : undefined,
+      childFrame: held || undefined,
       ...(owner ? { contentIndexed: node.contentDocument !== undefined } : {}),
     });
-    for (const child of node.children ?? []) visit(child, node.backendNodeId, frame);
-    for (const shadow of node.shadowRoots ?? []) visit(shadow, node.backendNodeId, frame);
-    if (node.contentDocument) visit(node.contentDocument, node.backendNodeId, node.frameId ?? frame);
+    for (const child of node.children ?? []) visit(child, node.backendNodeId, frame, node.nodeType === 9);
+    for (const shadow of node.shadowRoots ?? []) visit(shadow, node.backendNodeId, frame, false);
+    if (node.contentDocument) visit(node.contentDocument, node.backendNodeId, node.frameId ?? frame, false);
   };
-  visit(root, undefined, mainFrame);
+  visit(root, undefined, mainFrame, false);
   for (const [backend, hints] of collectFieldHints(root)) {
     const info = index.get(backend);
     if (info) info.hints = hints;
