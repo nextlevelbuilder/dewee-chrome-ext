@@ -175,8 +175,14 @@ result without it (`internal`). Only `http:` and `https:` pages are driven. Ever
 other scheme (`chrome://`, `chrome-extension://`, `file:`, `data:`, `javascript:`,
 every `about:` page including `about:blank`), a URL with credentials, and the
 Chrome Web Store (`chromewebstore.google.com`, `chrome.google.com/webstore`) are
-always refused (`restricted_page`). A tab is opened directly on the granted URL,
-never on a blank page first.
+always refused (`restricted_page`). For `open`, the extension
+creates the tab blank, waits until Chrome holds the rules that keep that tab inside the grant, and
+only then navigates it to the granted URL; the blank page is never read or driven (`about:blank` is always refused) and is never a
+command's result, and a
+tab that cannot be protected is closed (`internal`). While an agent may act in a tab, Chrome blocks
+every document load (top frame and frames) outside the grant before the request is sent, so a
+redirect that leaves the grant never reaches the other site; the command still answers
+`origin_not_granted`. See [ADR-004](adr/adr-004-block-off-grant-navigation.md).
 
 WebMCP actions run strictly in the top-level document's default **isolated content-script world**
 (`chrome.scripting.executeScript` with `frameIds: [0]`, after `lockLocalStorage()`; the bundled

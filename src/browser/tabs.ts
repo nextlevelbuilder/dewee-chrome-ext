@@ -35,6 +35,8 @@ export class TabRegistry {
   private next = 1;
   private readonly tabs = new Map<string, OwnedTab>();
   private readonly leases = new Set<string>();
+  /** Leased tabs whose command can send input or navigate. */
+  private readonly acting = new Set<string>();
   private readonly heldUntil = new Map<number, number>();
 
   add(tabId: number, grantId: string, agentId: string, options: { handle?: string; shared?: boolean } = {}): OwnedTab {
@@ -83,7 +85,7 @@ export class TabRegistry {
     const tab = this.byTabId(tabId);
     if (!tab) return undefined;
     tab.closed = true;
-    this.leases.delete(tab.handle);
+    this.release(tab.handle);
     this.heldUntil.delete(tabId);
     const closed = [...this.tabs.values()].filter((t) => t.closed);
     for (const old of closed.slice(0, Math.max(0, closed.length - MAX_CLOSED_KEPT))) this.tabs.delete(old.handle);
@@ -101,7 +103,7 @@ export class TabRegistry {
     const released = [...this.tabs.values()].filter((tab) => tab.grantId === grantId);
     for (const tab of released) {
       this.tabs.delete(tab.handle);
-      this.leases.delete(tab.handle);
+      this.release(tab.handle);
     }
     return released;
   }
@@ -115,18 +117,29 @@ export class TabRegistry {
   clear(): void {
     this.tabs.clear();
     this.leases.clear();
+    this.acting.clear();
     this.heldUntil.clear();
   }
 
-  /** Single writer per tab: false when another command holds the tab. */
-  lease(handle: string): boolean {
+  /**
+   * Single writer per tab: false when another command holds the tab. `acts` marks a command that
+   * can send input or navigate, as opposed to one that only reads.
+   */
+  lease(handle: string, acts = false): boolean {
     if (this.leases.has(handle)) return false;
     this.leases.add(handle);
+    if (acts) this.acting.add(handle);
     return true;
   }
 
   release(handle: string): void {
     this.leases.delete(handle);
+    this.acting.delete(handle);
+  }
+
+  /** A command that can send input or navigate holds the tab right now. */
+  isActing(handle: string): boolean {
+    return this.acting.has(handle);
   }
 
   noteUserInput(tabId: number, now: number): OwnedTab | undefined {

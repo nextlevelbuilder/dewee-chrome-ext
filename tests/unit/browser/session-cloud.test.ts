@@ -327,6 +327,13 @@ describe('BrowserSession on Dewee Cloud', () => {
       expect(t.session.state().tabs).toEqual([]);
     });
 
+    it('leaves the shared tab, which is the person\'s own, unfenced while no command acts in it', async () => {
+      const { t } = await shared();
+      expect(t.session.state().shares).toHaveLength(1);
+      await flush();
+      expect(await fakeBrowser.declarativeNetRequest.getSessionRules()).toEqual([]);
+    });
+
     it('keeps the share for the same agent and refuses another agent on the same tab', async () => {
       const { t } = await shared();
       await expect(t.session.handleRequest({ type: 'browser.share.start', tabId: TAB, agentId: AGENT_ID, agentName: 'Researcher' })).resolves.toEqual({ ok: true });

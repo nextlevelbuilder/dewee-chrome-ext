@@ -1,5 +1,6 @@
 // Checks what a build actually contains, after `pnpm build`, `pnpm build:advanced` or
-// `pnpm zip:store`: the permissions and key in the manifest, that the debugger code is in the
+// `pnpm zip:store`: the permissions and key in the manifest (the request-rules permission for the
+// navigation fence and nothing wider), that the debugger code is in the
 // Advanced bundle and nowhere in the others, and that the isolated page scripts are bundled files.
 // Usage: node scripts/verify-build.mjs <standard|advanced|store> [...]
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -11,6 +12,8 @@ const builds = {
   store: { dir: '.output-store/chrome-mv3', debuggerCode: false, key: false },
 };
 const pinned = JSON.parse(readFileSync('extension-public-key.json', 'utf8')).key;
+// Permissions no build may carry: each would let the extension see or change more than it needs.
+const FORBIDDEN_PERMISSIONS = ['declarativeNetRequestWithHostAccess', 'declarativeNetRequestFeedback', 'webRequest', 'webRequestBlocking', 'webNavigation', 'tabs', 'history', 'cookies'];
 // What only the debugger adapter contains: the API itself and two methods of its fixed CDP list.
 const DEBUGGER_MARKERS = ['chrome.debugger', 'Accessibility.getFullAXTree', 'Page.captureScreenshot'];
 const PAGE_SCRIPTS = ['page-runtime.js', 'webmcp-runtime.js', 'page-context-runtime.js'];
@@ -26,6 +29,10 @@ function verify(name) {
   const permissions = manifest.permissions ?? [];
 
   expect(permissions.includes('debugger') === build.debuggerCode, `the manifest ${build.debuggerCode ? 'lacks' : 'has'} the debugger permission`);
+  // The navigation fence on agent tabs (src/browser/navigation-fence.ts): session rules only, no rule files.
+  expect(permissions.includes('declarativeNetRequest'), 'the manifest lacks the declarativeNetRequest permission');
+  expect(manifest.declarative_net_request === undefined, 'the manifest ships static request rules');
+  for (const permission of FORBIDDEN_PERMISSIONS) expect(![...permissions, ...(manifest.optional_permissions ?? [])].includes(permission), `the manifest asks for ${permission}`);
   expect(build.key ? manifest.key === pinned : manifest.key === undefined, build.key ? 'the manifest key is not the pinned key' : 'the manifest has a key');
   expect(!JSON.stringify(manifest).includes('<all_urls>'), 'the manifest asks for <all_urls>');
   expect(manifest.host_permissions === undefined, 'the manifest has required host permissions');

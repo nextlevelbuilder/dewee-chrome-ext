@@ -128,7 +128,7 @@ export class GrantStore {
       // A shared tab is given back to the person when its time is up.
       for (const grantId of expired) if (this.live.get(grantId)?.tab) this.drop(grantId);
       for (const tab of this.s.tabs.all()) if (expired.has(tab.grantId)) void this.s.router.forget(tab.tabId);
-      this.s.panel.markTabs();
+      this.s.tabsChanged();
       this.s.panel.broadcast();
     }
     this.scheduleExpiry();

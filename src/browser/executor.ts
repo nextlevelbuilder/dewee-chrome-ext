@@ -9,7 +9,7 @@ import { MAX_SCREENSHOT_BYTES, type DriverRequest, type DriverResponse } from '.
 import { approvalPreview, type ApprovalBroker, type ApprovalRequest } from './approvals';
 import type { BrowserApi } from './chrome-api';
 import { isHighRiskName, isRestrictedUrl, LocalGuard, urlOrigin, type ControlState, type GuardResult } from './policy';
-import { SNAPSHOT_DEFAULT_CHARS, usesRelayV2, type ActionResult, type BrowserCommand, type BrowserErrorCode, type Grant, type ReturnSnapshotMode, type SnapshotMode } from './protocol';
+import { ACTION_CLASS, SNAPSHOT_DEFAULT_CHARS, usesRelayV2, type ActionResult, type BrowserCommand, type BrowserErrorCode, type Grant, type ReturnSnapshotMode, type SnapshotMode } from './protocol';
 import type { OwnedTab, TabRegistry } from './tabs';
 import { redactWebMcpArgsPreview } from './webmcp';
 
@@ -39,8 +39,17 @@ export interface Activity {
   tab?: string;
 }
 
+/** Keeps document loads in an agent's tab inside its grant (see navigation-fence.ts). */
+export interface TabFence {
+  /** Resolves only once Chrome holds the rules that keep this tab inside these origins. */
+  hold(tabId: number, origins: readonly string[]): Promise<void>;
+  /** A command stopped acting in a tab: the rules follow (a shared tab is let go). */
+  settle(): void;
+}
+
 export interface ExecutorDeps {
   api: BrowserApi;
+  fence: TabFence;
   tabs: TabRegistry;
   guard: LocalGuard;
   approvals: ApprovalBroker;
@@ -59,6 +68,8 @@ export interface ExecutorDeps {
 }
 
 const LOAD_TIMEOUT_MS = 30_000;
+/** How long a tab the extension just created blank is given to go idle before it is navigated. */
+const BLANK_TAB_TIMEOUT_MS = 2_000;
 /** How long a navigation the extension asked for (`open`, `navigate`) is given to show up as loading. */
 const NAVIGATION_GRACE_MS = 100;
 /** How long a click or a submit is given to start a navigation before the command answers. */
@@ -199,10 +210,9 @@ export class Executor {
       ensure(await guard.checkUrl(command.params.url, grant));
       this.recheck(command, signal);
       context.sideEffect = true;
-      const tabId = await this.deps.api.createTab(command.params.url);
-      const load = this.loadWatch(tabId);
+      // The tab starts blank: a tab created at the URL would send its request before any rule could name it.
+      const tabId = await this.deps.api.createTab();
       if (signal.aborted) {
-        load.stop();
         // Cancelled while Chrome created the tab (Stop, revoke, a profile switch): never hand it to the agent.
         await this.deps.api.removeTab(tabId).catch(() => undefined);
         throw new CommandError('cancelled');
@@ -211,14 +221,33 @@ export class Executor {
       activity.tab = owned.handle;
       this.deps.onActivity(activity, true);
       this.deps.onTabsChanged();
+      // The tab this command opened is closed, not left to the agent, when it cannot be used.
+      const discard = async () => {
+        await this.deps.api.removeTab(tabId).catch(() => undefined);
+        tabs.markClosed(tabId);
+        this.deps.onTabsChanged();
+      };
+      let load: LoadWatch;
+      try {
+        // Idle first, so the blank page's own load is not taken for the navigation below.
+        await this.waitForLoad(this.loadWatch(tabId), tabId, signal, BLANK_TAB_TIMEOUT_MS, 0);
+        await this.fenced(tabId, grant);
+        this.recheck(command, signal);
+        load = this.loadWatch(tabId);
+        await this.deps.api.updateTab(tabId, command.params.url).catch((error: unknown) => {
+          load.stop();
+          throw error;
+        });
+      } catch (error) {
+        await discard();
+        throw error;
+      }
       await this.waitForLoad(load, tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), NAVIGATION_GRACE_MS);
       const info = await this.tabInfo(tabId);
       const landed = await guard.checkUrl(info.url, grant);
       if (!landed.ok) {
-        // A redirect left the grant: close the tab this command opened instead of leaving it to the agent.
-        await this.deps.api.removeTab(tabId).catch(() => undefined);
-        tabs.markClosed(tabId);
-        this.deps.onTabsChanged();
+        // The page is not in the grant (Chrome blocked a redirect that left it, or the site is gone).
+        await discard();
         throw new CommandError(landed.code, landed.message);
       }
       await this.watch(owned, grant);
@@ -232,8 +261,11 @@ export class Executor {
     const target = await guard.checkTab(handle, grant, needsPage);
     ensure(target);
     const tab = target.tab as OwnedTab;
-    if (!tabs.lease(handle)) throw new CommandError('busy', 'Another command is using this tab');
+    // A command that can send input or navigate runs only with the tab fenced to its grant.
+    const acts = ACTION_CLASS[command.action] === 'interact' && command.action !== 'close';
+    if (!tabs.lease(handle, acts)) throw new CommandError('busy', 'Another command is using this tab');
     try {
+      if (acts) await this.fenced(tab.tabId, grant);
       activity.domain = hostOf((await this.deps.api.getTab(tab.tabId))?.url);
       activity.tab = handle;
       this.deps.onActivity(activity, true);
@@ -242,7 +274,15 @@ export class Executor {
       // The debugger (Advanced) is held only while a command runs on the tab.
       await Promise.resolve(this.deps.api.release?.(tab.tabId)).catch(() => undefined);
       tabs.release(handle);
+      if (acts) this.deps.fence.settle();
     }
+  }
+
+  /** Nothing is navigated or sent to a tab Chrome does not hold inside the grant. */
+  private async fenced(tabId: number, grant: Grant): Promise<void> {
+    await this.deps.fence.hold(tabId, grant.origins).catch(() => {
+      throw new CommandError('internal', 'The tab could not be kept inside its grant');
+    });
   }
 
   private async onTab(command: Exclude<BrowserCommand, { action: 'tabs' | 'open' }>, grant: Grant, tab: OwnedTab, signal: AbortSignal, context: ExecutionContext): Promise<ActionResult[BrowserCommand['action']]> {

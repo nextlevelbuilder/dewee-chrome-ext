@@ -15,7 +15,8 @@ import type { CloudRelayApi } from '../cloud-relay';
 import type { CommandRunner } from '../command-runner';
 import type { AdvancedEngine, EngineRouter } from '../engine-router';
 import type { PanelState } from '../panel-state';
-import type { LocalGuard } from '../policy';
+import { NavigationFence, chromeFenceApi, type FenceApi, type FencedTabs } from '../navigation-fence';
+import { grantExpired, type LocalGuard } from '../policy';
 import type { ActionApi } from '../tab-marker';
 import type { PresenceApi } from '../tab-presence';
 import { TabRegistry } from '../tabs';
@@ -60,6 +61,8 @@ export interface SessionDeps {
   action?: ActionApi | null;
   /** Tab group and in-page frame for agent-controlled tabs; null shows neither. */
   presence?: PresenceApi | null;
+  /** Chrome's request rules, for the navigation fence on agent-controlled tabs. */
+  fence?: FenceApi;
   /** Brings a controlled tab to the front when the person asks for it in the panel. */
   focusTab?(tabId: number): Promise<void>;
   createSocket?: SocketFactory;
@@ -128,6 +131,7 @@ export class SessionContext {
   device: z.infer<typeof deviceRecord> | null = null;
   locale: LocalePref = 'auto';
   readonly tabs = new TabRegistry();
+  readonly fence: NavigationFence;
 
   // Built once by `BrowserSession`, before anything can call into them.
   router!: EngineRouter;
@@ -146,10 +150,41 @@ export class SessionContext {
   constructor(
     readonly deps: SessionDeps,
     readonly now: () => number,
-  ) {}
+  ) {
+    this.fence = new NavigationFence(deps.fence ?? chromeFenceApi, () => this.fencedTabs());
+  }
+
+  /**
+   * The tabs Chrome must keep inside their grant right now: every tab an agent may act in. A tab
+   * the agent opened is fenced for as long as its grant is live and control is active. A shared tab
+   * is the person's own, so it is fenced only while a command that can send input or navigate runs
+   * in it. Paused or stopped, no agent acts and the person can go anywhere.
+   */
+  fencedTabs(): FencedTabs {
+    const fenced = new Map<number, readonly string[]>();
+    if (this.control.state !== 'active') return fenced;
+    const now = this.now();
+    for (const tab of this.tabs.all()) {
+      const grant = this.grants.live.get(tab.grantId);
+      if (!grant || grantExpired(grant, now)) continue;
+      if (tab.shared && !this.tabs.isActing(tab.handle)) continue;
+      fenced.set(tab.tabId, grant.origins);
+    }
+    return fenced;
+  }
+
+  /**
+   * The owned tabs, their grants or Pause/Stop changed: the badge, the in-page frame and the
+   * navigation fence follow. A fence change Chrome refuses is caught where it matters: every
+   * command that acts waits for its own tab's fence first.
+   */
+  tabsChanged(): void {
+    this.panel.markTabs();
+    void this.fence.sync().catch(() => undefined);
+  }
 
   persistTabs(): void {
-    this.panel.markTabs();
+    this.tabsChanged();
     if (!this.scope) return;
     void browser.storage.session.set({ [tabsKey(this.scope)]: this.tabs.serialize() }).catch(() => undefined);
   }

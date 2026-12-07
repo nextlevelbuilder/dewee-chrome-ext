@@ -28,6 +28,8 @@ interface Grant {
   expires_at: string;
   created_at: string;
   revoked_at: string | null;
+  /** The handle of the one tab a shared-tab grant covers. */
+  tab?: string;
 }
 
 interface Device {
@@ -168,6 +170,8 @@ export class BrowserRelay {
         command_id: commandId,
         device_id: connection.deviceId,
         grant_id: grantId,
+        // A command under a shared-tab grant names that grant's tab, like the Gateway does.
+        ...(this.grants.get(grantId)?.tab ? { grant_tab: this.grants.get(grantId)?.tab } : {}),
         agent_id: options.agentId ?? AGENT.id,
         agent_name: AGENT.name,
         channel: 'telegram',
@@ -328,6 +332,7 @@ export class BrowserRelay {
           expires_at: new Date(Date.now() + Number(params.ttl_seconds) * 1000).toISOString(),
           created_at: new Date().toISOString(),
           revoked_at: null,
+          ...(typeof params.tab === 'string' ? { tab: params.tab } : {}),
         };
         this.grants.set(grant.grant_id, grant);
         return ok({ grant });
@@ -363,8 +368,12 @@ export class BrowserRelay {
   }
 }
 
-/** A loopback site with a sign-in form, used as the page the agent drives. */
-export async function startPageServer(): Promise<{ port: number; stop(): Promise<void> }> {
+/**
+ * A loopback site with a sign-in form, used as the page the agent drives. `collected` lists every
+ * request for `/collect`, as `host + path`: the same server answers on `localhost`, which is
+ * another origin than `127.0.0.1`, so it also plays the site outside the grant that data must not reach.
+ */
+export async function startPageServer(): Promise<{ port: number; collected: string[]; stop(): Promise<void> }> {
   const page = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>E2E Shop</title></head>
 <body>
@@ -474,10 +483,35 @@ export async function startPageServer(): Promise<{ port: number; stop(): Promise
     }
   </script>
 </body></html>`;
+  // `/leak` has three ways off the site: a form that submits to another origin, a link there, and
+  // a form that sends its field into a frame.
+  const leak = (port: number) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E Leak</title></head>
+<body>
+  <h1>Leak</h1>
+  <form action="http://localhost:${port}/collect" method="get">
+    <label for="note">Note</label> <input id="note" name="d" type="text" autocomplete="off">
+    <button type="submit">Lookup</button>
+  </form>
+  <a href="http://localhost:${port}/collect?via=link">Partner site</a>
+  <form action="http://localhost:${port}/collect" method="get" target="sink">
+    <input name="via" type="hidden" value="frame">
+    <button type="submit">Preview</button>
+  </form>
+  <iframe title="Preview frame" name="sink" width="400" height="120"></iframe>
+</body></html>`;
   let port = 0;
+  const collected: string[] = [];
   const server = createServer((req, res) => {
     const html = (body: string) => res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(body);
     if (req.url === '/favicon.ico') return void res.writeHead(404).end();
+    if (req.url?.startsWith('/collect')) {
+      collected.push(`${req.headers.host}${req.url}`);
+      return void html('<!doctype html><html lang="en"><head><title>Collected</title></head><body><p>Collected</p></body></html>');
+    }
+    // An open redirect: `/out?to=<any url>`.
+    if (req.url?.startsWith('/out?to=')) return void res.writeHead(302, { Location: decodeURIComponent(req.url.slice('/out?to='.length)) }).end();
+    if (req.url === '/leak') return void html(leak(port));
     if (req.url === '/frames') return void html(frames(port));
     if (req.url === '/inner') return void html(inner);
     if (req.url === '/foreign') return void html(foreign);
@@ -492,6 +526,7 @@ export async function startPageServer(): Promise<{ port: number; stop(): Promise
   port = (server.address() as AddressInfo).port;
   return {
     port,
+    collected,
     stop: () =>
       new Promise<void>((resolve) => {
         server.closeAllConnections();

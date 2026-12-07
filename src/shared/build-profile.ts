@@ -14,10 +14,17 @@
 
 export type BuildProfile = 'standard' | 'advanced';
 
-/** Manifest permissions every build needs. */
-/** `activeTab`: the tab in front when the person opens Dewee can be read to offer "Let the agent use this tab" (no install warning). */
-/** `contextMenus`: the "Ask Dewee" entry in the right-click menu, present only while that feature is on (no install warning). */
-export const BASE_PERMISSIONS = ['sidePanel', 'storage', 'identity', 'alarms', 'scripting', 'activeTab', 'tabGroups', 'contextMenus'] as const;
+/**
+ * Manifest permissions every build needs.
+ * - `activeTab`: the tab in front when the person opens Dewee can be read to offer "Let the agent use this tab" (no install warning).
+ * - `contextMenus`: the "Ask Dewee" entry in the right-click menu, present only while that feature is on (no install warning).
+ * - `declarativeNetRequest`: session rules that keep an agent's tab from loading a document outside
+ *   its grant, before the request leaves Chrome (src/browser/navigation-fence.ts). Chrome shows
+ *   "Block content on any page" for it at install; the rules only ever name tabs an agent controls.
+ *   The host-access variant cannot block a site the extension has no access to, which is exactly
+ *   the site to block, and the permission cannot be optional (docs/adr/adr-004-block-off-grant-navigation.md).
+ */
+export const BASE_PERMISSIONS = ['sidePanel', 'storage', 'identity', 'alarms', 'scripting', 'activeTab', 'tabGroups', 'contextMenus', 'declarativeNetRequest'] as const;
 
 /** Unset or empty means Standard; anything else unknown fails the build instead of silently picking one. */
 export function profileFromEnv(value: string | undefined): BuildProfile {

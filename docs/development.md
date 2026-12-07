@@ -53,7 +53,7 @@ The Chrome Web Store rejects a manifest that carries `key` and assigns its own e
 
 `DEWEE_PROFILE` picks the profile at build time (`src/shared/build-profile.ts`): `standard` (default) or `advanced`. Advanced adds the `debugger` permission, names the extension "Dewee (Advanced)" and compiles in the CDP adapter (`src/browser/adapters/cdp/`); Standard bundles leave it out (`__DEWEE_ADVANCED__` is `false`, so the bundler drops it). Unit tests run once per profile: `pnpm test` as Standard and `pnpm test:advanced` as Advanced (`vitest.config.ts` defines `__DEWEE_ADVANCED__` from `DEWEE_PROFILE`), so a session built with defaults is tested both without and with the debugger adapter. Both profiles share the pinned sideload key, so they have the same extension ID and only one of them can be installed in a Chrome profile at a time; remove one before loading the other, or use a development key (below). Advanced has no Chrome Web Store listing yet: `DEWEE_STORE=1` with the Advanced profile fails the build on purpose.
 
-`pnpm verify:build <standard|advanced|store>` (`scripts/verify-build.mjs`) reads a finished build: Standard and store builds have no `debugger` permission and no debugger code in any script, Advanced has both and only in the service worker; sideload builds carry the pinned key and the store build none; no build has required host permissions, `<all_urls>`, manifest content scripts or web accessible resources; and `page-runtime.js` and `webmcp-runtime.js` (the scripts injected into agent tabs) are present, small, and free of the schema library. CI runs it for all three.
+`pnpm verify:build <standard|advanced|store>` (`scripts/verify-build.mjs`) reads a finished build: Standard and store builds have no `debugger` permission and no debugger code in any script, Advanced has both and only in the service worker; sideload builds carry the pinned key and the store build none; every build has `declarativeNetRequest` and none has a static rule file, `declarativeNetRequestWithHostAccess`, `declarativeNetRequestFeedback`, `webRequest`, `webNavigation`, `tabs`, `history` or `cookies`; no build has required host permissions, `<all_urls>`, manifest content scripts or web accessible resources; and `page-runtime.js` and `webmcp-runtime.js` (the scripts injected into agent tabs) are present, small, and free of the schema library. CI runs it for all three.
 
 #### Development key for the unpacked Advanced build
 
@@ -75,6 +75,15 @@ Chrome Web Store review notes for a future Advanced listing (`debugger` is a sen
 - Justification: the accessibility tree gives agents a more faithful page outline than DOM heuristics, `Input.dispatch*` produces the input sites expect, and `Page.captureScreenshot` gives the agent a viewport image; none of this is possible with `scripting` alone.
 - Limits to state: fixed CDP method whitelist (no `Runtime.evaluate`, network, storage or cookies), tab targets only, attached only during a command, nothing stored.
 - Policies: [Use of permissions](https://developer.chrome.com/docs/webstore/program-policies/permissions), [Privacy fields and permission justification](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy), [Limited use of user data](https://developer.chrome.com/docs/webstore/program-policies/limited-use), [`chrome.debugger`](https://developer.chrome.com/docs/extensions/reference/api/debugger).
+
+### Chrome Web Store review notes for `declarativeNetRequest`
+
+Both builds ask for `declarativeNetRequest` at install (Chrome shows "Block content on any page"; an update disables the extension until the person accepts it). The decision and its limits are [ADR-004](adr/adr-004-block-off-grant-navigation.md).
+
+- Single purpose: while an AI agent the person allowed is using a tab, that tab may load pages only from the sites the person granted, so a redirect, link or form cannot send page data to another site.
+- Justification: only a blocking rule stops the request before it is sent. The rules are session rules scoped to the tab ids the agent controls; there is no static rule file, nothing is blocked in any other tab, and no request is read, redirected or modified.
+- Why not `declarativeNetRequestWithHostAccess`: it applies only to hosts the extension has access to, and the site to block is one the person never granted.
+- Policies: [Use of permissions](https://developer.chrome.com/docs/webstore/program-policies/permissions), [`chrome.declarativeNetRequest`](https://developer.chrome.com/docs/extensions/reference/api/declarativeNetRequest).
 
 ### Connected browser end-to-end
 
@@ -138,3 +147,5 @@ Sync one contract at a time when the other would bring changes the extension doe
 **ADR-002: credentials in `storage.session` by default.** Memory-only storage limits exposure; "remember" (opt-in, with a hint) uses `storage.local` for people who accept the trade-off.
 
 **ADR-003: one versioned Extension API for both modes.** Self-hosted `/v1/extension` and Cloud `/api/extension/v1` share paths and bodies so there is one client and one set of schemas.
+
+**ADR-004: off-grant navigations in agent tabs are blocked by Chrome, before the request.** Checking where a tab landed is too late: an open redirect on a granted site has already sent the data. Tab-scoped `declarativeNetRequest` session rules block `main_frame` and `sub_frame` requests outside the grant while an agent may act in a tab. The price is one install-time permission with a warning ("Block content on any page"), which needs the owner's sign-off before a release. Full record: [adr/adr-004-block-off-grant-navigation.md](adr/adr-004-block-off-grant-navigation.md).

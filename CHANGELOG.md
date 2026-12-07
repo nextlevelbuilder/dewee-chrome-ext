@@ -28,6 +28,8 @@ First MVP of the Dewee Chrome extension.
 
 ### Changed
 
+- Permissions: both builds now ask for `declarativeNetRequest` at install (Chrome shows "Block content on any page"; on update Chrome disables the extension until you accept it). It is used only for the tab-scoped rules described under Fixed. See `docs/adr/adr-004-block-off-grant-navigation.md`.
+- Connected browser: in a tab an agent opened, a sign-in redirect to another site and embedded frames from other sites (video, maps, CAPTCHA, payment) no longer load unless that site is in the grant. Add the site, or pause the agent and do the step yourself.
 - Connected browser: actions return sooner. Clicks no longer wait a fixed 250 ms before and 300 ms after, `type` without `submit` no longer waits 300 ms, and navigation waits on the tab's load status instead of polling. A click is one page call instead of four, the person-input watcher is installed once per document, and Advanced mode reads the DOM and the accessibility tree together. On the local benchmark (`pnpm bench:browser`) the median click went from 575 ms to 73 ms on Standard and from 617 ms to 96 ms on Advanced.
 - Connected browser: `type` in Advanced mode now returns `value` and `submitted` like the Standard path.
 - Connected browser: plain navigation links such as "Blog posts" no longer ask for a confirmation; buttons, and links that name deleting, paying or removing access, still do.
@@ -38,4 +40,5 @@ First MVP of the Dewee Chrome extension.
 
 - Connected browser, Advanced mode: keys now reach a background tab whose page holds an `about:blank` or `srcdoc` frame (an editor's iframe, an empty ad slot) instead of being refused with `origin_not_granted`. Such a frame counts as part of the granted page only when Chrome returned its document, it is not sandboxed into another origin, its `src` names no page and every frame above it is granted; cross-site and out-of-process frames still refuse the key.
 - Connected browser, Advanced mode: a page's own root element is no longer taken for a frame. In a real background tab this refused every key while nothing showed focus, and blacked out the whole page in screenshots.
+- Connected browser (security): a redirect, link or form on an allowed site could send page data to a site outside the grant, because the address was only checked after the tab had loaded. While an agent may act in a tab, Chrome now blocks every page and frame load outside the grant before the request is sent. Agent tabs are opened blank and navigated only once the block is in place; a command that cannot get its tab protected is refused.
 - Connected browser: a command runs only after the Gateway confirmed its ack. A command the Gateway already failed as not run (`device_unresponsive`, `device_offline`) can no longer run late and repeat a side effect when the agent retries; a cancel while the ack is pending stops it before it runs.

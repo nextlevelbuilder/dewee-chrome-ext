@@ -76,9 +76,9 @@ function setup(options: { advanced?: boolean; grant?: Grant; engine?: (options: 
   const tabs = new Map<number, TabInfo>();
   let next = 40;
   const api: BrowserApi = {
-    createTab: async (url) => {
+    createTab: async () => {
       const id = next++;
-      tabs.set(id, { url, title: 'Shop', status: 'complete', active: false });
+      tabs.set(id, { url: 'about:blank', title: 'Shop', status: 'complete', active: false });
       return id;
     },
     updateTab: async (tabId, url) => {
