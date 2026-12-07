@@ -18,7 +18,7 @@
  */
 import { TYPED_VALUE_MAX } from './limits';
 import type { PressKey } from './protocol';
-import { isEditableField, isSensitiveField, type FieldAttributes } from './sensitive';
+import { DATA_HINT_MAX, isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from './sensitive';
 
 export type PageRequest =
   | { op: 'snapshot'; origins: string[]; generation: number; maxChars: number }
@@ -147,16 +147,88 @@ export function pageRun(request: PageRequest): PageResponse {
     return rect.width > 0 && rect.height > 0;
   }
 
-  const fieldOf = (el: Element): FieldAttributes => ({ tag: tagOf(el), type: attr(el, 'type'), autocomplete: attr(el, 'autocomplete'), name: attr(el, 'name'), id: attr(el, 'id') });
+  /** An editable element that is not a form control: content-editable, or given a text-entry role. */
+  const isTextEntry = (el: Element): boolean => isTextEntryField({ tag: tagOf(el), role: attr(el, 'role'), contenteditable: attr(el, 'contenteditable') });
+
+  /**
+   * What names an editable element that is not a form control, one hint per entry: `aria-label`,
+   * placeholder, title, `data-*`, the elements `aria-labelledby` points at, its `<label>` (by `for`
+   * or wrapping it) and the label of the nearest group or fieldset around it.
+   */
+  function fieldHints(el: Element): string[] {
+    // Label text is read whole here: it only decides whether the field is secret and is never written out.
+    const textOf = (node: Element) => collapse(node.textContent);
+    const hints: string[] = [];
+    const add = (text: string | null | undefined) => {
+      if (text) hints.push(text);
+    };
+    // Ids and `for` are looked up where the element lives: its document or its shadow root.
+    const root = el.getRootNode() as Document | ShadowRoot;
+    const labelledBy = (node: Element) =>
+      (attr(node, 'aria-labelledby') ?? '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((id) => (typeof root.getElementById === 'function' ? root.getElementById(id) : null))
+        .filter((found): found is HTMLElement => Boolean(found))
+        .map((found) => textOf(found))
+        .join(' ');
+    for (const name of ['aria-label', 'placeholder', 'aria-placeholder', 'title']) add(attr(el, name));
+    for (const item of [...el.attributes]) {
+      if (!item.name.startsWith('data-')) continue;
+      add(item.name.slice(5));
+      if (item.value.length <= DATA_HINT_MAX) add(item.value);
+    }
+    add(labelledBy(el));
+    const id = attr(el, 'id');
+    if (id && typeof root.querySelectorAll === 'function') {
+      for (const label of [...root.querySelectorAll('label[for]')]) if (attr(label, 'for') === id) add(textOf(label));
+    }
+    for (let node = el.parentElement, grouped = false; node; node = node.parentElement) {
+      const tag = tagOf(node);
+      if (tag === 'LABEL') add(textOf(node));
+      const role = (attr(node, 'role') ?? '').trim().toLowerCase().split(/\s+/)[0];
+      if (grouped || (tag !== 'FIELDSET' && role !== 'group' && role !== 'radiogroup')) continue;
+      const legend = tag === 'FIELDSET' ? [...node.children].find((child) => tagOf(child) === 'LEGEND') : undefined;
+      const named = [attr(node, 'aria-label') ?? '', labelledBy(node), legend ? textOf(legend) : ''].filter(Boolean);
+      // Only the nearest group that has a label counts.
+      if (named.length > 0) grouped = true;
+      for (const text of named) add(text);
+    }
+    return hints;
+  }
+
+  /** The element as the shared rule reads it. What names it is gathered only where the rule reads it. */
+  const fieldOf = (el: Element): FieldAttributes => ({
+    tag: tagOf(el),
+    type: attr(el, 'type'),
+    autocomplete: attr(el, 'autocomplete'),
+    name: attr(el, 'name'),
+    id: attr(el, 'id'),
+    role: attr(el, 'role'),
+    contenteditable: attr(el, 'contenteditable'),
+    hints: isTextEntry(el) ? fieldHints(el) : [],
+  });
+
+  /** The rule for one element. The rule itself is in sensitive.ts, shared with the debugger adapter. */
+  const isSecretField = (el: Element): boolean => isSensitiveField(fieldOf(el));
 
   /**
    * Password, PIN, payment card and one-time-code fields: their values never leave the page and
-   * nothing is typed into them. The rule itself is in sensitive.ts, shared with the debugger adapter.
+   * nothing is typed into them. A card-number or code widget built from divs (content-editable, or
+   * `role="textbox"`) is caught by what names it, and so is anything inside one, so focus on a node
+   * within it takes no keys either.
    */
-  const isSensitive = (el: Element): boolean => isSensitiveField(fieldOf(el));
+  function isSensitive(el: Element): boolean {
+    if (isSecretField(el)) return true;
+    const above = (node: Element): Element | null => node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null;
+    for (let node = above(el), depth = 0; node && depth < 512; node = above(node), depth += 1) {
+      if (isTextEntry(node) && isSecretField(node)) return true;
+    }
+    return false;
+  }
 
   const isEditable = (el: Element): boolean =>
-    isEditableField({ ...fieldOf(el), readonly: (el as HTMLInputElement).readOnly === true, contenteditable: attr(el, 'contenteditable') });
+    isEditableField({ tag: tagOf(el), type: attr(el, 'type'), readonly: (el as HTMLInputElement).readOnly === true, contenteditable: attr(el, 'contenteditable') });
 
   function isDisabled(el: Element): boolean {
     if ((el as HTMLButtonElement).disabled === true) return true;
@@ -164,8 +236,35 @@ export function pageRun(request: PageRequest): PageResponse {
     return Boolean(el.closest('fieldset[disabled]'));
   }
 
+  /** The secret editables (not form controls) of one document or shadow root, found once per call. */
+  const secretEditables = new Map<Node, Element[]>();
+  function secretsNear(el: Element): Element[] {
+    const root = el.getRootNode() as Document | ShadowRoot;
+    let found = secretEditables.get(root);
+    if (!found) {
+      found = typeof root.querySelectorAll === 'function' ? [...root.querySelectorAll('[contenteditable], [role]')].filter((node) => isTextEntry(node) && isSecretField(node)) : [];
+      secretEditables.set(root, found);
+    }
+    return found;
+  }
+
+  /** A secret editable sits inside the element, so the element's text holds a secret value. */
+  function holdsSecret(el: Element): boolean {
+    return secretsNear(el).some((secret) => secret !== el && el.contains(secret));
+  }
+
+  /** The element's text without the text of any secret editable in it: what a name or value may show. */
   function textOf(el: Element): string {
-    return collapse(el.textContent);
+    const secrets = secretsNear(el);
+    if (!secrets.some((secret) => secret === el || el.contains(secret) || secret.contains(el))) return collapse(el.textContent);
+    let text = '';
+    const visit = (node: Node) => {
+      if (node.nodeType === Node.ELEMENT_NODE && secrets.includes(node as Element)) return;
+      if (node.nodeType === Node.TEXT_NODE) text += node.textContent ?? '';
+      for (const child of [...node.childNodes]) visit(child);
+    };
+    if (!secrets.some((secret) => secret.contains(el))) visit(el);
+    return collapse(text);
   }
 
   function nameOf(el: Element): string {
@@ -193,7 +292,8 @@ export function pageRun(request: PageRequest): PageResponse {
     }
     if (tag === 'IMG') return collapse(attr(el, 'alt'));
     const role = roleOf(el);
-    if (role === 'textbox') return collapse(attr(el, 'placeholder')) || collapse(attr(el, 'title'));
+    // The text of a secret editable is its value, whatever role it carries: never its name.
+    if (role === 'textbox' || (isTextEntry(el) && isSensitive(el))) return collapse(attr(el, 'placeholder')) || collapse(attr(el, 'title'));
     return textOf(el) || collapse(attr(el, 'title'));
   }
 
@@ -298,7 +398,15 @@ export function pageRun(request: PageRequest): PageResponse {
           continue;
         }
         const role = roleOf(el);
-        if (role === 'heading') {
+        if (isTextEntry(el) && isSensitive(el)) {
+          // A secret editable is one redacted line whatever its role or size; its text is never walked.
+          if (hasArea(el)) push(`${indent}[${refFor(state, el)}] ${INTERACTIVE_ROLES.has(role) ? role : 'textbox'} ${JSON.stringify(clip(nameOf(el), TEXT_LINE_MAX))} value=[redacted]${isDisabled(el) ? ' disabled' : ''}`);
+          continue;
+        }
+        // An element with a secret editable inside it is walked, not summed up in one line, so the
+        // field gets its own redacted line.
+        const summed = !holdsSecret(el);
+        if (summed && role === 'heading') {
           const level = /^H[1-6]$/.test(tag) ? tag.slice(1) : attr(el, 'aria-level') ?? '';
           push(`${indent}heading ${JSON.stringify(clip(nameOf(el), TEXT_LINE_MAX))}${level ? ` level=${level}` : ''}`);
           continue;
@@ -308,7 +416,7 @@ export function pageRun(request: PageRequest): PageResponse {
           if (alt) push(`${indent}img ${JSON.stringify(clip(alt, TEXT_LINE_MAX))}`);
           continue;
         }
-        if (INTERACTIVE_ROLES.has(role) && hasArea(el)) {
+        if (summed && INTERACTIVE_ROLES.has(role) && hasArea(el)) {
           const name = clip(nameOf(el), TEXT_LINE_MAX);
           const type = inputType(el) === 'password' ? ' type=password' : '';
           push(`${indent}[${refFor(state, el)}] ${role} ${JSON.stringify(name)}${type}${valueOf(el, role)}${isDisabled(el) ? ' disabled' : ''}`);
