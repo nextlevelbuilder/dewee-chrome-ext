@@ -296,7 +296,7 @@ function setup(options: SetupOptions = {}) {
       case 'Page.getLayoutMetrics': {
         metricsCalls += 1;
         const scroll = options.viewport?.(metricsCalls) ?? { pageX: 0, pageY: 0 };
-        return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 }, cssVisualViewport: { clientWidth: 800, clientHeight: 600, ...scroll }, ...(options.device ? { visualViewport: options.device } : {}) };
+        return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600, pageX: scroll.pageX, pageY: scroll.pageY }, cssVisualViewport: { clientWidth: 800, clientHeight: 600, ...scroll }, ...(options.device ? { visualViewport: options.device } : {}) };
       }
       case 'Page.captureScreenshot': {
         const run = afterCapture;
@@ -1432,6 +1432,20 @@ describe('CdpAdapter: which element a box names', () => {
     await snapshot(t);
     await locate(t, { left: 30, top: 140, right: 120, bottom: 150 });
     expect(t.sent.filter((s) => s.method === 'DOM.getNodeForLocation').at(-1)?.params).toMatchObject({ x: 60, y: 145 });
+  });
+
+  it('hit-tests a scrolled page at the point of the document, since the quads are relative to the viewport', async () => {
+    const t = setup({ viewport: () => ({ pageX: 15, pageY: 120 }) });
+    await snapshot(t);
+    await expect(locate(t, next, { view: { ...view, scrollX: 15, scrollY: 120 } })).resolves.toMatchObject({ outcome: 'resolved', ref: 'e3' });
+    expect(t.sent.filter((s) => s.method === 'DOM.getNodeForLocation').at(-1)?.params).toMatchObject({ x: 75, y: 265 });
+
+    // A click does the same, and still presses at the viewport point.
+    const clicked = setup({ viewport: () => ({ pageX: 0, pageY: 120 }) });
+    await snapshot(clicked);
+    await expect(clicked.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toMatchObject({ ok: true });
+    expect(clicked.sent.find((s) => s.method === 'DOM.getNodeForLocation')?.params).toMatchObject({ x: 60, y: 265 });
+    expect(clicked.inputs().filter((s) => s.method === 'Input.dispatchMouseEvent').every((s) => s.params?.x === 60 && s.params?.y === 145)).toBe(true);
   });
 
   it('names nothing where no element with a ref is', async () => {

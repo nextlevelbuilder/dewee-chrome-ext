@@ -633,11 +633,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     if (!quad) throw new CdpFailure('element_not_interactable', false);
     const x = ((quad[0] as number) + (quad[2] as number) + (quad[4] as number) + (quad[6] as number)) / 4;
     const y = ((quad[1] as number) + (quad[3] as number) + (quad[5] as number) + (quad[7] as number)) / 4;
-    const { cssLayoutViewport } = await this.send<{ cssLayoutViewport: { clientWidth: number; clientHeight: number } }>(tabId, 'Page.getLayoutMetrics');
+    const { cssLayoutViewport } = await this.send<{ cssLayoutViewport: { clientWidth: number; clientHeight: number; pageX?: number; pageY?: number } }>(tabId, 'Page.getLayoutMetrics');
     if (x < 0 || y < 0 || x > cssLayoutViewport.clientWidth || y > cssLayoutViewport.clientHeight) throw new CdpFailure('element_not_interactable', false);
     let hit: number | undefined;
     try {
-      ({ backendNodeId: hit } = await this.send<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y), includeUserAgentShadowDOM: false, ignorePointerEventsNone: false }));
+      // The quads are relative to the viewport; Chrome's hit test takes a point of the document, so the scroll offset is added.
+      const at = { x: Math.round(x + (cssLayoutViewport.pageX ?? 0)), y: Math.round(y + (cssLayoutViewport.pageY ?? 0)) };
+      ({ backendNodeId: hit } = await this.send<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', { ...at, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false }));
     } catch (error) {
       if (error instanceof CdpFailure && error.code !== 'internal') throw error;
       hit = undefined;
