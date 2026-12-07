@@ -14,6 +14,7 @@ import type { Profile } from '@/shared/settings';
 import { deviceNameFor, platformOs } from '../device-name';
 import type { PanelState } from '../panel-state';
 import { commandCancelSchema, deviceRevokedSchema, grantRevokedSchema, isValidDeviceName, RELAY_CONTRACT, RELAY_EVENTS, VISUAL_CONTRACT, type EventFrame, type MethodParams } from '../protocol';
+import { QGP_CONTRACT } from '../qgp/contract';
 import { RelayError, RelayTransport, relayUrl, type TransportState } from '../transport';
 import { controlKey, deviceKey, grantsKey, type SessionContext } from './context';
 
@@ -22,7 +23,7 @@ const REFUSED_CODES = new Set(['permission_denied', 'unauthenticated', 'browser_
 /** The Gateway's answer (lowercased) while the workspace has connected browsing turned off. */
 export const FEATURE_DISABLED = 'failed_precondition';
 /** The contracts attach offers on top of the device and its capabilities, newest last. */
-type AttachContracts = Pick<MethodParams<'browser.device.attach'>, 'shared_tab_contract' | 'webmcp_contract' | 'relay_contract' | 'visual_contract'>;
+type AttachContracts = Pick<MethodParams<'browser.device.attach'>, 'shared_tab_contract' | 'webmcp_contract' | 'relay_contract' | 'qgp_contract' | 'visual_contract'>;
 type AttachContract = keyof AttachContracts;
 
 /**
@@ -31,7 +32,7 @@ type AttachContract = keyof AttachContracts;
  */
 function unknownAttachField(error: unknown): AttachContract | undefined {
   if (!(error instanceof RelayError) || error.code.toLowerCase() !== 'invalid_request') return undefined;
-  const fields: AttachContract[] = ['visual_contract', 'relay_contract', 'webmcp_contract', 'shared_tab_contract'];
+  const fields: AttachContract[] = ['visual_contract', 'qgp_contract', 'relay_contract', 'webmcp_contract', 'shared_tab_contract'];
   return fields.find((field) => error.message === `params must be an object with only the documented fields: json: unknown field "${field}"`);
 }
 
@@ -60,6 +61,10 @@ export class RelayConnection {
   webmcpContract = false;
   /** The Gateway agreed to the visual contract in that attach (capture geometry, `resolve_visual`). */
   visualContract = false;
+  /** The Gateway agreed to postcondition checks (QGP) in that attach. Never true while the person has them off. */
+  qgpContract = false;
+  /** Whether the attach that admitted commands offered QGP: a change of the person's setting attaches again. */
+  private qgpOffered = false;
 
   constructor(private readonly s: SessionContext) {}
 
@@ -98,6 +103,7 @@ export class RelayConnection {
           this.visualContract = false;
           // A capture is resolved on the connection it was taken on.
           this.s.captures.clear();
+          this.qgpContract = false;
           this.s.ticket.cancelRenew();
           if (this.attachedTransport === transport) this.attachedTransport = null;
           this.commandAdmission = false;
@@ -126,13 +132,16 @@ export class RelayConnection {
       return;
     }
     try {
-      const { attached, relayContract, webmcpContract, visualContract } = await this.requestDeviceAttach(transport, device.device_id);
+      const offered = this.s.qgp.activation === 'on';
+      const { attached, relayContract, webmcpContract, visualContract, qgpContract } = await this.requestDeviceAttach(transport, device.device_id, offered);
       const reconciled = await this.s.grants.reconcileAttached(transport, epoch, attached.grants);
       if (epoch !== this.s.epoch || this.transport !== transport || generation !== this.attachGeneration) return;
       this.s.grants.set(reconciled);
       this.relayContract = relayContract;
       this.webmcpContract = webmcpContract;
       this.visualContract = visualContract;
+      this.qgpContract = qgpContract;
+      this.qgpOffered = offered;
       this.attachedTransport = transport;
       this.commandAdmission = true;
       // Re-send the person's own Pause/Stop/Resume: the Gateway may hold an older state, or none
@@ -157,30 +166,56 @@ export class RelayConnection {
 
   /**
    * Attaches with every contract this extension knows and drops what the Gateway says it does not
-   * know, one field at a time. Relay contract 2 and the visual contract are newer than any Gateway
-   * in service, so leaving them out is allowed on Dewee Cloud too; the older fields are dropped only
-   * for a self-hosted Gateway. The visual contract is the newest: a Gateway that does not know an
-   * older field does not know it either, so it goes with that field in the same retry. It is
-   * offered only while screenshots can be taken (`advanced` is announced).
+   * know, one field at a time. Relay contract 2, the visual contract and QGP are newer than any
+   * Gateway in service, so leaving them out is allowed on Dewee Cloud too; the older fields are
+   * dropped only for a self-hosted Gateway. The visual contract builds on relay contract 2: a
+   * Gateway that does not know that one does not know it either, so it goes with it in the same
+   * retry. It is offered only while screenshots can be taken (`advanced` is announced). QGP is
+   * offered only while the person has action checks on: with them off the attach is exactly what it
+   * was before QGP existed. It is dropped by itself, and kept when one of the others is dropped.
    */
-  private async requestDeviceAttach(transport: RelayTransport, deviceId: string) {
+  private async requestDeviceAttach(transport: RelayTransport, deviceId: string, offerQgp: boolean) {
     const params = { device_id: deviceId, capabilities: this.liveCapabilities() };
-    let contracts: AttachContracts = { shared_tab_contract: 1, webmcp_contract: 1, relay_contract: RELAY_CONTRACT, ...(params.capabilities.length > 1 ? { visual_contract: VISUAL_CONTRACT } : {}) };
+    let contracts: AttachContracts = {
+      shared_tab_contract: 1,
+      webmcp_contract: 1,
+      relay_contract: RELAY_CONTRACT,
+      ...(offerQgp ? { qgp_contract: QGP_CONTRACT } : {}),
+      ...(params.capabilities.length > 1 ? { visual_contract: VISUAL_CONTRACT } : {}),
+    };
+    const without = (...dropped: AttachContract[]): AttachContracts => Object.fromEntries(Object.entries(contracts).filter(([field]) => !dropped.includes(field as AttachContract)));
     for (;;) {
       try {
         const attached = await transport.request('browser.device.attach', { ...params, ...contracts });
         // Accepting the field is agreeing to it; a Gateway that answers with a version settles on that one.
         const relayContract = contracts.relay_contract === undefined ? 1 : Math.max(1, Math.min(RELAY_CONTRACT, attached.relay_contract ?? RELAY_CONTRACT));
-        return { attached, relayContract, webmcpContract: contracts.webmcp_contract !== undefined, visualContract: contracts.visual_contract !== undefined };
+        // QGP has one version: a Gateway that answers with another one did not agree to this one.
+        const qgpContract = contracts.qgp_contract !== undefined && (attached.qgp_contract ?? QGP_CONTRACT) === QGP_CONTRACT;
+        return { attached, relayContract, webmcpContract: contracts.webmcp_contract !== undefined, visualContract: contracts.visual_contract !== undefined, qgpContract };
       } catch (error) {
         const unknown = unknownAttachField(error);
         if (unknown === undefined || contracts[unknown] === undefined) throw error;
-        if (unknown === 'visual_contract') contracts = { shared_tab_contract: 1, webmcp_contract: 1, relay_contract: RELAY_CONTRACT };
-        else if (unknown === 'relay_contract') contracts = { shared_tab_contract: 1, webmcp_contract: 1 };
+        // The newest fields are dropped one at a time, each keeping the others.
+        if (unknown === 'qgp_contract' || unknown === 'visual_contract') contracts = without(unknown);
+        else if (unknown === 'relay_contract') contracts = without('relay_contract', 'visual_contract');
         else if (this.s.kind !== 'gateway') throw error;
         else contracts = unknown === 'webmcp_contract' ? { shared_tab_contract: 1 } : {};
       }
     }
+  }
+
+  /**
+   * The person changed their action-check setting: what was offered at attach no longer matches.
+   * The socket is renewed, so the running commands end and the next attach negotiates from the
+   * setting as it is now (turning checks off takes effect before any further command).
+   */
+  qgpPolicyChanged(): void {
+    const transport = this.transport;
+    if (!transport || this.attachedTransport !== transport || !this.s.device) return;
+    if ((this.s.qgp.activation === 'on') === this.qgpOffered) return;
+    this.commandAdmission = false;
+    this.qgpContract = false;
+    transport.renew();
   }
 
   /** What the Gateway may ask of this browser right now: `advanced` only while the person has the debugger on. */

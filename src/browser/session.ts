@@ -32,7 +32,7 @@ import { readCredential } from '@/auth/credential-store';
 import { subjectFor } from '@/background/token-manager';
 import type { BackgroundResponse, BrowserRequest } from '@/protocol/messages';
 import { ADVANCED_BUILD } from '@/shared/build-profile';
-import { activeProfile, loadSettings, type Profile } from '@/shared/settings';
+import { activeProfile, loadSettings, updateSettings, withQgpPref, type Profile } from '@/shared/settings';
 import { createCdpAdapter } from './adapters/cdp';
 import { ApprovalBroker } from './approvals';
 import { chromeBrowserApi, focusChromeTab } from './chrome-api';
@@ -43,6 +43,8 @@ import { Executor } from './executor';
 import type { PanelState } from './panel-state';
 import { grantExpired, LocalGuard } from './policy';
 import { isValidDeviceName } from './protocol';
+import { QGP_OFF, resolveQgpPolicy } from './qgp/policy';
+import { QgpVerifier } from './qgp/verifier';
 import { CdpSessionGuard } from './session/cdp-session-guard';
 import { CloudTicket } from './session/cloud-ticket';
 import {
@@ -93,6 +95,7 @@ export const IDENTITY_UNAVAILABLE = 'identity_unavailable';
 export class BrowserSession {
   private readonly s: SessionContext;
   private readonly executor: Executor;
+  private readonly qgp: QgpVerifier;
   private syncing: Promise<unknown> = Promise.resolve();
 
   constructor(deps: SessionDeps = {}) {
@@ -123,6 +126,30 @@ export class BrowserSession {
       },
       now: s.now,
     });
+    const screenshots = () => s.router.advancedAvailable && s.cdp.prefs.enabled;
+    const qgp = (this.qgp = new QgpVerifier({
+      api: s.api,
+      guard: s.guard,
+      tabs: s.tabs,
+      grant: (grantId) => s.grants.live.get(grantId),
+      control: () => s.control.state,
+      screenshots,
+      onTabsChanged: () => s.persistTabs(),
+      now: s.now,
+      sleep: (ms, signal) =>
+        new Promise<void>((resolve, reject) => {
+          const done = () => {
+            clearTimeout(timer);
+            reject(new Error('aborted'));
+          };
+          const timer = setTimeout(() => {
+            signal.removeEventListener('abort', done);
+            resolve();
+          }, ms);
+          if (signal.aborted) done();
+          else signal.addEventListener('abort', done, { once: true });
+        }),
+    }));
     const executor = (this.executor = new Executor({
       api: s.api,
       tabs: s.tabs,
@@ -131,7 +158,8 @@ export class BrowserSession {
       fence: { hold: (tabId, origins) => s.fence.hold(tabId, origins), settle: () => void s.fence.sync().catch(() => undefined) },
       grant: (grantId) => s.grants.live.get(grantId),
       control: () => s.control.state,
-      screenshots: () => s.router.advancedAvailable && s.cdp.prefs.enabled,
+      screenshots,
+      qgp,
       relayContract: () => s.relay.relayContract,
       webmcp: () => s.relay.webmcpContract,
       visual: () => s.relay.visualContract,
@@ -146,7 +174,9 @@ export class BrowserSession {
       result: (params) => s.relay.transport?.request('browser.command.result', params) ?? Promise.reject(new RelayError('device_offline', 'offline')),
       execute: (command, signal, context) => executor.execute(command, signal, context) as Promise<Record<string, unknown>>,
       deviceId: () => s.device?.device_id ?? null,
-      onFinished: (command, outcome) => s.panel.onFinished(command, outcome),
+      onFinished: (command, outcome, report) => s.panel.onFinished(command, outcome, report),
+      // Both must hold when the command arrives: the Gateway agreed at attach, and the person still has checks on.
+      qgp: () => (s.relay.qgpContract && s.qgp.activation === 'on' ? s.qgp : null),
       now: s.now,
     });
   }
@@ -167,6 +197,12 @@ export class BrowserSession {
     const profile = activeProfile(settings);
     s.kind = profile?.kind ?? null;
     const workspace = profile?.kind === 'cloud' ? (settings.selections[profile.id]?.workspaceId ?? null) : null;
+    // Action checks: the connection's choice, then the selected workspace's. Off unless one of them says otherwise.
+    const selection = profile ? settings.selections[profile.id] : undefined;
+    const selected = selection?.workspaceId;
+    s.qgpLevels = { connection: selection?.qgp, workspace: selected === undefined ? undefined : selection?.workspaces[selected]?.qgp };
+    s.qgpWorkspace = selected !== undefined;
+    s.qgp = profile ? resolveQgpPolicy(s.qgpLevels, s.router.advancedAvailable && s.cdp.prefs.enabled) : QGP_OFF;
     let user: string | null = null;
     let unidentified = false;
     if (!settings.prefs.connectedBrowser || !profile) s.mode = 'off';
@@ -193,6 +229,8 @@ export class BrowserSession {
     } else if (transport?.isReady && s.device) {
       void s.grants.refresh();
     }
+    // The setting changed under a live connection: attach again, so what was negotiated matches it.
+    s.relay.qgpPolicyChanged();
     s.panel.broadcast();
   }
 
@@ -309,6 +347,7 @@ export class BrowserSession {
     live?.stop();
     s.device = null;
     s.panel.reset();
+    this.qgp.reset();
     s.cdp.reset();
     s.grants.clearExpiryTimer();
     s.ticket.reset();
@@ -324,6 +363,7 @@ export class BrowserSession {
   onTabRemoved(tabId: number): void {
     const s = this.s;
     s.cdp.forgetTab(tabId);
+    this.qgp.forgetTab(tabId);
     const tab = s.tabs.markClosed(tabId);
     if (!tab) return;
     s.runner.cancelWhere((command) => tabOf(command.params) === tab.handle, 'tab_closed');
@@ -468,6 +508,16 @@ export class BrowserSession {
           if (!s.router.advancedAvailable) return { ok: false, code: 'unsupported_capability' };
           await s.cdp.set({ enabled: request.enabled, fallback: request.fallback });
           return { ok: true };
+        case 'browser.qgp': {
+          const settings = await loadSettings();
+          const profile = activeProfile(settings);
+          const workspace = profile ? settings.selections[profile.id]?.workspaceId : undefined;
+          if (!profile || (request.level === 'workspace' && workspace === undefined)) return { ok: false, code: 'invalid_request' };
+          const patch = { ...(request.mode !== undefined ? { mode: request.mode } : {}), ...(request.visual !== undefined ? { visual: request.visual } : {}) };
+          await updateSettings((current) => withQgpPref(current, profile.id, request.level === 'workspace' ? workspace : undefined, patch));
+          await this.sync();
+          return { ok: true };
+        }
       }
       const transport = s.relay.transport;
       if (s.mode !== 'ready' || !transport?.isReady) return { ok: false, code: 'device_offline' };

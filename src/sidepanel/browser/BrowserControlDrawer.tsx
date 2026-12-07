@@ -284,6 +284,72 @@ function AgentTabs({ tabs, call }: { tabs: PanelState['tabs']; call: Call }) {
   );
 }
 
+/**
+ * Action checks (QGP): the person's choice for this connection and this workspace, and what the two
+ * come to right now. Off by default; turning it on never loosens a grant, an approval or Pause/Stop.
+ */
+function ActionChecks({ qgp, advanced, call }: { qgp: PanelState['qgp']; advanced: PanelState['advanced']; call: Call }) {
+  const { t } = useI18n();
+  const { error, busy, run } = useRun(call);
+  const levels = [
+    { level: 'connection' as const, pref: qgp.connection },
+    ...(qgp.workspace ? [{ level: 'workspace' as const, pref: qgp.workspace }] : []),
+  ];
+  return (
+    <section className="browser-section" aria-label={t('browser.qgp.title')} data-testid="browser-qgp">
+      <span className="section-label">{t('browser.qgp.title')}</span>
+      <p className="muted small">{t('browser.qgp.intro')}</p>
+      {levels.map(({ level, pref }) => {
+        // A connection has nothing above it to inherit from: unset shows as Off.
+        const modes = level === 'connection' ? (['off', 'observe', 'enforce'] as const) : (['inherit', 'off', 'observe', 'enforce'] as const);
+        const visuals = level === 'connection' ? (['off', 'on'] as const) : (['inherit', 'off', 'on'] as const);
+        const mode = level === 'connection' && pref.mode === 'inherit' ? 'off' : pref.mode;
+        const visual = level === 'connection' && pref.visual === 'inherit' ? 'off' : pref.visual;
+        return (
+          <div key={level} className="stack" data-testid={`browser-qgp-${level}`}>
+            <label className="field">
+              <span className="small">{t(`browser.qgp.${level}`)}</span>
+              <select className="input compact" value={mode} disabled={busy} data-testid={`browser-qgp-${level}-mode`} onChange={(event) => void run({ type: 'browser.qgp', level, mode: event.target.value as (typeof modes)[number] })}>
+                {modes.map((value) => (
+                  <option key={value} value={value}>
+                    {t(`browser.qgp.mode.${value}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span className="small">{t('browser.qgp.visual')}</span>
+              <select className="input compact" value={visual} disabled={busy} data-testid={`browser-qgp-${level}-visual`} onChange={(event) => void run({ type: 'browser.qgp', level, visual: event.target.value as (typeof visuals)[number] })}>
+                {visuals.map((value) => (
+                  <option key={value} value={value}>
+                    {t(`browser.qgp.visual.${value}`)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        );
+      })}
+      {advanced.available ? <p className="muted small">{t('browser.qgp.visualHint')}</p> : null}
+      <p className="small" role="status" data-testid="browser-qgp-now" data-activation={qgp.activation} data-enforcement={qgp.enforcement} data-strategy={qgp.strategy} data-negotiated={qgp.negotiated}>
+        {qgp.activation === 'off' ? t('browser.qgp.now.off') : t(`browser.qgp.now.${qgp.enforcement}`)} ({t(`browser.qgp.source.${qgp.sources.activation}`)})
+        {qgp.activation === 'on' ? ` ${qgp.strategy === 'dom_then_visual' ? t('browser.qgp.now.visual') : t('browser.qgp.now.dom')}` : ''}
+      </p>
+      {qgp.activation === 'on' && qgp.notes.includes('visual_needs_advanced') ? <p className="muted small">{t('browser.qgp.note.visual_needs_advanced')}</p> : null}
+      {qgp.activation === 'on' && !qgp.negotiated ? (
+        <p className="notice notice-warn" data-testid="browser-qgp-unsupported">
+          {t('browser.qgp.unsupported')}
+        </p>
+      ) : null}
+      {error ? (
+        <p className="notice notice-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 /** The last actions that ended in this browser, newest first. */
 function Timeline({ timeline }: { timeline: PanelState['timeline'] }) {
   const { t, locale } = useI18n();
@@ -307,7 +373,19 @@ function Timeline({ timeline }: { timeline: PanelState['timeline'] }) {
               <span className="mono">{entry.action}</span>
               {entry.domain ? ` · ${entry.domain}` : ''}
             </span>
-            <span className={entry.ok ? 'muted' : 'text-danger'}>{entry.ok ? t('browser.timeline.ok') : t('browser.timeline.failed', { code: entry.code ?? '' })}</span>
+            {entry.check ? (
+              // Two separate facts: whether the action ran, and whether its effect was confirmed.
+              <>
+                <span className={entry.ok ? 'muted' : 'text-danger'} data-testid="browser-timeline-executed">
+                  {entry.ok ? t('browser.timeline.ran') : entry.check.execution === 'outcome_unknown' ? t('browser.timeline.unknown') : t('browser.timeline.failed', { code: entry.code ?? '' })}
+                </span>
+                <span className={entry.check.verdict === 'pass' ? 'muted' : 'text-danger'} data-testid="browser-timeline-verified" data-verdict={entry.check.verdict}>
+                  {t(`browser.timeline.check.${entry.check.verdict}`)}
+                </span>
+              </>
+            ) : (
+              <span className={entry.ok ? 'muted' : 'text-danger'}>{entry.ok ? t('browser.timeline.ok') : t('browser.timeline.failed', { code: entry.code ?? '' })}</span>
+            )}
           </li>
         ))}
       </ol>
@@ -403,6 +481,7 @@ export function BrowserControlDrawer({ state, agents, agent, profileId, cloudPro
             {state.connection === 'connected' ? <ShareTab state={state} agent={agent} call={call} /> : null}
             <AgentTabs tabs={state.tabs} call={call} />
             <Timeline timeline={state.timeline} />
+            {state.connection === 'connected' ? <ActionChecks qgp={state.qgp} advanced={state.advanced} call={call} /> : null}
             {state.connection === 'connected' && cloud ? (
               <>
                 {state.device ? <DeviceSection device={state.device} call={call} /> : null}

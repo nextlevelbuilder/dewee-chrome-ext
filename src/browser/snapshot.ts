@@ -35,6 +35,7 @@ import type { OutlineMode } from './outline/items';
 import { render, type Baseline } from './outline/render';
 import { collectItems, type WalkContext } from './page-walk';
 import { hasModelContext } from './webmcp-available';
+import { fnv1a, hex8, OBSERVE_NODES_MAX, OBSERVE_TEXT_MAX, OBSERVED_VALUE_MAX, type ObserveItem, type Observation, type RefFound } from './qgp/observe';
 
 export type PageRequest =
   /**
@@ -61,6 +62,11 @@ export type PageRequest =
   | { op: 'press'; origins: string[]; key: PressKey }
   | { op: 'scroll'; origins: string[]; direction: 'up' | 'down'; amount: 'page' | 'half' }
   | { op: 'findText'; origins: string[]; text: string }
+  /**
+   * Postcondition checks (qgp/): what the page shows right now, read without touching it. No input
+   * is sent, no ref is created or moved, and the comparison a `delta` snapshot is made against stays as it was.
+   */
+  | { op: 'qgpObserve'; origins: string[]; generation: number; items: ObserveItem[] }
   | { op: 'watch'; origins: string[] };
 
 export type PageErrorCode = 'stale_ref' | 'element_not_found' | 'element_not_interactable' | 'sensitive_field' | 'origin_not_granted' | 'internal';
@@ -78,6 +84,8 @@ export type PageResponse =
   /** value: the field's text afterwards, clipped; submitted: a form submit was requested (a synthetic Enter is not one). */
   | { ok: true; op: 'type'; value?: string; submitted?: boolean }
   | { ok: true; op: 'findText'; found: boolean }
+  /** `layout`: a hash of the scroll position and viewport size, to tell whether the view moved. */
+  | { ok: true; op: 'qgpObserve'; url: string; layout: string; observations: Observation[] }
   /** `effect: 'maybe'`: the step failed after events had already been dispatched to the page. */
   /**
    * `refOnly`: with `stale_ref`, only this ref is out of date (its element is no longer what the
@@ -649,6 +657,98 @@ export function pageRun(request: PageRequest, byPerson: (event: Event) => boolea
     return null;
   }
 
+  /** The element a ref names, without the checks an action needs: a check may ask about a hidden or disabled one. */
+  function lookup(ref: string, generation: number): { found: RefFound; el?: Element } {
+    const state = currentState();
+    if (!state || state.generation !== generation) return { found: 'stale' };
+    const entry = state.refs.get(ref);
+    if (!entry) return { found: 'unknown' };
+    const el = entry.el.deref();
+    if (!el || !el.isConnected) return { found: 'gone' };
+    if (!request.origins.includes(pageOrigin(el.ownerDocument))) return { found: 'foreign' };
+    return { found: 'yes', el };
+  }
+
+  /**
+   * What `root` shows, as text and as a hash: visible text and the role and state of what can be
+   * used. The value of a sensitive field and the text of a secret editable are never read; they
+   * count as one fixed marker. Bounded, so a huge page costs a fixed amount. Only what is below
+   * `root` is judged: the caller never passes a root that is, or is inside, a secret field.
+   */
+  function scan(root: Element): { text: string; hash: number } {
+    let text = '';
+    let hash = fnv1a('');
+    let nodes = 0;
+    const add = (part: string) => {
+      hash = fnv1a(part, hash);
+    };
+    const walk = (node: Element | ShadowRoot) => {
+      for (const child of [...node.childNodes]) {
+        if (nodes >= OBSERVE_NODES_MAX || text.length >= OBSERVE_TEXT_MAX) return;
+        nodes += 1;
+        if (child.nodeType === Node.TEXT_NODE) {
+          const part = collapse(child.textContent);
+          if (part) {
+            text += `${part} `;
+            add(part);
+          }
+          continue;
+        }
+        if (child.nodeType !== Node.ELEMENT_NODE) continue;
+        const el = child as Element;
+        if (SKIP_TAGS.has(el.tagName) || SKIP_TAGS.has(tagOf(el)) || !isVisible(el)) continue;
+        if (isSensitive(el)) {
+          add('|secret|');
+          continue;
+        }
+        const role = roleOf(el);
+        if (INTERACTIVE_ROLES.has(role)) add(`|${role}${valueOf(el, role)}${isDisabled(el) ? ' disabled' : ''} ${attr(el, 'aria-expanded') ?? ''} ${attr(el, 'aria-selected') ?? ''} ${attr(el, 'aria-pressed') ?? ''}|`);
+        if (isFrameOwner(el)) continue;
+        walk(el);
+        const shadow = (el as HTMLElement).shadowRoot;
+        if (shadow) walk(shadow);
+      }
+    };
+    walk(root);
+    return { text: collapse(text), hash };
+  }
+
+  function observe(item: ObserveItem, generation: number): Observation {
+    if (item.kind === 'text' || item.kind === 'digest') {
+      let root: Element | null = document.body;
+      if (item.scope !== undefined) root = lookup(item.scope, generation).el ?? null;
+      if (!root) return item.kind === 'text' ? { kind: 'text', found: null } : { kind: 'digest', digest: null };
+      // Before anything is read: `scan` leaves out the secrets below its root, not a root that is one.
+      // Text found, or a digest that moved, under a secret field would tell a guess from a miss.
+      if (item.scope !== undefined && (isSensitive(root) || secretsNear(root).some((secret) => secret === root || secret.contains(root)))) {
+        return item.kind === 'text' ? { kind: 'text', found: null, sensitive: true } : { kind: 'digest', digest: null, sensitive: true };
+      }
+      const seen = scan(root);
+      return item.kind === 'text' ? { kind: 'text', found: seen.text.includes(collapse(item.text)) } : { kind: 'digest', digest: hex8(seen.hash) };
+    }
+    const { found, el } = lookup(item.ref, generation);
+    if (!el) return { kind: item.kind, found };
+    if (item.kind === 'value') {
+      // Before anything is read: a sensitive field has no value as far as a check is concerned.
+      if (isSensitive(el) || holdsSecret(el)) return { kind: 'value', found, sensitive: true };
+      const tag = tagOf(el);
+      let value: string | undefined;
+      if (tag === 'SELECT') value = [...(el as HTMLSelectElement).selectedOptions].map((option) => collapse(option.textContent)).join(', ');
+      else if (tag === 'INPUT' || tag === 'TEXTAREA') value = ['button', 'submit', 'reset', 'image', 'file', 'checkbox', 'radio'].includes(inputType(el)) ? undefined : (el as HTMLInputElement).value;
+      else if (isEditable(el)) value = editorText(el);
+      if (value === undefined) return { kind: 'value', found };
+      const chars = Array.from(value);
+      return { kind: 'value', found, value: chars.length > OBSERVED_VALUE_MAX ? chars.slice(0, OBSERVED_VALUE_MAX).join('') : value };
+    }
+    let visible = hasArea(el);
+    for (let node: Element | null = el; node && visible; node = node.parentElement) visible = isVisible(node);
+    const role = roleOf(el);
+    const flag = (name: string): boolean | null => (attr(el, name) === 'true' ? true : attr(el, name) === 'false' ? false : null);
+    const checked = tagOf(el) === 'INPUT' && ['checkbox', 'radio'].includes(inputType(el)) ? (el as HTMLInputElement).checked : ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(role) ? flag('aria-checked') : null;
+    const expanded = tagOf(el) === 'SUMMARY' ? ((el.parentElement as HTMLDetailsElement | null)?.open ?? null) : flag('aria-expanded');
+    return { kind: 'target', found, visible, enabled: !isDisabled(el), checked, expanded };
+  }
+
   try {
     if (!topGranted()) return { ok: false, code: 'origin_not_granted' };
     // Focus this step moves into a same-site frame is the agent's, not the person taking the tab back.
@@ -774,6 +874,14 @@ export function pageRun(request: PageRequest, byPerson: (event: Event) => boolea
         const text = body ? ((body as HTMLElement).innerText ?? body.textContent ?? '') : '';
         return { ok: true, op: 'findText', found: text.includes(request.text) };
       }
+      case 'qgpObserve':
+        return {
+          ok: true,
+          op: 'qgpObserve',
+          url: document.location.href,
+          layout: hex8(fnv1a(`${Math.round(window.scrollX)}:${Math.round(window.scrollY)}:${window.innerWidth}x${window.innerHeight}`)),
+          observations: request.items.map((item) => observe(item, request.generation)),
+        };
       case 'watch': {
         watchInput(request.origins, byPerson);
         return { ok: true, op: 'watch' };

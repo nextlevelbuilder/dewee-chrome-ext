@@ -14,6 +14,8 @@
  *   `debugger_unavailable`, as does any command without fallback. Screenshots never fall back,
  *   and neither does looking up what a box on a screenshot names (`locate`).
  * - Scrolling, waiting for text, the focused element and the input watcher always use Standard.
+ * - Postcondition checks (`qgpObserve`) read text and digests with Standard and the state of a
+ *   debugger ref with the debugger. They never attach a debugger for refs Standard handed out.
  */
 import type { BrowserApi } from './chrome-api';
 import type { DriverErrorCode, DriverRequest, DriverResponse, PageDriver } from './adapters/page-driver';
@@ -132,6 +134,21 @@ export class EngineRouter implements BrowserApi {
         // `clickOrDescribe` looks before it clicks: only a failure before any input went out counts.
         if (!response.ok && response.code === 'debugger_unavailable' && prefs.fallback && (request.op === 'describe' || (request.op === 'clickOrDescribe' && response.effect !== 'maybe'))) return fail('stale_ref');
         return response;
+      }
+      case 'qgpObserve': {
+        // Text and digests are read by the page script, whatever engine the refs came from.
+        const page = await this.standard.run(tabId, request, signal);
+        if (!page.ok || page.op !== 'qgpObserve' || this.engineFor(tabId, request.generation) === 'standard') return page;
+        // Debugger refs: their state is read through the debugger, and only while it is still on.
+        // Otherwise the page script's answer stands (it does not know them: `stale`).
+        if (!cdp || !prefs.enabled) return page;
+        const refs = await cdp.run(tabId, request, signal);
+        const observations = page.observations.map((seen, index) => {
+          if (seen.kind !== 'target' && seen.kind !== 'value') return seen;
+          const fromDebugger = refs.ok && refs.op === 'qgpObserve' ? refs.observations[index] : undefined;
+          return fromDebugger?.kind === seen.kind ? fromDebugger : { kind: seen.kind, found: 'unreadable' as const };
+        });
+        return { ...page, observations };
       }
       default:
         return this.standard.run(tabId, request, signal);

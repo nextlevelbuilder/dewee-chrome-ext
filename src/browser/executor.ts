@@ -32,6 +32,7 @@ import {
 import type { OwnedTab, TabRegistry } from './tabs';
 import { CaptureStore, captureResult, type CaptureRecord } from './visual/capture-store';
 import { CAPTURE_TTL_MS, imageToCss, isNormalizedBox, toImagePixels, touchesMask } from './visual/geometry';
+import type { QgpState, QgpVerifier } from './qgp/verifier';
 import { redactWebMcpArgsPreview } from './webmcp';
 
 export class CommandError extends Error {
@@ -47,6 +48,8 @@ export class CommandError extends Error {
 /** Shared between the runner and the executor: once true, an interrupted command may have had an effect. */
 export interface ExecutionContext {
   sideEffect: boolean;
+  /** Set by the runner when the command asked for its postconditions to be checked (qgp/). */
+  qgp?: QgpState;
 }
 
 export interface Activity {
@@ -99,6 +102,8 @@ export interface ExecutorDeps {
   /** The captures a box can be resolved against; the session clears it on Pause, Stop, a revoke or a dropped connection. */
   captures?: CaptureStore;
   indicator?: IndicatorHooks;
+  /** Checks a command's postconditions after its action (qgp/verifier.ts). Reads only. */
+  qgp?: QgpVerifier;
   onActivity(activity: Activity, running: boolean): void;
   onTabsChanged(): void;
   now?(): number;
@@ -313,7 +318,19 @@ export class Executor {
       activity.domain = hostOf((await this.deps.api.getTab(tab.tabId))?.url);
       activity.tab = handle;
       this.deps.onActivity(activity, true);
-      return await this.onTab(command, grant, tab, signal, context, activity);
+      // What the checks compare with is read first, so the action's own checks stay the last thing before input.
+      const verify = this.deps.qgp?.begin(command, context.qgp) ?? null;
+      await verify?.before(tab, grant, signal);
+      let result: ActionResult[BrowserCommand['action']];
+      try {
+        result = await this.onTab(command, grant, tab, signal, context, activity);
+      } catch (error) {
+        verify?.failed(tab, context.sideEffect);
+        throw error;
+      }
+      // The action is over and its result stands: checking it only reads, and never changes that result.
+      await verify?.after(tab, grant, signal, result as Record<string, unknown>);
+      return result;
     } finally {
       // The debugger (Advanced) is held only while a command runs on the tab.
       await Promise.resolve(this.deps.api.release?.(tab.tabId)).catch(() => undefined);
@@ -482,6 +499,8 @@ export class Executor {
       }
       case 'screenshot': {
         this.recheck(command, signal);
+        // Taken as evidence for a check: only for the view that check looked at.
+        await this.deps.qgp?.checkVisual(command, context.qgp, tab, grant, signal);
         // The indicator is for the person: it is taken off the page while the picture is made.
         await this.deps.indicator?.conceal(tab.tabId, true).catch(() => undefined);
         // Under the visual contract the capture also measures itself, against the refs of this generation.

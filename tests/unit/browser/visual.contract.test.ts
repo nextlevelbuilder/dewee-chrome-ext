@@ -78,7 +78,10 @@ describe('Connected Browser visual contract 1', () => {
     expect(attach.safeParse({ ...contract.attach.request, visual_contract: true }).success).toBe(false);
     const { visual_contract: _left, ...withoutField } = contract.attach.request;
     expect(attach.safeParse(withoutField).success).toBe(true);
-    expect(Object.keys(shapeOf(attach))).toEqual(contract.attach.field_order);
+    // Action checks negotiate their own field (qgp_contract), which is no part of this contract; it sits before this one.
+    const fields = Object.keys(shapeOf(attach));
+    expect(fields.filter((field) => field !== 'qgp_contract')).toEqual(contract.attach.field_order);
+    expect(fields.at(-1)).toBe(contract.attach.field);
     expect(contract.attach.field_order.at(-1)).toBe(contract.attach.field);
     expect(contract.attach.rejection.message).toBe(`params must be an object with only the documented fields: json: unknown field "${contract.attach.field}"`);
     expect(contract.attach.request.capabilities).toContain(contract.attach.requires_capability);

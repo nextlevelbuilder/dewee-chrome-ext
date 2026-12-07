@@ -1,0 +1,8 @@
+{
+  "status": "proposal",
+  "repo": "nextlevelbuilder/dewee-chrome-ext",
+  "issue": "https://github.com/nextlevelbuilder/dewee-chrome-ext/issues/36",
+  "gateway_issue": "https://github.com/nextlevelbuilder/dewee/issues/1553",
+  "derived": "by hand",
+  "note": "QGP for connected-browser actions has no wire definition in nextlevelbuilder/dewee yet, so there is nothing to vendor. contract.json states what this extension implements and offers as the wire shape: an attach field, a `qgp` field beside the relay command envelope and a `qgp` report beside the command result. The extension sends none of it unless the person turned action checks on and the Gateway accepted `qgp_contract` at attach. scripts/sync-dewee-contract.mjs does not touch this folder. Replace it with a vendored fixture once the Gateway ships its declarations; until then nothing here is a claim about the Gateway."
+}

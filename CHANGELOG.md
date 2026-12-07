@@ -13,6 +13,7 @@ First MVP of the Dewee Chrome extension.
 
 ### Added
 
+- Connected browser: action checks (off by default). A workflow can state what should be true after a click, typing, a key, a navigation or a WebMCP call; the extension reads the page and reports whether the action ran and whether its effect was confirmed, as two separate facts, without sending page content. Set per connection or workspace in the browser drawer: Off, Check and report, or Check and make the agent look again; one screenshot can be allowed for cases the page cannot settle (Advanced mode only). Needs a Gateway that supports it; with any other Gateway nothing changes. See `docs/qgp-browser-postconditions.md`.
 - Chat: the transcript follows a reply only while you are at its end (within 80px). Scroll up to read and it stays put; a "New messages" button brings you back.
 - Chat: unsent text is kept per profile, workspace, agent and conversation in `storage.session`, restored when the panel reopens, and removed when the message is sent or the profile is signed out. The credential form is never part of it.
 - Chat: a streaming reply is rendered at most every 50 ms; a status line shows what the agent is busy with (`reasoning.activity`); files a reply produced are listed by name, type and size (a download link only for a self-hosted Gateway's own signed file route, never an inline preview).

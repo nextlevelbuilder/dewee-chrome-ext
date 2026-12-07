@@ -9,6 +9,7 @@ import { HIGHLIGHT_MS_DEFAULT, HIGHLIGHT_MS_MAX, HIGHLIGHT_MS_MIN, INDICATOR_MOD
 import { ASK_BUTTON_POSITIONS } from '@/protocol/ask-selection';
 import { QUICK_ACTION_LIMITS } from '@/protocol/quick-action-limits';
 import { customActionSchema, type CustomAction } from '@/protocol/quick-actions';
+import { qgpPrefSchema, type QgpPref } from '@/browser/qgp/policy';
 
 export const SETTINGS_KEY = 'settings';
 
@@ -22,8 +23,13 @@ const profileSchema = z.object({
 });
 export type Profile = z.infer<typeof profileSchema>;
 
+/** A level's action-check (QGP) choice. One that no longer parses inherits, and never takes the selection down with it. */
+const storedQgpPref = qgpPrefSchema.optional().catch(undefined);
+
 const workspaceSelection = z.object({
   agentKey: z.string().optional(),
+  /** Action checks for this workspace; absent inherits the connection's. */
+  qgp: storedQgpPref,
   /** Last open session per agent key. */
   sessions: z.record(z.string(), z.string()).default({}),
 });
@@ -31,6 +37,8 @@ export type WorkspaceSelection = z.infer<typeof workspaceSelection>;
 
 const profileSelection = z.object({
   workspaceId: z.string().optional(),
+  /** Action checks for this connection; absent is the default (off). */
+  qgp: storedQgpPref,
   workspaces: z.record(z.string(), workspaceSelection).default({}),
 });
 
@@ -174,6 +182,14 @@ export function withWorkspaceSelection(
 export function withSelectedWorkspace(settings: Settings, profileId: string, workspaceId: string | undefined): Settings {
   const profileSel = settings.selections[profileId] ?? { workspaces: {} };
   return { ...settings, selections: { ...settings.selections, [profileId]: { ...profileSel, workspaceId } } };
+}
+
+/** Changes the action-check choice of a connection (no workspace) or of one of its workspaces. */
+export function withQgpPref(settings: Settings, profileId: string, workspaceId: string | undefined, patch: Partial<QgpPref>): Settings {
+  const profileSel = settings.selections[profileId] ?? { workspaces: {} };
+  const merge = (current: QgpPref | undefined): QgpPref => ({ mode: 'inherit', visual: 'inherit', ...current, ...patch });
+  if (workspaceId === undefined) return { ...settings, selections: { ...settings.selections, [profileId]: { ...profileSel, qgp: merge(profileSel.qgp) } } };
+  return withWorkspaceSelection(settings, profileId, workspaceId, (current) => ({ ...current, qgp: merge(current.qgp) }));
 }
 
 /** Removes a profile and every remembered selection under it. */

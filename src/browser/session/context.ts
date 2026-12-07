@@ -19,6 +19,7 @@ import type { AdvancedEngine, EngineRouter } from '../engine-router';
 import type { PanelState } from '../panel-state';
 import { NavigationFence, chromeFenceApi, type FenceApi, type FencedTabs } from '../navigation-fence';
 import { grantExpired, type LocalGuard } from '../policy';
+import { QGP_OFF, type QgpLevels, type QgpPolicy } from '../qgp/policy';
 import type { ActionApi } from '../tab-marker';
 import type { PresenceApi } from '../tab-presence';
 import { TabRegistry } from '../tabs';
@@ -133,6 +134,11 @@ export class SessionContext {
   mode: PanelState['mode'] = 'off';
   device: z.infer<typeof deviceRecord> | null = null;
   locale: LocalePref = 'auto';
+  /** The person's action-check (QGP) setting for this connection and workspace, resolved. Off until they turn it on. */
+  qgp: QgpPolicy = QGP_OFF;
+  /** What each level says, as stored, and whether a workspace is selected (the panel shows both). */
+  qgpLevels: QgpLevels = {};
+  qgpWorkspace = false;
   /** How the in-page indicator looks and how much it shows (the person's preferences). */
   indicator: IndicatorPrefs = { mode: 'minimal', cursor: true, highlightMs: HIGHLIGHT_MS_DEFAULT, theme: 'system' };
   readonly tabs = new TabRegistry();

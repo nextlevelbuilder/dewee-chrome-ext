@@ -163,6 +163,36 @@ describe('EngineRouter', () => {
     expect(t.log).toEqual([]);
   });
 
+  it('reads text and digests for a postcondition check with the page script, and never attaches for Standard refs', async () => {
+    const t = setup({ prefs: { enabled: false, fallback: true } });
+    await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    t.setPrefs({ enabled: true, fallback: true });
+    await t.router.run(1, { op: 'qgpObserve', origins, generation: 1, items: [{ kind: 'target', ref: 'e1' }, { kind: 'digest' }] });
+    expect(t.log).toEqual(['standard:snapshot', 'standard:qgpObserve']);
+    expect(t.cdp.run).not.toHaveBeenCalled();
+    expect(t.cdp.prepare).not.toHaveBeenCalled();
+  });
+
+  it('reads the state of a debugger ref through the debugger, and text through the page script', async () => {
+    const t = setup();
+    const seen = { standard: [{ kind: 'target', found: 'stale' }, { kind: 'text', found: true }, { kind: 'value', found: 'stale' }], cdp: [{ kind: 'target', found: 'yes', visible: true, enabled: false, checked: null, expanded: null }, { kind: 'text', found: null }, { kind: 'value', found: 'yes', value: 'Ada' }] };
+    t.standard.run = async (_tabId, request) => (request.op === 'qgpObserve' ? { ok: true, op: 'qgpObserve', url: `${ORIGIN}/`, layout: '0a1b2c3d', observations: seen.standard } : { ok: true, op: request.op }) as never;
+    (t.cdp.run as ReturnType<typeof vi.fn>).mockImplementation(async (_tabId: number, request: { op: string }) => (request.op === 'qgpObserve' ? { ok: true, op: 'qgpObserve', url: `${ORIGIN}/`, layout: '', observations: seen.cdp } : { ok: true, op: 'snapshot', text: 'cdp', url: `${ORIGIN}/`, title: '' }));
+    await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    const items = [{ kind: 'target' as const, ref: 'e1' }, { kind: 'text' as const, text: 'Saved' }, { kind: 'value' as const, ref: 'e2' }];
+    await expect(t.router.run(1, { op: 'qgpObserve', origins, generation: 1, items })).resolves.toEqual({ ok: true, op: 'qgpObserve', url: `${ORIGIN}/`, layout: '0a1b2c3d', observations: [seen.cdp[0], seen.standard[1], seen.cdp[2]] });
+
+    // The debugger cannot answer (DevTools took it): the ref is unreadable, never guessed from the page script.
+    (t.cdp.run as ReturnType<typeof vi.fn>).mockImplementation(async () => ({ ok: false, code: 'debugger_unavailable' }));
+    await expect(t.router.run(1, { op: 'qgpObserve', origins, generation: 1, items })).resolves.toMatchObject({ observations: [{ kind: 'target', found: 'unreadable' }, seen.standard[1], { kind: 'value', found: 'unreadable' }] });
+
+    // Turned off since: the debugger is not used for a check either, and the page script does not know its refs.
+    t.setPrefs({ enabled: false, fallback: true });
+    (t.cdp.run as ReturnType<typeof vi.fn>).mockClear();
+    await expect(t.router.run(1, { op: 'qgpObserve', origins, generation: 1, items })).resolves.toMatchObject({ observations: seen.standard });
+    expect(t.cdp.run).not.toHaveBeenCalled();
+  });
+
   it('forgets a tab and lets the debugger go', async () => {
     const t = setup();
     await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
