@@ -127,10 +127,15 @@ function tier(item: OutlineItem): number {
  * line, and the last line says how many.
  */
 export function fit(items: OutlineItem[], maxChars: number): string {
+  return fitted(items, maxChars).text;
+}
+
+/** `fit`, with the items whose lines the text holds whole: what the reader was actually shown. */
+export function fitted(items: OutlineItem[], maxChars: number): { text: string; kept: OutlineItem[] } {
   const budget = Math.max(64, maxChars) - 48;
   const lines = items.map(lineOf);
   let total = lines.reduce((sum, line) => sum + line.length + 1, 0);
-  if (total <= budget) return lines.join('\n');
+  if (total <= budget) return { text: lines.join('\n'), kept: items };
   const dropped = new Set<number>();
   const order = items
     .map((item, index) => ({ index, rank: tier(item), landmark: item.kind === 'landmark' }))
@@ -143,8 +148,18 @@ export function fit(items: OutlineItem[], maxChars: number): string {
   }
   const kept = pruneLandmarks(items.filter((_, index) => !dropped.has(index)));
   const text = [...kept.map(lineOf), `… (truncated: ${items.length - kept.length} lines left out)`].join('\n');
-  // Landmark lines alone can still be too many on a page made of nothing else.
-  return text.length > maxChars ? `${text.slice(0, Math.max(0, maxChars - 16))}\n… (truncated)` : text;
+  if (text.length <= maxChars) return { text, kept };
+  // Landmark lines alone can still be too many on a page made of nothing else. The cut may fall
+  // inside a line: only the lines before it count as shown.
+  const cut = Math.max(0, maxChars - 16);
+  const whole: OutlineItem[] = [];
+  let end = -1;
+  for (const item of kept) {
+    end += lineOf(item).length + 1;
+    if (end > cut) break;
+    whole.push(item);
+  }
+  return { text: `${text.slice(0, cut)}\n… (truncated)`, kept: whole };
 }
 
 /** `outline` mode: the headings, each with the length of the text below it. Page chrome is not counted. */
@@ -195,9 +210,15 @@ export function renderRead(items: OutlineItem[], maxChars: number): string {
 
 /** Whole lines from the top until `maxChars`; the last line says the rest was cut. */
 export function clipLines(lines: string[], maxChars: number): string {
+  return clipped(lines, maxChars).text;
+}
+
+/** `clipLines`, with how many of the lines the text holds whole. */
+export function clipped(lines: string[], maxChars: number): { text: string; whole: number } {
   const budget = Math.max(64, maxChars) - 32;
   const kept: string[] = [];
   let used = 0;
+  let whole = 0;
   for (const line of lines) {
     if (used + line.length + 1 > budget) {
       // One line longer than the whole budget is cut rather than dropped, so something is always read.
@@ -207,6 +228,7 @@ export function clipLines(lines: string[], maxChars: number): string {
     }
     kept.push(line);
     used += line.length + 1;
+    whole += 1;
   }
-  return kept.join('\n');
+  return { text: kept.join('\n'), whole };
 }

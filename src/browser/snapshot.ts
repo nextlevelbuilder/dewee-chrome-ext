@@ -305,12 +305,24 @@ export function pageRun(request: PageRequest): PageResponse {
 
   const fingerprint = (el: Element, name: string): Fingerprint => ({ role: roleOf(el), name, sensitive: isSensitive(el), editable: isEditable(el), frameOrigin: pageOrigin(el.ownerDocument) });
 
-  /** The element's ref, new or known. Showing it in a snapshot is what brings its fingerprint up to date. */
-  function refFor(state: RefState, el: Element, name: string, container = false): string {
+  /**
+   * The ref an element is printed with, new or known. Reading the page hands these out and
+   * promises nothing: a ref stands for an element only once `show` ran for it.
+   */
+  function refFor(state: RefState, el: Element): string {
     const ref = state.ids.get(el) ?? `e${state.next++}`;
     state.ids.set(el, ref);
-    state.refs.set(ref, { el: new WeakRef(el), seen: fingerprint(el, name), container });
     return ref;
+  }
+
+  /**
+   * The returned text prints the ref on a line of its own: from here on it stands for the element
+   * as it is now. A snapshot that reads an element without printing it (a mode without refs, off
+   * screen, cut for length) must not call this, or a ref the agent got for one thing would
+   * quietly come to mean whatever the page put in its place.
+   */
+  function show(state: RefState, ref: string, el: Element, name: string, container = false): void {
+    state.refs.set(ref, { el: new WeakRef(el), seen: fingerprint(el, name), container });
   }
 
   const gone = (entry: RefEntry): boolean => entry.el.deref()?.isConnected !== true;
@@ -342,15 +354,21 @@ export function pageRun(request: PageRequest): PageResponse {
     let full = false;
     const budget = Math.max(64, maxChars) - 32;
 
-    const push = (line: string) => {
-      if (full) return;
+    /** True when the line went into the text. */
+    const push = (line: string): boolean => {
+      if (full) return false;
       if (used + line.length + 1 > budget) {
         full = true;
         lines.push('… (truncated)');
-        return;
+        return false;
       }
       lines.push(line);
       used += line.length + 1;
+      return true;
+    };
+    const pushRef = (el: Element, name: string, line: (ref: string) => string) => {
+      const ref = refFor(state, el);
+      if (push(line(ref))) show(state, ref, el, name);
     };
 
     const walk = (node: Element, indent: string) => {
@@ -384,7 +402,7 @@ export function pageRun(request: PageRequest): PageResponse {
         if (isTextEntry(el) && isSensitive(el)) {
           // A secret editable is one redacted line whatever its role or size; its text is never walked.
           const name = clip(nameOf(el), TEXT_LINE_MAX);
-          if (hasArea(el)) push(`${indent}[${refFor(state, el, name)}] ${INTERACTIVE_ROLES.has(role) ? role : 'textbox'} ${JSON.stringify(name)} value=[redacted]${isDisabled(el) ? ' disabled' : ''}`);
+          if (hasArea(el)) pushRef(el, name, (ref) => `${indent}[${ref}] ${INTERACTIVE_ROLES.has(role) ? role : 'textbox'} ${JSON.stringify(name)} value=[redacted]${isDisabled(el) ? ' disabled' : ''}`);
           continue;
         }
         // An element with a secret editable inside it is walked, not summed up in one line, so the
@@ -403,7 +421,7 @@ export function pageRun(request: PageRequest): PageResponse {
         if (summed && INTERACTIVE_ROLES.has(role) && hasArea(el)) {
           const name = clip(nameOf(el), TEXT_LINE_MAX);
           const type = inputType(el) === 'password' ? ' type=password' : '';
-          push(`${indent}[${refFor(state, el, name)}] ${role} ${JSON.stringify(name)}${type}${valueOf(el, role)}${isDisabled(el) ? ' disabled' : ''}`);
+          pushRef(el, name, (ref) => `${indent}[${ref}] ${role} ${JSON.stringify(name)}${type}${valueOf(el, role)}${isDisabled(el) ? ' disabled' : ''}`);
           continue;
         }
         walk(el, indent);
@@ -427,6 +445,8 @@ export function pageRun(request: PageRequest): PageResponse {
       if (!root?.isConnected) return { ok: false, code: 'element_not_found' };
       if (!request.origins.includes(pageOrigin(root.ownerDocument))) return { ok: false, code: 'origin_not_granted' };
     }
+    /** What the walk read, by the ref it gave out; only the refs the text prints are shown. */
+    const read = new Map<string, { el: Element; name: string; container: boolean }>();
     const ctx: WalkContext = {
       origins: request.origins,
       roleOf,
@@ -440,7 +460,11 @@ export function pageRun(request: PageRequest): PageResponse {
       textOf,
       holdsSecret,
       pageOrigin,
-      refFor: (el, name, container) => refFor(state, el, name, container),
+      refFor: (el, name, container) => {
+        const ref = refFor(state, el);
+        read.set(ref, { el, name, container });
+        return ref;
+      },
       knownRef: (el) => state.ids.get(el),
       interactiveRoles: INTERACTIVE_ROLES,
       skipTags: SKIP_TAGS,
@@ -450,6 +474,10 @@ export function pageRun(request: PageRequest): PageResponse {
     const title = collapse(document.title);
     const written = render(items, state.baseline, { mode, maxChars, viewportOnly, scope, url, title });
     state.baseline = written.baseline;
+    for (const ref of written.shown) {
+      const found = read.get(ref);
+      if (found) show(state, ref, found.el, found.name, found.container);
+    }
     if (scope === undefined) forgetGone(state);
     return { ok: true, op: 'snapshot', text: written.text, url, title, mode: written.mode, ...(written.deltaFallback ? { deltaFallback: true } : {}) };
   }

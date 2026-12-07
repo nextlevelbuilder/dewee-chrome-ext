@@ -198,6 +198,66 @@ describe('delta', () => {
   });
 });
 
+describe('what a snapshot printed', () => {
+  const big = () => [...shop(), ...Array.from({ length: 20 }, (_, i) => control(`e${i + 10}`, `Product ${i}`, { depth: 1, parents: ['e3'], inMain: true }))];
+  const renamed = (ref: string) => big().map((i) => (i.ref === ref ? { ...i, name: `${i.name} now` } : i));
+
+  it('lists the refs in the text, and none for read and outline', () => {
+    expect(render(shop(), undefined, request('interactive')).shown).toEqual(['e1', 'e2', 'e3', 'e4', 'e5', 'e6']);
+    expect(render(shop(), undefined, request('interactive', { viewportOnly: true })).shown).toEqual(['e1', 'e2', 'e3', 'e4']);
+    expect(render(shop(), undefined, request('read')).shown).toEqual([]);
+    expect(render(shop(), undefined, request('outline')).shown).toEqual([]);
+  });
+
+  it('lists only the refs of lines that fit', () => {
+    const items = [landmark('e1', 'main', { inMain: true }), ...Array.from({ length: 30 }, (_, i) => control(`e${i + 2}`, `Row action ${i}`, { depth: 1, parents: ['e1'], inMain: true, inViewport: i < 4 }))];
+    const out = render(items, undefined, request('interactive', { maxChars: 200 }));
+    expect(out.text).toMatch(/truncated/);
+    expect(out.shown.length).toBeGreaterThan(1);
+    expect(out.shown.length).toBeLessThan(31);
+    for (const ref of ['e1', ...Array.from({ length: 30 }, (_, i) => `e${i + 2}`)]) expect(out.shown.includes(ref)).toBe(out.text.includes(`[${ref}] `));
+  });
+
+  it('lists in a delta the refs of added and changed lines only', () => {
+    const { baseline } = render(big(), undefined, request('interactive'));
+    const next = [...renamed('e4').filter((i) => i.ref !== 'e29'), control('e40', 'Undo', { depth: 1, parents: ['e3'], inMain: true })];
+    expect(render(next, baseline, request('delta')).shown.sort()).toEqual(['e4', 'e40']);
+  });
+
+  it('keeps off the baseline a change that viewport_only left out', () => {
+    const { baseline } = render(big(), undefined, request('interactive'));
+    // e6 is off screen.
+    const next = renamed('e6');
+    const seen = render(next, baseline, request('interactive', { viewportOnly: true }));
+    expect(seen.text).not.toContain('Imprint');
+    expect(render(next, seen.baseline, request('delta')).text).toBe('~ [e6] link "Imprint now"');
+    const hidden = render(next, baseline, request('delta', { viewportOnly: true }));
+    expect(hidden.text).toBe('(no changes)');
+    expect(render(next, hidden.baseline, request('delta')).text).toBe('~ [e6] link "Imprint now"');
+  });
+
+  it('keeps off the baseline what a snapshot was too long to print', () => {
+    const { baseline } = render(big(), undefined, request('interactive'));
+    const next = renamed('e6');
+    const cut = render(next, baseline, request('interactive', { maxChars: 500 }));
+    expect(cut.text).toMatch(/truncated/);
+    expect(cut.text).not.toContain('Imprint');
+    expect(render(next, cut.baseline, request('delta')).text).toBe('~ [e6] link "Imprint now"');
+  });
+
+  it('starts the baseline from what was printed when nothing came before', () => {
+    const first = render(shop(), undefined, request('interactive', { viewportOnly: true }));
+    expect([...(first.baseline?.entries.keys() ?? [])].filter((key) => /^e\d+$/.test(key))).toEqual(['e1', 'e2', 'e3', 'e4']);
+  });
+
+  it('does not take a landmark that full mode kept for its text as part of the interactive outline', () => {
+    const items = [landmark('e1', 'main', { inMain: true }), text('Hello.', { depth: 1, parents: ['e1'], inMain: true }), landmark('e2', 'nav', { boilerplate: true }), control('e3', 'Home', { role: 'link', depth: 1, parents: ['e2'], boilerplate: true })];
+    const full = render(items, undefined, request('full'));
+    expect(full.text).toContain('[e1] main');
+    expect(render(items, full.baseline, request('delta')).text).toBe('(no changes)');
+  });
+});
+
 describe('hints', () => {
   it('names the icon of the common icon sets', () => {
     expect(iconFromClass('fa fa-trash')).toBe('trash');

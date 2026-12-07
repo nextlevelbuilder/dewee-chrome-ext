@@ -193,7 +193,12 @@ for the `generation` they came from; a navigation or reload bumps it and stale r
 fail with `stale_ref`. Each ref also remembers the element it named (role, name, whether it takes text, whether it is a sensitive field, and the origin of its frame): a
 ref whose element was replaced by a different one fails with `stale_ref` on its own, and the
 generation is bumped only when more than 60% of the elements the last snapshot named are gone, so a
-feed or chat that keeps adding content elsewhere no longer invalidates every ref. In Advanced mode a
+feed or chat that keeps adding content elsewhere no longer invalidates every ref. A ref exists, and its element is remembered, only from the moment a
+snapshot prints its line: an element that a snapshot read but did not print (`read` or `outline`
+mode, off screen with `viewport_only`, cut for `max_chars`) gets no ref, and one that already has a
+ref keeps the element it was last printed with, so the ref still fails with `stale_ref` if the page
+put something else there. Text on the page that spells out a ref changes nothing.
+In Advanced mode a
 ref is bound to the browser's own node id, so it cannot move to another element; there is no
 fingerprint to compare there. Password fields, hidden inputs and
 `autocomplete="cc-*|one-time-code"` values are never included (`value=[redacted]`).
@@ -274,6 +279,11 @@ changed, `modal: opened "<name>"` or `modal: closed` when a dialog came or went.
 the single line `(no changes)`. When there is no earlier snapshot to compare with (a new document
 or generation), or the delta would be longer than 70% of the interactive outline, the interactive
 outline is returned instead with `mode: "interactive"` and `delta_fallback: true`.
+
+A delta is compared with what earlier snapshots of the generation printed, line by line, not with
+what they merely read. A change that a snapshot left out (`viewport_only`, lines cut for
+`max_chars`, a delta line that was cut) is reported by the next delta that covers it. `read` and
+`outline` print no refs and leave the comparison untouched.
 
 **Disambiguation hints.** When two or more controls in a snapshot share a role and name, each gets
 a `hint="..."` (at most 60 characters) built from what tells them apart: its icon (`icon:trash`),
