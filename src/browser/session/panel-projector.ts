@@ -1,0 +1,181 @@
+/**
+ * What the person sees of the session: the `PanelState` pushed to every open side panel, and the
+ * toolbar badge, tab group and in-page frame on tabs an agent controls. It holds no secret and no
+ * page content: the current action, the tabs, a short timeline of finished actions.
+ */
+import type { Activity } from '../executor';
+import { BROWSER_PORT, type PanelState } from '../panel-state';
+import { grantExpired } from '../policy';
+import type { BrowserCommand, BrowserErrorCode } from '../protocol';
+import { prefersVietnamese, TabMarker, type ActionApi } from '../tab-marker';
+import { chromePresenceApi, type PresenceTab, TabPresence } from '../tab-presence';
+import { hostOf, type PanelPort, type SessionContext } from './context';
+
+const TIMELINE_MAX = 20;
+
+/** `chrome.action`, when the worker has it (not in unit tests). */
+function chromeAction(): ActionApi | null {
+  if (typeof chrome === 'undefined' || !chrome.action?.setBadgeText) return null;
+  return {
+    // `null` resets a tab to the global badge; the typings only list strings.
+    setBadgeText: (details) => chrome.action.setBadgeText(details as chrome.action.BadgeTextDetails),
+    setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
+    setTitle: (details) => chrome.action.setTitle(details),
+  };
+}
+
+export class PanelProjector {
+  private readonly ports = new Set<PanelPort>();
+  private readonly activities = new Map<string, Activity>();
+  /** Activities that just ended, kept until the runner reports their outcome (timeline). */
+  private readonly ended = new Map<string, Activity>();
+  /** Per owned tab: the agent and site of its last command, for the panel's tab list. */
+  readonly tabMeta = new Map<string, { agentName: string; domain: string }>();
+  private timeline: PanelState['timeline'] = [];
+  private readonly marker: TabMarker | null;
+  private readonly presence: TabPresence | null;
+
+  constructor(private readonly s: SessionContext) {
+    const action = s.deps.action === undefined ? chromeAction() : s.deps.action;
+    this.marker = action ? new TabMarker(action, 'Open Dewee', () => prefersVietnamese(this.s.locale)) : null;
+    const presence = s.deps.presence === undefined ? chromePresenceApi() : s.deps.presence;
+    this.presence = presence ? new TabPresence(presence, () => prefersVietnamese(this.s.locale)) : null;
+  }
+
+  connect(port: PanelPort): void {
+    if (port.name !== BROWSER_PORT) return;
+    this.ports.add(port);
+    this.s.approvals.panelOpened();
+    port.onDisconnect.addListener(() => {
+      this.ports.delete(port);
+      this.s.approvals.panelClosed();
+    });
+    this.post(port);
+  }
+
+  /** A command started or stopped running in a tab. */
+  onActivity(activity: Activity, running: boolean): void {
+    if (running) {
+      this.activities.set(activity.commandId, { ...activity });
+      if (activity.tab) this.tabMeta.set(activity.tab, { agentName: activity.agentName, domain: activity.domain });
+    } else {
+      this.activities.delete(activity.commandId);
+      this.ended.set(activity.commandId, { ...activity });
+      if (this.ended.size > 50) this.ended.delete(this.ended.keys().next().value as string);
+    }
+    this.broadcast();
+  }
+
+  /** The runner reported how a command ended: it goes on the timeline. */
+  onFinished(command: BrowserCommand, outcome: { ok: true } | { ok: false; code: BrowserErrorCode }): void {
+    const activity = this.ended.get(command.command_id);
+    this.ended.delete(command.command_id);
+    this.timeline = [
+      {
+        id: command.command_id,
+        at: this.s.now(),
+        agentName: activity?.agentName ?? command.agent_name ?? '',
+        action: command.action,
+        domain: activity?.domain ?? '',
+        ok: outcome.ok,
+        ...(outcome.ok ? {} : { code: outcome.code }),
+      },
+      ...this.timeline,
+    ].slice(0, TIMELINE_MAX);
+    this.broadcast();
+  }
+
+  onPageLoaded(tabId: number): void {
+    this.presence?.onPageLoaded(tabId);
+  }
+
+  state(): PanelState {
+    const { relay, grants, control, cdp, router, tabs } = this.s;
+    const activity = [...this.activities.values()].at(-1);
+    const activityGrant = activity ? grants.live.get(activity.grantId) : undefined;
+    return {
+      mode: this.s.mode,
+      kind: this.s.kind,
+      connection: this.s.mode === 'ready' ? relay.connection : 'offline',
+      error: relay.error,
+      device: this.s.device ? { ...this.s.device } : null,
+      grants: [...grants.live.values()],
+      control: control.state,
+      ...(control.state === 'paused' && control.pauseReason ? { pauseReason: control.pauseReason } : {}),
+      activity: activity
+        ? {
+            agentName: activity.agentName,
+            channel: activity.channel,
+            domain: activity.domain,
+            action: activity.action,
+            origins: activityGrant ? [...activityGrant.origins] : [],
+            expiresAt: activityGrant?.expires_at ?? null,
+          }
+        : null,
+      advanced: {
+        available: router.advancedAvailable,
+        enabled: cdp.prefs.enabled,
+        fallback: cdp.prefs.fallback,
+        attached: router.attachedTabs.length,
+      },
+      // Shared tabs are listed under shares.
+      tabs: tabs
+        .all()
+        .filter((tab) => !tab.shared)
+        .map((tab) => ({
+          handle: tab.handle,
+          agentName: this.tabMeta.get(tab.handle)?.agentName ?? '',
+          domain: this.tabMeta.get(tab.handle)?.domain ?? '',
+          expiresAt: grants.live.get(tab.grantId)?.expires_at ?? null,
+        })),
+      shares: tabs
+        .all()
+        .filter((tab) => tab.shared && grants.live.has(tab.grantId))
+        .map((tab) => ({
+          grantId: tab.grantId,
+          tabId: tab.tabId,
+          agentName: this.tabMeta.get(tab.handle)?.agentName ?? '',
+          domain: this.tabMeta.get(tab.handle)?.domain || hostOf(grants.live.get(tab.grantId)?.origins[0]),
+          expiresAt: grants.live.get(tab.grantId)?.expires_at ?? null,
+        })),
+      timeline: this.timeline.map((entry) => ({ ...entry })),
+      approvals: this.s.approvals.pending,
+    };
+  }
+
+  broadcast(): void {
+    for (const port of this.ports) this.post(port);
+  }
+
+  private post(port: PanelPort): void {
+    try {
+      port.postMessage({ type: 'browser.state', state: this.state() });
+    } catch {
+      this.ports.delete(port);
+    }
+  }
+
+  /** The toolbar badge on every tab an agent controls under a live grant. */
+  markTabs(): void {
+    const now = this.s.now();
+    const marked = new Map<number, string>();
+    const present = new Map<number, PresenceTab>();
+    for (const tab of this.s.tabs.all()) {
+      const grant = this.s.grants.live.get(tab.grantId);
+      if (!grant || grantExpired(grant, now)) continue;
+      const agentName = this.tabMeta.get(tab.handle)?.agentName ?? '';
+      marked.set(tab.tabId, agentName);
+      present.set(tab.tabId, { agentName, shared: Boolean(tab.shared) });
+    }
+    this.marker?.sync(marked);
+    this.presence?.sync(present);
+  }
+
+  /** Nothing of the stopped profile stays on screen. */
+  reset(): void {
+    this.activities.clear();
+    this.ended.clear();
+    this.tabMeta.clear();
+    this.timeline = [];
+  }
+}
