@@ -238,6 +238,19 @@ describe('a server without quick/run', () => {
     expect(client.streamChat).toHaveBeenCalledTimes(1);
   });
 
+  it('learns that only from a generate action: a 404 for a memory save may be about its agent', async () => {
+    await configure();
+    const client = fakeClient(STREAM);
+    await play(client, run('r1', { actionId: PRESET_IDS.memorize }));
+    client.quickRun.mockImplementation(async function* () {
+      yield* streamEvents('generate');
+    });
+    const events = await play(client, run('r2'));
+    expect(client.quickRun).toHaveBeenCalledTimes(2);
+    expect(client.streamChat).not.toHaveBeenCalled();
+    expect(events[0]).toMatchObject({ transport: 'quick_run' });
+  });
+
   it('keeps what it learned to one connection and workspace', async () => {
     await configure();
     const client = fakeClient(STREAM);

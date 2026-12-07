@@ -152,7 +152,8 @@ async function execute(run: Run, message: QuickRunMessage, tab: chrome.tabs.Tab,
   const canFallBack = execution.kind === 'quick_generate';
   if (!(canFallBack && (withoutQuickRun.get(server) ?? 0) > deps.now())) {
     if (await runQuick(runContext, execution, body)) return void withoutQuickRun.delete(server);
-    withoutQuickRun.set(server, deps.now() + QUICK_RUN_RECHECK_MS);
+    // Remembered only from a generate run: a 404 for another mode may be about its agent, not the endpoint.
+    if (canFallBack) withoutQuickRun.set(server, deps.now() + QUICK_RUN_RECHECK_MS);
   }
   if (!canFallBack) return fail('quick_run_unavailable');
   return runOverChat(runContext);
