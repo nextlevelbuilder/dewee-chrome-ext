@@ -66,11 +66,26 @@ describe('runtime message routing', () => {
     const sendResponse = vi.fn();
     expect(onRuntimeMessage({ type: 'ask.actions.list' }, pageSender(), sendResponse)).toBe(true);
     // The feature is off in this worker, so the page learns nothing.
-    await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith({ askInEditable: false, actions: [] }));
+    await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith({ askInEditable: false, locale: 'en', actions: [] }));
     expect(handled).not.toHaveBeenCalled();
 
     const fromPanel = vi.fn();
     expect(onRuntimeMessage({ type: 'ask.actions.list' }, panelSender(), fromPanel)).toBe(true);
     await vi.waitFor(() => expect(fromPanel).toHaveBeenCalledWith({ ok: false, code: 'invalid_request' }));
+  });
+
+  it('lets a web page open the side panel or Settings, and reach nothing else through those', () => {
+    const handled = vi.spyOn(BrowserSession.prototype, 'handleRequest');
+    const openOptions = vi.spyOn(fakeBrowser.runtime, 'openOptionsPage').mockResolvedValue(undefined as never);
+    const sendResponse = vi.fn();
+    expect(onRuntimeMessage({ type: 'ask.openSidePanelWithContext' }, pageSender(), sendResponse)).toBe(false);
+    expect(chrome.sidePanel.open).toHaveBeenCalledWith({ windowId: 3 });
+    expect(onRuntimeMessage({ type: 'ask.openOptions' }, pageSender(), sendResponse)).toBe(false);
+    expect(openOptions).toHaveBeenCalledTimes(1);
+    // The same messages from a subframe are refused like any other.
+    expect(onRuntimeMessage({ type: 'ask.openOptions' }, pageSender({ frameId: 4, url: 'https://ads.example.net/frame' }), vi.fn())).toBe(true);
+    expect(openOptions).toHaveBeenCalledTimes(1);
+    expect(handled).not.toHaveBeenCalled();
+    expect(sendResponse).not.toHaveBeenCalled();
   });
 });

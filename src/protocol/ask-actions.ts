@@ -35,11 +35,13 @@ export type PageQuickAction = z.infer<typeof pageActionSchema>;
 export const askActionsResponseSchema = z.strictObject({
   /** Whether the button may also appear in text fields. */
   askInEditable: z.boolean(),
+  /** The interface language, so the page UI matches the side panel. */
+  locale: z.enum(['en', 'vi']),
   actions: z.array(pageActionSchema),
 });
 export type AskActionsResponse = z.infer<typeof askActionsResponseSchema>;
 
-export const NO_PAGE_ACTIONS: AskActionsResponse = { askInEditable: false, actions: [] };
+export const NO_PAGE_ACTIONS: AskActionsResponse = { askInEditable: false, locale: 'en', actions: [] };
 
 /** Copies the listed fields one by one; anything not named here never leaves the worker. */
 function toPageAction(action: CustomAction): PageQuickAction {

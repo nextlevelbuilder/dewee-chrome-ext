@@ -1,5 +1,5 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
-import { handleAskActionsList, handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, syncAskScript } from '../../../src/background/ask-selection';
+import { handleAskActionsList, handleAskOpenOptions, handleAskOpenSidePanel, handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, syncAskScript } from '../../../src/background/ask-selection';
 import { askActionsResponseSchema, type AskActionsResponse } from '../../../src/protocol/ask-actions';
 import { ASK_DRAFT_KEY } from '../../../src/protocol/ask-selection';
 import { builtInQuickActions, PRESET_IDS } from '../../../src/protocol/quick-action-presets';
@@ -152,7 +152,7 @@ describe('handleAskActionsList', () => {
   it('answers a top-level page with the built-in actions and nothing else about the settings', async () => {
     await turnOn({ profiles: [{ id: 'p_gw', name: 'Gateway', kind: 'gateway', origin: 'https://gw.example.test', remember: true }], activeProfileId: 'p_gw' });
     const answer = await ask();
-    expect(Object.keys(answer).sort()).toEqual(['actions', 'askInEditable']);
+    expect(Object.keys(answer).sort()).toEqual(['actions', 'askInEditable', 'locale']);
     expect(answer.askInEditable).toBe(false);
     expect(answer.actions.map((action) => action.id)).toEqual(Object.values(PRESET_IDS));
     expect(askActionsResponseSchema.safeParse(answer).success).toBe(true);
@@ -215,8 +215,87 @@ describe('handleAskActionsList', () => {
   it('gives an empty list once the feature is off, even to a page that still has the script', async () => {
     await turnOn();
     await setAsk(false);
-    expect(await ask()).toEqual({ askInEditable: false, actions: [] });
+    expect(await ask()).toEqual({ askInEditable: false, locale: 'en', actions: [] });
     expect(await syncAskScript()).toBe(false);
-    expect(await ask()).toEqual({ askInEditable: false, actions: [] });
+    expect(await ask()).toEqual({ askInEditable: false, locale: 'en', actions: [] });
+  });
+});
+
+describe('handleAskOpenSidePanel', () => {
+  const open = { type: 'ask.openSidePanelWithContext', text: 'Quoted words' };
+  const draft = async () => (await fakeBrowser.storage.session.get(ASK_DRAFT_KEY))[ASK_DRAFT_KEY] as { text: string; windowId: number } | undefined;
+  const titled = () => pageSender({ tab: { ...tab, title: 'Tab title' } as chrome.tabs.Tab });
+
+  beforeEach(async () => {
+    await fakeBrowser.storage.session.remove(ASK_DRAFT_KEY);
+    vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(true as never);
+    await setAsk(true);
+    await syncAskScript();
+  });
+
+  it('opens the panel before awaiting anything and quotes the text with the title and address of the tab', async () => {
+    expect(handleAskOpenSidePanel(open, titled())).toBe(true);
+    expect(chromeStub.sidePanel.open).toHaveBeenCalledWith({ windowId: 3 });
+    await vi.waitFor(async () => expect(await draft()).toBeDefined());
+    const kept = (await draft())!;
+    expect(kept.windowId).toBe(3);
+    expect(kept.text).toContain('> Quoted words');
+    expect(kept.text).toContain('Tab title');
+    expect(kept.text).toContain('https://example.com/page');
+    // The address is the tab's, cleaned of its query; a page cannot name another one.
+    expect(kept.text).not.toContain('token=abc');
+  });
+
+  it('just opens the panel when there is nothing to quote', async () => {
+    expect(handleAskOpenSidePanel({ type: 'ask.openSidePanelWithContext' }, titled())).toBe(true);
+    expect(chromeStub.sidePanel.open).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await draft()).toBeUndefined();
+  });
+
+  it('takes no address or title from the message, and nothing from another sender', async () => {
+    expect(handleAskOpenSidePanel({ ...open, url: 'https://evil.example/' }, titled())).toBe(false);
+    expect(handleAskOpenSidePanel({ ...open, title: 'Fake' }, titled())).toBe(false);
+    expect(handleAskOpenSidePanel(open, pageSender({ frameId: 2 }))).toBe(false);
+    expect(handleAskOpenSidePanel(open, pageSender({ id: 'other-extension' }))).toBe(false);
+    expect(handleAskOpenSidePanel(open, { id: fakeBrowser.runtime.id, url: fakeBrowser.runtime.getURL('/sidepanel.html') })).toBe(false);
+    expect(handleAskOpenSidePanel({ type: 'ask.selection', text: 'x', url: 'https://example.com/', title: 'T' }, titled())).toBe(false);
+    expect(chromeStub.sidePanel.open).not.toHaveBeenCalled();
+  });
+
+  it('opens nothing for a page whose script outlived the feature', async () => {
+    await setAsk(false);
+    expect(await syncAskScript()).toBe(false);
+    expect(handleAskOpenSidePanel(open, titled())).toBe(true);
+    expect(chromeStub.sidePanel.open).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await draft()).toBeUndefined();
+  });
+});
+
+describe('handleAskOpenOptions', () => {
+  beforeEach(async () => {
+    vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(true as never);
+    await setAsk(true);
+    await syncAskScript();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('opens Settings for the page script of a top-level page only', () => {
+    const openOptions = vi.spyOn(fakeBrowser.runtime, 'openOptionsPage').mockResolvedValue(undefined as never);
+    expect(handleAskOpenOptions({ type: 'ask.openOptions' }, pageSender())).toBe(true);
+    expect(openOptions).toHaveBeenCalledTimes(1);
+    expect(handleAskOpenOptions({ type: 'ask.openOptions', section: 'credentials' }, pageSender())).toBe(false);
+    expect(handleAskOpenOptions({ type: 'ask.openOptions' }, pageSender({ frameId: 2 }))).toBe(false);
+    expect(handleAskOpenOptions({ type: 'ask.position' }, pageSender())).toBe(false);
+    expect(openOptions).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens nothing once the feature is off', async () => {
+    const openOptions = vi.spyOn(fakeBrowser.runtime, 'openOptionsPage').mockResolvedValue(undefined as never);
+    await setAsk(false);
+    expect(await syncAskScript()).toBe(false);
+    expect(handleAskOpenOptions({ type: 'ask.openOptions' }, pageSender())).toBe(true);
+    expect(openOptions).not.toHaveBeenCalled();
   });
 });

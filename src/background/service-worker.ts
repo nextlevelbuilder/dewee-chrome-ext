@@ -9,8 +9,11 @@ import { isApiError } from '@/api/errors';
 import { BROWSER_PORT } from '@/browser/panel-state';
 import { BROWSER_ALARM, BrowserSession } from '@/browser/session';
 import { requestSchema, type BackgroundRequest, type BackgroundResponse, type BrowserRequest } from '@/protocol/messages';
+import { QUICK_PORT } from '@/protocol/quick-port';
 import { SETTINGS_KEY } from '@/shared/settings';
-import { handleAskActionsList, handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, lockLocalStorage, syncAskScript } from './ask-selection';
+import { onAskMenuClicked, syncAskMenu } from './ask-context-menu';
+import { connectQuickPort, forgetQuickTab } from './ask-quick-runner';
+import { handleAskActionsList, handleAskOpenOptions, handleAskOpenSidePanel, handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, lockLocalStorage, syncAskScript } from './ask-selection';
 import { BADGE_ALARM, refreshPendingBadge } from './pending-badge';
 import { authorizationFor, renewFor, signIn, signOut } from './token-manager';
 
@@ -56,9 +59,9 @@ async function handle(message: unknown, sender: chrome.runtime.MessageSender): P
 
 /**
  * Routes one `runtime.onMessage` message. A web page's content script may only send `ask.selection`,
- * the two read-only `ask.position` and `ask.actions.list` requests, or the owned-tab input notice;
- * it never reaches the auth or `browser.*` handlers. Returns true when `sendResponse` will be
- * called later.
+ * `ask.openSidePanelWithContext`, `ask.openOptions`, the two read-only `ask.position` and
+ * `ask.actions.list` requests, or the owned-tab input notice; it never reaches the auth or
+ * `browser.*` handlers. Returns true when `sendResponse` will be called later.
  */
 export function onRuntimeMessage(message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: BackgroundResponse) => void): boolean {
   if (isFromWebPage(sender)) {
@@ -70,7 +73,7 @@ export function onRuntimeMessage(message: unknown, sender: chrome.runtime.Messag
       return true;
     } else if (handleAskActionsList(message, sender, sendResponse as (response: unknown) => void)) {
       return true;
-    } else {
+    } else if (!handleAskOpenSidePanel(message, sender) && !handleAskOpenOptions(message, sender)) {
       handleAskSelection(message, sender);
     }
     return false;
@@ -89,7 +92,12 @@ export function startServiceWorker(): void {
   browser.runtime.onMessage.addListener((message, sender, sendResponse) => onRuntimeMessage(message, sender, sendResponse));
 
   // The side panel follows browser control state over a port; only this extension's pages may connect.
+  // The one port a web page's content script may open runs a quick action and carries results only.
   browser.runtime.onConnect.addListener((port) => {
+    if (port.name === QUICK_PORT) {
+      connectQuickPort(port);
+      return;
+    }
     if (port.name !== BROWSER_PORT || !port.sender || !isFromExtensionPage(port.sender)) {
       port.disconnect();
       return;
@@ -97,8 +105,15 @@ export function startServiceWorker(): void {
     browserSession.connectPanel(port);
   });
 
-  // The page script follows the preference and the granted site access.
-  const syncAsk = () => void syncAskScript().catch(() => undefined);
+  // Registered here, synchronously, so a click that wakes the worker is still delivered.
+  chrome.contextMenus.onClicked.addListener(onAskMenuClicked);
+
+  // The page script and the right-click menu follow the preference and the granted site access.
+  const syncAsk = () =>
+    void syncAskScript()
+      .catch(() => undefined)
+      .then(syncAskMenu)
+      .catch(() => undefined);
   const syncBrowser = (credentialChanged = false) => void browserSession.sync({ credentialChanged }).catch(() => undefined);
   browser.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && SETTINGS_KEY in changes) {
@@ -110,7 +125,10 @@ export function startServiceWorker(): void {
   });
   browser.permissions.onAdded.addListener(syncAsk);
   browser.permissions.onRemoved.addListener(syncAsk);
-  browser.tabs.onRemoved.addListener((tabId) => browserSession.onTabRemoved(tabId));
+  browser.tabs.onRemoved.addListener((tabId) => {
+    browserSession.onTabRemoved(tabId);
+    forgetQuickTab(tabId);
+  });
   browser.tabs.onUpdated.addListener((tabId, change) => browserSession.onTabUpdated(tabId, change));
   // Learn the current state in a freshly started worker, so a stale page script is ignored and the relay re-attaches.
   syncAsk();

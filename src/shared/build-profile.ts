@@ -16,7 +16,8 @@ export type BuildProfile = 'standard' | 'advanced';
 
 /** Manifest permissions every build needs. */
 /** `activeTab`: the tab in front when the person opens Dewee can be read to offer "Let the agent use this tab" (no install warning). */
-export const BASE_PERMISSIONS = ['sidePanel', 'storage', 'identity', 'alarms', 'scripting', 'activeTab', 'tabGroups'] as const;
+/** `contextMenus`: the "Ask Dewee" entry in the right-click menu, present only while that feature is on (no install warning). */
+export const BASE_PERMISSIONS = ['sidePanel', 'storage', 'identity', 'alarms', 'scripting', 'activeTab', 'tabGroups', 'contextMenus'] as const;
 
 /** Unset or empty means Standard; anything else unknown fails the build instead of silently picking one. */
 export function profileFromEnv(value: string | undefined): BuildProfile {
