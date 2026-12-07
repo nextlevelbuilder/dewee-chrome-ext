@@ -18,6 +18,7 @@ import { CommandError, Executor, type ExecutionContext } from '@/browser/executo
 import { LocalGuard, type ControlState } from '@/browser/policy';
 import { actionResultSchemas, methodParamsSchemas, parseCommand, type BrowserCommand, type Grant } from '@/browser/protocol';
 import { TabRegistry } from '@/browser/tabs';
+import { dispatchRuntime, RUNTIME_SLOT } from '@/browser/page-runtime';
 import { canonicalSchemaHash, redactWebMcpArgsPreview, webmcpRun } from '@/browser/webmcp';
 
 const GRANT_ID = '11111111-1111-4111-8111-111111111111';
@@ -153,6 +154,29 @@ describe('webmcpRun isolated-world script', () => {
       expect(absent.available).toBe(false);
       expect(absent.tools).toEqual([]);
     }
+  });
+
+  it('hashes every discovered schema with the one canonical hash the service worker and the Gateway use', async () => {
+    const schemas: Record<string, unknown> = {
+      sorted_and_escaped: { type: 'object', required: ['a'], properties: { z: { type: 'string', description: 'a < b & c > d' }, a: { type: 'integer' } } },
+      missing: undefined,
+      empty: {},
+      // Serializes to `{}`: the Gateway hashes what arrives on the wire, which is the empty schema.
+      only_undefined: { title: undefined },
+    };
+    Object.defineProperty(document, 'modelContext', {
+      configurable: true,
+      writable: true,
+      value: { getTools: () => Object.entries(schemas).map(([name, inputSchema]) => ({ name, description: '', inputSchema })) },
+    });
+    const disc = await webmcpRun({ op: 'webmcpDiscover', origins: [window.location.origin] });
+    if (!disc.ok || disc.op !== 'webmcpDiscover') throw new Error('expected discover ok');
+    expect(disc.tools.map((tool) => tool.name)).toEqual(Object.keys(schemas));
+    // What goes on the wire hashes to the same digest on the other side.
+    for (const tool of disc.tools) expect(tool.schema_hash, tool.name).toBe(await canonicalSchemaHash(tool.input_schema));
+    expect(disc.tools[0]!.schema_hash).toBe('f3de205a743b44365939b4242ac7dd44ce55f6bd95419614b9e6a76cc9e828dd');
+    const emptyHash = await canonicalSchemaHash({});
+    expect(disc.tools.slice(1).map((tool) => tool.schema_hash)).toEqual([emptyHash, emptyHash, emptyHash]);
   });
 
   it('discovers tools, enforces live schema_hash before invoke, parses Chrome 158 stringified output, scrubs secrets, and marks post-dispatch failure effect: maybe', async () => {
@@ -484,25 +508,26 @@ describe('webmcpRun output size and redaction bounds', () => {
 });
 
 describe('chrome-api runPageScript WebMCP isolation', () => {
-  it('injects webmcpRun strictly in frame 0 isolated world (never world: MAIN) after locking storage.local', async () => {
+  it('runs the bundled WebMCP script strictly in frame 0 isolated world (never world: MAIN) after locking storage.local', async () => {
     const setAccessLevel = vi.fn(async () => undefined);
-    const executeScript = vi.fn(async (_injection: Record<string, unknown>) => [
-      { result: { ok: true, op: 'webmcpDiscover', url: 'https://example.com', title: 'Ex', available: false, tools: [] } },
-    ]);
+    const discovered = { ok: true, op: 'webmcpDiscover', url: 'https://example.com', title: 'Ex', available: false, tools: [] };
+    // The document has not loaded the script yet: the first call says so, then the file is loaded.
+    const executeScript = vi
+      .fn(async (_injection: Record<string, unknown>): Promise<Array<{ result?: unknown }>> => [{ result: discovered }])
+      .mockResolvedValueOnce([{ result: { runtimeMissing: true } }])
+      .mockResolvedValueOnce([{}]);
     vi.stubGlobal('chrome', {
       storage: { local: { setAccessLevel } },
       scripting: { executeScript },
     });
 
-    const res = await runPageScript(7, { op: 'webmcpDiscover', origins: ['https://example.com'] });
+    const request = { op: 'webmcpDiscover' as const, origins: ['https://example.com'] };
+    const res = await runPageScript(7, request);
     expect(res.ok).toBe(true);
     expect(setAccessLevel).toHaveBeenCalledWith({ accessLevel: 'TRUSTED_CONTEXTS' });
-    expect(executeScript).toHaveBeenCalledWith({
-      target: { tabId: 7, frameIds: [0] },
-      func: webmcpRun,
-      args: [{ op: 'webmcpDiscover', origins: ['https://example.com'] }],
-    });
-    // Explicitly verify world is omitted (defaults to ISOLATED, never MAIN).
-    expect(executeScript.mock.calls[0]?.[0]?.world).toBeUndefined();
+    const call = { target: { tabId: 7, frameIds: [0] }, func: dispatchRuntime, args: [RUNTIME_SLOT, 'webmcp', request] };
+    expect(executeScript.mock.calls.map(([injection]) => injection)).toEqual([call, { target: { tabId: 7, frameIds: [0] }, files: ['webmcp-runtime.js'] }, call]);
+    // Explicitly verify world is omitted on every injection (defaults to ISOLATED, never MAIN).
+    for (const [injection] of executeScript.mock.calls) expect(injection.world).toBeUndefined();
   });
 });

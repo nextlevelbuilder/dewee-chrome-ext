@@ -1,16 +1,16 @@
 /**
  * The Chrome calls the executor makes, behind one small interface so the executor can be tested
  * without a browser. The Standard page adapter lives here: `chrome.tabs`, `chrome.scripting` (with
- * the bundled `pageRun`) and `permissions.getAll`. No `tabs` permission (URL and title are visible
- * for origins the person granted), no code strings. The Advanced adapter (`adapters/cdp/`) is
- * routed in front of `run` by `engine-router.ts` when the person turned the debugger on.
+ * the bundled page scripts, see page-runtime.ts) and `permissions.getAll`. No `tabs` permission
+ * (URL and title are visible for origins the person granted), no code strings. The Advanced
+ * adapter (`adapters/cdp/`) is routed in front of `run` by `engine-router.ts` when the person
+ * turned the debugger on.
  */
 import { browser } from 'wxt/browser';
 import { lockLocalStorage } from '@/background/ask-selection';
 import { patternCoversExactHost } from '@/shared/origin';
 import type { DriverRequest, DriverResponse, PageDriver } from './adapters/page-driver';
-import { pageRun, type PageResponse } from './snapshot';
-import { webmcpRun, type WebMcpDriverResponse } from './webmcp';
+import { dispatchRuntime, isRuntimeMissing, RUNTIME_FILES, RUNTIME_SLOT, type RuntimeName } from './page-runtime';
 
 export interface TabInfo {
   url?: string;
@@ -32,6 +32,20 @@ export interface BrowserApi extends PageDriver {
 /** Page operations that send input or invoke side effects on the page. */
 const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'type', 'press', 'webmcpInvoke']);
 
+/**
+ * Calls a bundled page script in the tab's top frame, in Chrome's default ISOLATED world (never
+ * `world: "MAIN"`, never `chrome.debugger`). The script file is loaded the first time a document
+ * is asked for it; a document that already has it answers in one call.
+ */
+async function callRuntime(tabId: number, name: RuntimeName, request: DriverRequest): Promise<unknown> {
+  const target = { tabId, frameIds: [0] };
+  const call = async () => (await chrome.scripting.executeScript({ target, func: dispatchRuntime, args: [RUNTIME_SLOT, name, request] }))[0]?.result;
+  const first = await call();
+  if (!isRuntimeMissing(first)) return first;
+  await chrome.scripting.executeScript({ target, files: [RUNTIME_FILES[name]] });
+  return call();
+}
+
 /** Runs one request through the bundled page script (the Standard adapter). */
 export async function runPageScript(tabId: number, request: DriverRequest): Promise<DriverResponse> {
   // Screenshots need the debugger (Advanced adapter); the page script cannot take one.
@@ -42,13 +56,11 @@ export async function runPageScript(tabId: number, request: DriverRequest): Prom
   // tab navigated or closed.
   const unknown = INPUT_OPS.has(request.op) ? ({ effect: 'maybe' } as const) : {};
   try {
-    if (request.op === 'webmcpDiscover' || request.op === 'webmcpInvoke') {
-      // Runs strictly in Chrome's default ISOLATED world (never world: "MAIN", never chrome.debugger).
-      const [frame] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: webmcpRun, args: [request] });
-      return (frame?.result as WebMcpDriverResponse | undefined) ?? { ok: false, code: 'internal', ...unknown };
-    }
-    const [frame] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: pageRun, args: [request] });
-    return (frame?.result as PageResponse | undefined) ?? { ok: false, code: 'internal', ...unknown };
+    const name: RuntimeName = request.op === 'webmcpDiscover' || request.op === 'webmcpInvoke' ? 'webmcp' : 'page';
+    const result = await callRuntime(tabId, name, request);
+    // The document changed between loading the script and calling it: the request never ran.
+    if (isRuntimeMissing(result)) return { ok: false, code: 'internal' };
+    return (result as DriverResponse | undefined) ?? { ok: false, code: 'internal', ...unknown };
   } catch {
     // Chrome refuses injection into pages without host access (or restricted pages), or the tab went away.
     return { ok: false, code: 'origin_not_granted', ...unknown };

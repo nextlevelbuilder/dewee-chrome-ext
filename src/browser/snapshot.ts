@@ -1,11 +1,12 @@
 /**
- * The page side of the executor: one function bundled with the extension and injected with
- * `chrome.scripting.executeScript({ func, args })` into the isolated world of an owned tab. It is
- * never built from a string and never receives code; the Gateway only picks an operation and
- * plain arguments.
+ * The page side of the executor: one function bundled with the extension as the `page-runtime.js`
+ * script (src/entrypoints/page-runtime.ts) and loaded with `chrome.scripting.executeScript` into
+ * the isolated world of an owned tab. It is never built from a string and never receives code; the
+ * Gateway only picks an operation and plain arguments.
  *
- * `executeScript` serializes the function's source, so `pageRun` must be self-contained: every
- * helper is declared inside it and nothing from this module's scope is referenced.
+ * The script is bundled, so this module imports what it shares with the rest of the extension (the
+ * sensitive-field rule, wire limits). It must stay free of the schema library and of anything that
+ * only works in the service worker.
  *
  * Snapshot: a compact accessibility outline, one element per line (`[e12] button "Sign in"`).
  * Refs live in the isolated world (invisible to the page), bound to a generation the extension
@@ -15,7 +16,9 @@
  * cross-origin frames are omitted and same-origin frames are included only when their origin is
  * in the grant.
  */
+import { TYPED_VALUE_MAX } from './limits';
 import type { PressKey } from './protocol';
+import { isEditableField, isSensitiveField, type FieldAttributes } from './sensitive';
 
 export type PageRequest =
   | { op: 'snapshot'; origins: string[]; generation: number; maxChars: number }
@@ -51,8 +54,6 @@ export function pageRun(request: PageRequest): PageResponse {
   const MUTATION_LIMIT = 200;
   const TEXT_LINE_MAX = 300;
   const VALUE_MAX = 200;
-  /** Mirrors TYPED_VALUE_MAX in protocol.ts (this function is serialized, so it cannot import it). */
-  const TYPED_VALUE_MAX = 2000;
 
   interface RefState {
     generation: number;
@@ -71,7 +72,6 @@ export function pageRun(request: PageRequest): PageResponse {
     'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem',
   ]);
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'svg', 'SVG', 'CANVAS', 'VIDEO', 'AUDIO', 'OBJECT', 'EMBED']);
-  const TEXT_INPUT_TYPES = new Set(['', 'text', 'email', 'search', 'tel', 'url', 'number', 'password', 'date', 'datetime-local', 'month', 'time', 'week']);
 
   const collapse = (text: string | null | undefined) => (text ?? '').replace(/\s+/g, ' ').trim();
   const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
@@ -147,32 +147,16 @@ export function pageRun(request: PageRequest): PageResponse {
     return rect.width > 0 && rect.height > 0;
   }
 
-  /** Words in a field's name or id that mark a password, PIN or one-time code. */
-  const SECRET_WORDS = new Set(['pass', 'password', 'passwd', 'passcode', 'passphrase', 'pwd', 'pin', 'otp', 'totp', 'otc', 'mfa', '2fa']);
+  const fieldOf = (el: Element): FieldAttributes => ({ tag: tagOf(el), type: attr(el, 'type'), autocomplete: attr(el, 'autocomplete'), name: attr(el, 'name'), id: attr(el, 'id') });
 
   /**
    * Password, PIN, payment card and one-time-code fields: their values never leave the page and
-   * nothing is typed into them. A password field switched to `type=text` by a "show password"
-   * button is still caught by its `autocomplete`, name or id.
+   * nothing is typed into them. The rule itself is in sensitive.ts, shared with the debugger adapter.
    */
-  function isSensitive(el: Element): boolean {
-    if (inputType(el) === 'password') return true;
-    const autocomplete = (attr(el, 'autocomplete') ?? '').toLowerCase();
-    if (/(^|\s)(cc-|one-time-code|current-password|new-password)/.test(autocomplete)) return true;
-    const raw = `${attr(el, 'name') ?? ''} ${attr(el, 'id') ?? ''}`;
-    // Split camelCase and separators into words, so "userPin" and "otp_code" match but "shipping" does not.
-    const hints = raw.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
-    if (hints.split(/[^a-z0-9]+/).some((word) => SECRET_WORDS.has(word) || word.startsWith('password'))) return true;
-    return /card.?num|cc.?num|cc.?number|cvc|cvv|csc|security.?code|card.?code|expiry|exp.?date|iban|verification.?code|auth.?code|one.?time/.test(hints);
-  }
+  const isSensitive = (el: Element): boolean => isSensitiveField(fieldOf(el));
 
-  function isEditable(el: Element): boolean {
-    const tag = tagOf(el);
-    if (tag === 'TEXTAREA') return !(el as HTMLTextAreaElement).readOnly;
-    if (tag === 'INPUT') return TEXT_INPUT_TYPES.has(inputType(el)) && !(el as HTMLInputElement).readOnly;
-    const editable = attr(el, 'contenteditable');
-    return editable !== null && editable !== 'false';
-  }
+  const isEditable = (el: Element): boolean =>
+    isEditableField({ ...fieldOf(el), readonly: (el as HTMLInputElement).readOnly === true, contenteditable: attr(el, 'contenteditable') });
 
   function isDisabled(el: Element): boolean {
     if ((el as HTMLButtonElement).disabled === true) return true;

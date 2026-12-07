@@ -1,8 +1,8 @@
 /**
  * Which form fields hold secrets (password, PIN, payment card, one-time code), decided from the
- * element's attributes only. The debugger adapter uses this; the bundled page script (`pageRun` in
- * snapshot.ts) must stay self-contained, so it carries the same rule inline. A parity test keeps
- * the two in step (tests/unit/browser/sensitive.test.ts).
+ * element's attributes only. The one rule for both adapters: the debugger adapter and the bundled
+ * page script (`pageRun` in snapshot.ts) import it from here. Keep this module free of imports, so
+ * the page script stays small.
  */
 
 export interface FieldAttributes {
@@ -17,6 +17,10 @@ export interface FieldAttributes {
 /** Words in a field's name or id that mark a password, PIN or one-time code. */
 const SECRET_WORDS = new Set(['pass', 'password', 'passwd', 'passcode', 'passphrase', 'pwd', 'pin', 'otp', 'totp', 'otc', 'mfa', '2fa']);
 
+/**
+ * A password field switched to `type=text` by a "show password" button is still caught by its
+ * `autocomplete`, name or id.
+ */
 export function isSensitiveField(field: FieldAttributes): boolean {
   if (field.tag.toUpperCase() === 'INPUT' && (field.type ?? '').toLowerCase() === 'password') return true;
   const autocomplete = (field.autocomplete ?? '').toLowerCase();

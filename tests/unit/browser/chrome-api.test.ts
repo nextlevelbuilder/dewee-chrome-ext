@@ -1,8 +1,9 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { chromeBrowserApi } from '@/browser/chrome-api';
+import { dispatchRuntime, RUNTIME_SLOT } from '@/browser/page-runtime';
 
 const setAccessLevel = vi.fn(async () => undefined);
-const executeScript = vi.fn(async () => [{ result: { ok: true, op: 'scroll' } }]);
+const executeScript = vi.fn(async (_injection: Record<string, unknown>): Promise<Array<{ result?: unknown }>> => [{ result: { ok: true, op: 'scroll' } }]);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -50,5 +51,42 @@ describe('chromeBrowserApi.run', () => {
     expect(await chromeBrowserApi.run(7, { op: 'press', origins: ['https://shop.example.test'], key: 'Tab' })).toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
     executeScript.mockResolvedValueOnce([]);
     expect(await chromeBrowserApi.run(7, { op: 'click', origins: ['https://shop.example.test'], generation: 1, ref: 'e1' })).toEqual({ ok: false, code: 'internal', effect: 'maybe' });
+  });
+
+  it('loads the bundled script file once for a document that does not have it, then calls it', async () => {
+    const request = { op: 'scroll' as const, origins: ['https://shop.example.test'], direction: 'down' as const, amount: 'page' as const };
+    executeScript.mockResolvedValueOnce([{ result: { runtimeMissing: true } }]).mockResolvedValueOnce([{}]);
+    expect(await chromeBrowserApi.run(7, request)).toEqual({ ok: true, op: 'scroll' });
+    const target = { tabId: 7, frameIds: [0] };
+    const call = { target, func: dispatchRuntime, args: [RUNTIME_SLOT, 'page', request] };
+    expect(executeScript.mock.calls.map(([injection]) => injection)).toEqual([call, { target, files: ['page-runtime.js'] }, call]);
+
+    // A document that already has the script answers in one call.
+    executeScript.mockClear();
+    expect(await chromeBrowserApi.run(7, request)).toEqual({ ok: true, op: 'scroll' });
+    expect(executeScript.mock.calls.map(([injection]) => injection)).toEqual([call]);
+  });
+
+  it('never injects code as a string or into the page world', async () => {
+    executeScript.mockResolvedValueOnce([{ result: { runtimeMissing: true } }]).mockResolvedValueOnce([{}]);
+    await chromeBrowserApi.run(7, { op: 'watch', origins: ['https://shop.example.test'] });
+    for (const [injection] of executeScript.mock.calls) {
+      expect(injection.world).toBeUndefined();
+      expect(Object.keys(injection).sort()).toEqual('files' in injection ? ['files', 'target'] : ['args', 'func', 'target']);
+    }
+  });
+
+  it('reports a request the document never received as not run', async () => {
+    // The tab navigated between loading the script and calling it: the new document has no script.
+    executeScript.mockResolvedValue([{ result: { runtimeMissing: true } }]);
+    expect(await chromeBrowserApi.run(7, { op: 'click', origins: ['https://shop.example.test'], generation: 1, ref: 'e1' })).toEqual({ ok: false, code: 'internal' });
+    expect(executeScript).toHaveBeenCalledTimes(3);
+    executeScript.mockReset();
+    executeScript.mockImplementation(async () => [{ result: { ok: true, op: 'scroll' } }]);
+  });
+
+  it('marks an input step as possibly applied when loading the script file fails', async () => {
+    executeScript.mockResolvedValueOnce([{ result: { runtimeMissing: true } }]).mockRejectedValueOnce(new Error('Frame was removed'));
+    expect(await chromeBrowserApi.run(7, { op: 'press', origins: ['https://shop.example.test'], key: 'Tab' })).toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
   });
 });
