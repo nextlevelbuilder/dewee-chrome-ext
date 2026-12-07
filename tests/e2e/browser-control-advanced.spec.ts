@@ -7,7 +7,7 @@
  * adapter's attach fails exactly as it does when DevTools or another debugging extension holds
  * the tab. Opening real DevTools is not scriptable from Playwright.
  */
-import type { Page, Worker } from '@playwright/test';
+import type { BrowserContext, Page, Worker } from '@playwright/test';
 import { dumpStorage, expect, test } from './fixtures';
 import { BrowserRelay, startPageServer } from './support/browser-relay';
 import { connectedBrowser, refOf } from './support/connect-browser';
@@ -149,14 +149,41 @@ test('reads and acts inside a same-site frame, and leaves a cross-site frame out
   expect(await run('screenshot', { tab: 't1' })).toMatchObject({ ok: true });
 });
 
-test('presses keys in a background agent tab where nothing has focus', async ({ serviceWorker, openPanel }) => {
+/**
+ * Playwright makes every page it holds act as focused, which a person's background tab never is.
+ * Turned off, Chrome marks nothing on the page focused (not even the page itself), so a key has no
+ * visible focus to go to: the case an agent's tab is in.
+ */
+async function unfocused(context: BrowserContext, page: Page): Promise<void> {
+  await (await context.newCDPSession(page)).send('Emulation.setFocusEmulationEnabled', { enabled: false });
+}
+
+test('presses keys in a background agent tab where nothing has focus', async ({ serviceWorker, openPanel, context }) => {
   await connectAdvanced(serviceWorker, openPanel);
   await openSite();
   const tabId = await siteTabId(serviceWorker);
   // Agent tabs open in the background; nothing on the page was focused.
   expect(await serviceWorker.evaluate(async (id) => (await chrome.tabs.get(id)).active, tabId)).toBe(false);
+  await unfocused(context, context.pages().find((p) => p.url().startsWith(siteOrigin))!);
   expect(await run('press', { tab: 't1', key: 'PageDown' })).toMatchObject({ ok: true });
   expect(await run('press', { tab: 't1', key: 'Escape' })).toMatchObject({ ok: true });
+  await expect.poll(() => siteAttached(serviceWorker)).toBe(false);
+});
+
+test('presses keys in a background agent tab whose page holds a blank editor frame and a srcdoc frame', async ({ serviceWorker, openPanel, context }) => {
+  await connectAdvanced(serviceWorker, openPanel);
+  await openSite('/blank-editor', 'E2E Blank Editor');
+  const tabId = await siteTabId(serviceWorker);
+  // Never brought to the front: nothing on the page shows focus, and neither frame has an origin of its own.
+  expect(await serviceWorker.evaluate(async (id) => (await chrome.tabs.get(id)).active, tabId)).toBe(false);
+  const page = context.pages().find((p) => p.url().startsWith(siteOrigin))!;
+  expect(page.frames().map((f) => f.url()).sort()).toEqual(['about:blank', 'about:srcdoc', `${siteOrigin}/blank-editor`]);
+  await unfocused(context, page);
+  expect(await run('press', { tab: 't1', key: 'PageDown' })).toMatchObject({ ok: true });
+  expect(await run('press', { tab: 't1', key: 'Escape' })).toMatchObject({ ok: true });
+  // The keys went to the page itself, not into the editor.
+  await expect.poll(() => page.evaluate(() => document.body.dataset.keys ?? '')).toBe('PageDown Escape ');
+  expect(await page.frameLocator('iframe[title="Editor"]').locator('body').textContent()).toBe('Draft text e2e');
   await expect.poll(() => siteAttached(serviceWorker)).toBe(false);
 });
 
