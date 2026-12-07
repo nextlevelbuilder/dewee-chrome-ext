@@ -2,13 +2,15 @@ import { ApprovalBroker } from '@/browser/approvals';
 import type { BrowserApi, TabInfo } from '@/browser/chrome-api';
 import { Executor, type ExecutionContext, type IndicatorHooks } from '@/browser/executor';
 import { isHighRiskTarget, LocalGuard, type ControlState } from '@/browser/policy';
-import type { DriverRequest, DriverResponse } from '@/browser/adapters/page-driver';
+import type { DriverRequest, DriverResponse, ScreenshotGeometry } from '@/browser/adapters/page-driver';
 import { actionParamsSchemas, actionResultSchemas, type BrowserCommand, type Grant } from '@/browser/protocol';
 import { TabRegistry } from '@/browser/tabs';
+import { CaptureStore } from '@/browser/visual/capture-store';
+import { CAPTURE_TTL_MS } from '@/browser/visual/geometry';
 
 type PageRequest = DriverRequest;
 type PageResponse = DriverResponse;
-import { AGENT_ID, command, grant, GRANT_ID, NOW, ORIGIN } from './fixtures';
+import { AGENT_ID, command, grant, GRANT_ID, NOW, ORIGIN, OTHER_AGENT_ID } from './fixtures';
 import { flush } from './fake-socket';
 
 interface FakeTab extends TabInfo {
@@ -22,7 +24,9 @@ function pendingId(approvals: ApprovalBroker): string {
   return first.id;
 }
 
-function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean; fence?: () => Promise<void>; indicator?: IndicatorHooks } = {}) {
+function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean; visual?: boolean; fence?: () => Promise<void>; indicator?: IndicatorHooks } = {}) {
+  const clock = { now: NOW };
+  const captures = new CaptureStore();
   const browserTabs = new Map<number, FakeTab>();
   let nextTabId = 100;
   const pageCalls: DriverRequest[] = [];
@@ -106,7 +110,7 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
       const info = await api.getTab(tabId);
       return info === null ? null : info.url;
     },
-    now: () => NOW,
+    now: () => clock.now,
   });
   const activities: string[] = [];
   /** What the indicator was given to name, in order. */
@@ -122,13 +126,15 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     screenshots: () => options.screenshots ?? false,
     relayContract: () => options.relayContract ?? 1,
     webmcp: () => options.webmcp ?? false,
+    visual: () => options.visual ?? false,
+    captures,
     indicator: options.indicator,
     onActivity: (activity, running) => {
       activities.push(`${running ? 'start' : 'end'}:${activity.action}`);
       if (running) targets.push(activity.target);
     },
     onTabsChanged: () => undefined,
-    now: () => NOW,
+    now: () => clock.now,
     sleep: async (ms, signal) => {
       sleeps.push(ms);
       if (signal.aborted) throw signal.reason;
@@ -169,6 +175,8 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     run,
     setControl: (state: ControlState) => (control = state),
     setGrant: (value: Grant | undefined) => (current = value),
+    clock,
+    captures,
   };
 }
 
@@ -1179,5 +1187,357 @@ describe('Executor and the in-page indicator', () => {
     const broken = setup({ screenshots: true, indicator: { ...w.hooks, conceal: async () => Promise.reject(new Error('no tab')) } });
     broken.ownTab();
     await expect(broken.run(command('screenshot', { tab: 't1' })).promise).resolves.toMatchObject({ mime: 'image/jpeg' });
+  });
+});
+
+describe('Executor: capture geometry and resolve_visual', () => {
+  const OTHER_ORIGIN = 'https://pay.example.test';
+  const UNKNOWN_CAPTURE = '99999999-9999-4999-8999-999999999999';
+  /** What the adapter measured: a half-size JPEG of a density 2 capture, the password field blacked out. */
+  const GEOMETRY: ScreenshotGeometry = {
+    digest: 'd'.repeat(64),
+    source: { width: 1600, height: 1200 },
+    image: { width: 800, height: 600 },
+    view: { width: 800, height: 600, scrollX: 0, scrollY: 0, pageScale: 1, zoom: 1, deviceWidth: 1600, deviceHeight: 1200 },
+    pixelRatio: { x: 2, y: 2 },
+    masks: [{ x: 8, y: 118, width: 104, height: 14 }],
+    refs: [{ ref: 'e3', box: { left: 0.0125, top: 0.2333, right: 0.1375, bottom: 0.25 } }],
+  };
+  /** The Next button, as fractions of the picture. */
+  const NEXT = { left: 0.0125, top: 0.2333, right: 0.1375, bottom: 0.25 };
+  type Locate = Extract<DriverResponse, { op: 'locate' }>;
+  const RESOLVED: Locate = { ok: true, op: 'locate', outcome: 'resolved', ref: 'e3', role: 'button', name: 'Next' };
+
+  function visual(options: { visual?: boolean; geometry?: ScreenshotGeometry | null; locate?: (t: ReturnType<typeof setup>) => DriverResponse; grant?: Grant } = {}) {
+    const t: ReturnType<typeof setup> = setup({
+      screenshots: true,
+      visual: options.visual ?? true,
+      grant: options.grant,
+      page: (request) => {
+        if (request.op === 'snapshot') return { ok: true, op: 'snapshot', text: '[e3] button "Next"', url: `${ORIGIN}/cart`, title: 'Cart' };
+        if (request.op === 'screenshot') return { ok: true, op: 'screenshot', data: '/9j/AAAA', ...(options.geometry === null ? {} : { geometry: options.geometry ?? GEOMETRY }) };
+        if (request.op === 'locate') return options.locate ? options.locate(t) : RESOLVED;
+        return { ok: true, op: request.op } as DriverResponse;
+      },
+    });
+    t.ownTab();
+    return t;
+  }
+  /** Snapshots (generation 1) and takes a screenshot; answers the capture of the result. */
+  async function captured(t: ReturnType<typeof setup>) {
+    await t.run(command('snapshot', { tab: 't1' })).promise;
+    const shot = await t.run(command('screenshot', { tab: 't1' })).promise;
+    const capture = (shot as { capture?: { id: string } }).capture;
+    if (!capture) throw new Error('the screenshot carried no capture');
+    return capture.id;
+  }
+  const resolve = (t: ReturnType<typeof setup>, captureId: string, box = NEXT, overrides: Partial<BrowserCommand> = {}) => t.run(command('resolve_visual', { tab: 't1', capture_id: captureId, box }, overrides));
+  const locates = (t: ReturnType<typeof setup>) => t.pageCalls.filter((call) => call.op === 'locate');
+  const refusal = (refused: string, resnapshot: boolean, id: string) => ({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', generation: 1, capture_id: id, resolved: false, refusal: refused, resnapshot });
+
+  it('answers a screenshot exactly as before on a connection without the visual contract', async () => {
+    const t = visual({ visual: false });
+    await t.run(command('snapshot', { tab: 't1' })).promise;
+    await expect(t.run(command('screenshot', { tab: 't1' })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, mime: 'image/jpeg', data_base64: '/9j/AAAA' });
+    // The adapter is not even asked to measure, and nothing is remembered.
+    expect(t.pageCalls.find((call) => call.op === 'screenshot')).toEqual({ op: 'screenshot', origins: [ORIGIN] });
+    expect(t.captures.get(7)).toBeUndefined();
+  });
+
+  it('refuses resolve_visual on a connection without the visual contract, before anything is looked at', async () => {
+    const t = visual({ visual: false });
+    await expect(resolve(t, UNKNOWN_CAPTURE).promise).rejects.toMatchObject({ code: 'unsupported_capability' });
+    expect(t.pageCalls).toEqual([]);
+  });
+
+  it('refuses resolve_visual without the debugger, like a screenshot', async () => {
+    const t = setup({ visual: true });
+    t.ownTab();
+    await expect(resolve(t, UNKNOWN_CAPTURE).promise).rejects.toMatchObject({ code: 'unsupported_capability' });
+    expect(t.pageCalls).toEqual([]);
+  });
+
+  it('adds the measured capture to a screenshot, bound to the grant, generation and origin', async () => {
+    const t = visual();
+    await t.run(command('snapshot', { tab: 't1' })).promise;
+    const result = await t.run(command('screenshot', { tab: 't1' })).promise;
+    expect(t.pageCalls.find((call) => call.op === 'screenshot')).toEqual({ op: 'screenshot', origins: [ORIGIN], generation: 1 });
+    expect(actionResultSchemas.screenshot.safeParse(result).success).toBe(true);
+    expect(result).toEqual({
+      tab: 't1',
+      url: `${ORIGIN}/cart`,
+      mime: 'image/jpeg',
+      data_base64: '/9j/AAAA',
+      capture: {
+        id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        digest: 'd'.repeat(64),
+        captured_at: new Date(NOW).toISOString(),
+        grant_id: GRANT_ID,
+        generation: 1,
+        origin: ORIGIN,
+        source: { width: 1600, height: 1200 },
+        image: { width: 800, height: 600 },
+        scale: { x: 0.5, y: 0.5 },
+        viewport: { width: 800, height: 600 },
+        scroll: { x: 0, y: 0 },
+        pixel_ratio: { x: 2, y: 2 },
+        page_scale: 1,
+        zoom: 1,
+        masks: [{ x: 8, y: 118, width: 104, height: 14 }],
+        refs: [{ ref: 'e3', box: NEXT }],
+      },
+    });
+  });
+
+  it('remembers measurements only: no image, no digest, no ref boxes, no names', async () => {
+    const t = visual();
+    const id = await captured(t);
+    const record = t.captures.get(7);
+    expect(record).toMatchObject({ id, tabId: 7, grantId: GRANT_ID, agentId: AGENT_ID, generation: 1, origin: ORIGIN, capturedAt: NOW });
+    expect(Object.keys(record ?? {}).sort()).toEqual(['agentId', 'capturedAt', 'generation', 'geometry', 'grantId', 'id', 'origin', 'tabId']);
+    expect(Object.keys(record?.geometry ?? {}).sort()).toEqual(['image', 'masks', 'pixelRatio', 'source', 'view']);
+    expect(JSON.stringify(record)).not.toContain('/9j/AAAA');
+  });
+
+  it('sends the plain screenshot when the geometry was not measured, and forgets the earlier capture', async () => {
+    let measured = true;
+    const t: ReturnType<typeof setup> = setup({
+      screenshots: true,
+      visual: true,
+      page: (request) => (request.op === 'screenshot' ? { ok: true, op: 'screenshot', data: '/9j/AAAA', ...(measured ? { geometry: GEOMETRY } : {}) } : ({ ok: true, op: request.op } as DriverResponse)),
+    });
+    t.ownTab();
+    const first = (await t.run(command('screenshot', { tab: 't1' })).promise) as { capture?: { id: string } };
+    expect(first.capture).toBeDefined();
+    measured = false;
+    await expect(t.run(command('screenshot', { tab: 't1' })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, mime: 'image/jpeg', data_base64: '/9j/AAAA' });
+    // The picture the Gateway holds now is the unmeasured one: the old capture names nothing any more.
+    expect(t.captures.get(7)).toBeUndefined();
+    await expect(resolve(t, first.capture?.id ?? '').promise).resolves.toMatchObject({ resolved: false, refusal: 'stale_capture' });
+  });
+
+  it('sends the plain screenshot when there are more masks than a capture lists', async () => {
+    const t = visual({ geometry: { ...GEOMETRY, masks: Array.from({ length: 1025 }, (_, i) => ({ x: i, y: 0, width: 1, height: 1 })) } });
+    const result = await t.run(command('screenshot', { tab: 't1' })).promise;
+    expect(result).not.toHaveProperty('capture');
+    expect(t.captures.get(7)).toBeUndefined();
+  });
+
+  it('names the element a box fits, by its existing ref, and touches nothing', async () => {
+    const t = visual();
+    const id = await captured(t);
+    const { promise, context } = resolve(t, id);
+    const result = await promise;
+    expect(result).toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', generation: 1, capture_id: id, resolved: true, ref: 'e3', role: 'button', name: 'Next' });
+    expect(actionResultSchemas.resolve_visual.safeParse(result).success).toBe(true);
+    // Read-class: no side effect, no click, no approval, and only one page call, the lookup.
+    expect(context.sideEffect).toBe(false);
+    expect(t.clicks()).toBe(0);
+    expect(t.approvals.pending).toEqual([]);
+    expect(opsOf(t.pageCalls)).toEqual(['snapshot', 'screenshot', 'locate']);
+  });
+
+  it('hands the adapter the box in CSS pixels of the captured viewport, undoing the downscale and the pixel ratio', async () => {
+    const t = visual();
+    const id = await captured(t);
+    await resolve(t, id).promise;
+    const [request] = locates(t) as Array<Extract<DriverRequest, { op: 'locate' }>>;
+    expect(request).toMatchObject({ op: 'locate', origins: [ORIGIN], generation: 1, view: GEOMETRY.view });
+    expect(request?.box.left).toBeCloseTo(10, 5);
+    expect(request?.box.top).toBeCloseTo(139.98, 2);
+    expect(request?.box.right).toBeCloseTo(110, 5);
+    expect(request?.box.bottom).toBeCloseTo(150, 5);
+  });
+
+  it('the click that follows is an ordinary click: a risky target still waits for the person', async () => {
+    const t = visual({ locate: () => ({ ok: true, op: 'locate', outcome: 'resolved', ref: 'e3', role: 'button', name: 'Pay now' }) });
+    const id = await captured(t);
+    await expect(resolve(t, id).promise).resolves.toMatchObject({ resolved: true, ref: 'e3', name: 'Pay now' });
+    expect(t.approvals.pending).toEqual([]);
+    expect(isHighRiskTarget('button', 'Pay now')).toBe(true);
+  });
+
+  it('refuses a box that is not inside the image', async () => {
+    const t = visual();
+    const id = await captured(t);
+    for (const box of [
+      { left: Number.NaN, top: 0, right: 1, bottom: 1 },
+      { left: 0, top: 0, right: Number.POSITIVE_INFINITY, bottom: 1 },
+      { left: -0.1, top: 0, right: 0.5, bottom: 0.5 },
+      { left: 0, top: 0, right: 1.2, bottom: 0.5 },
+      { left: 0.6, top: 0.1, right: 0.4, bottom: 0.5 },
+    ]) {
+      // Past the schema (as if it had been bypassed), the executor still refuses.
+      await expect(resolve(t, id, box).promise).rejects.toMatchObject({ code: 'invalid_params' });
+      expect(actionParamsSchemas.resolve_visual.safeParse({ tab: 't1', capture_id: id, box }).success).toBe(false);
+    }
+    expect(locates(t)).toEqual([]);
+  });
+
+  it('answers stale for a capture it does not know, without looking at the page', async () => {
+    const t = visual();
+    const id = await captured(t);
+    await expect(resolve(t, UNKNOWN_CAPTURE).promise).resolves.toEqual(refusal('stale_capture', true, UNKNOWN_CAPTURE));
+    // A tab that was never captured.
+    const bare = visual();
+    await bare.run(command('snapshot', { tab: 't1' })).promise;
+    await expect(resolve(bare, id).promise).resolves.toEqual(refusal('stale_capture', true, id));
+    expect([...locates(t), ...locates(bare)]).toEqual([]);
+  });
+
+  it('answers stale for the capture before the latest one', async () => {
+    const t = visual();
+    const first = await captured(t);
+    const second = (await t.run(command('screenshot', { tab: 't1' })).promise) as { capture: { id: string } };
+    expect(second.capture.id).not.toBe(first);
+    await expect(resolve(t, first).promise).resolves.toMatchObject({ resolved: false, refusal: 'stale_capture' });
+    await expect(resolve(t, second.capture.id).promise).resolves.toMatchObject({ resolved: true, ref: 'e3' });
+  });
+
+  it('answers stale once the capture is older than a minute', async () => {
+    const t = visual();
+    const id = await captured(t);
+    t.clock.now = NOW + CAPTURE_TTL_MS;
+    await expect(resolve(t, id).promise).resolves.toMatchObject({ resolved: true });
+    t.clock.now = NOW + CAPTURE_TTL_MS + 1;
+    await expect(resolve(t, id).promise).resolves.toEqual(refusal('stale_capture', true, id));
+    expect(locates(t)).toHaveLength(1);
+  });
+
+  it('answers stale once the generation moved: the refs of the capture are from the one before', async () => {
+    const t = visual();
+    const id = await captured(t);
+    // Another snapshot of the same page keeps the generation, and the capture with it.
+    await t.run(command('snapshot', { tab: 't1' })).promise;
+    await expect(resolve(t, id).promise).resolves.toMatchObject({ resolved: true });
+    t.tabs.bump(7);
+    await expect(resolve(t, id).promise).resolves.toEqual({ ...refusal('stale_capture', true, id), generation: 2 });
+    expect(locates(t)).toHaveLength(1);
+  });
+
+  it('answers stale after the page changed or the tab moved to another granted origin', async () => {
+    const t = visual();
+    const id = await captured(t);
+    t.executor.pageChanged(7);
+    expect(t.captures.get(7)).toBeUndefined();
+    await expect(resolve(t, id).promise).resolves.toMatchObject({ resolved: false, refusal: 'stale_capture' });
+
+    const moved = visual({ grant: grant({ origins: [ORIGIN, OTHER_ORIGIN] }) });
+    vi.mocked(moved.api.hasHostPermission).mockResolvedValue(true);
+    const other = await captured(moved);
+    const tab = moved.browserTabs.get(7);
+    if (tab) tab.url = `${OTHER_ORIGIN}/checkout`;
+    await expect(resolve(moved, other).promise).resolves.toMatchObject({ resolved: false, refusal: 'stale_capture', url: `${OTHER_ORIGIN}/checkout` });
+    expect([...locates(t), ...locates(moved)]).toEqual([]);
+  });
+
+  it('answers stale for a capture another agent or another grant took', async () => {
+    const t = visual({ grant: grant({ agent_ids: [AGENT_ID, OTHER_AGENT_ID] }) });
+    const id = await captured(t);
+    await expect(resolve(t, id, NEXT, { agent_id: OTHER_AGENT_ID }).promise).resolves.toMatchObject({ resolved: false, refusal: 'stale_capture' });
+
+    const record = t.captures.get(7);
+    if (record) record.grantId = '88888888-8888-4888-8888-888888888888';
+    await expect(resolve(t, id).promise).resolves.toMatchObject({ resolved: false, refusal: 'stale_capture' });
+    expect(locates(t)).toEqual([]);
+  });
+
+  it('forgets the capture when the tab is closed', async () => {
+    const t = visual();
+    await captured(t);
+    await t.run(command('close', { tab: 't1' })).promise;
+    expect(t.captures.get(7)).toBeUndefined();
+
+    const gone = visual();
+    const id = await captured(gone);
+    gone.browserTabs.delete(7);
+    await expect(resolve(gone, id).promise).rejects.toMatchObject({ code: 'tab_closed' });
+    expect(locates(gone)).toEqual([]);
+  });
+
+  it('answers masked for a box that touches a blacked-out area, without looking at the page', async () => {
+    const t = visual();
+    const id = await captured(t);
+    // The mask is at (8, 118) to (112, 132) of the 800 x 600 image.
+    await expect(resolve(t, id, { left: 0.01, top: 0.19, right: 0.14, bottom: 0.23 }).promise).resolves.toEqual(refusal('masked', false, id));
+    await expect(resolve(t, id, { left: 0.13, top: 0.21, right: 0.3, bottom: 0.3 }).promise).resolves.toMatchObject({ refusal: 'masked' });
+    await expect(resolve(t, id, { left: 0, top: 0, right: 1, bottom: 1 }).promise).resolves.toMatchObject({ refusal: 'masked' });
+    expect(locates(t)).toEqual([]);
+  });
+
+  it.each([
+    ['no_target', true],
+    ['ambiguous', false],
+    ['covered', false],
+    ['not_interactable', false],
+    ['masked', false],
+    ['stale_capture', true],
+  ] as const)('passes on the adapter answering %s', async (outcome, resnapshot) => {
+    const t = visual({ locate: () => ({ ok: true, op: 'locate', outcome }) });
+    const id = await captured(t);
+    const result = await resolve(t, id).promise;
+    expect(result).toEqual(refusal(outcome, resnapshot, id));
+    expect(actionResultSchemas.resolve_visual.safeParse(result).success).toBe(true);
+  });
+
+  it('names nothing when Pause, Stop or a revoke came while the element was looked up', async () => {
+    const paused = visual({ locate: (t) => (t.setControl('paused'), RESOLVED) });
+    await expect(resolve(paused, await captured(paused)).promise).rejects.toMatchObject({ code: 'device_paused' });
+
+    const stopped = visual({ locate: (t) => (t.setControl('stopped'), RESOLVED) });
+    await expect(resolve(stopped, await captured(stopped)).promise).rejects.toBeInstanceOf(Error);
+
+    const revoked = visual({ locate: (t) => (t.setGrant(undefined), RESOLVED) });
+    await expect(resolve(revoked, await captured(revoked)).promise).rejects.toMatchObject({ code: expect.stringMatching(/^(grant_revoked|no_grant)$/) });
+
+    const controller = new AbortController();
+    const cancelled = visual({ locate: () => (controller.abort(), RESOLVED) });
+    const id = await captured(cancelled);
+    await expect(cancelled.run(command('resolve_visual', { tab: 't1', capture_id: id, box: NEXT }), controller.signal).promise).rejects.toBeInstanceOf(Error);
+  });
+
+  it('names nothing when the page navigated, was captured again or snapshotted while the element was looked up', async () => {
+    const navigated = visual({ locate: (t) => (t.executor.pageChanged(7), RESOLVED) });
+    await expect(resolve(navigated, await captured(navigated)).promise).resolves.toMatchObject({ resolved: false, refusal: 'stale_capture', resnapshot: true });
+
+    const recaptured = visual({
+      locate: (t) => {
+        const record = t.captures.get(7);
+        if (record) t.captures.put({ ...record, id: UNKNOWN_CAPTURE });
+        return RESOLVED;
+      },
+    });
+    await expect(resolve(recaptured, await captured(recaptured)).promise).resolves.toMatchObject({ resolved: false, refusal: 'stale_capture' });
+
+    const left = visual({
+      locate: (t) => {
+        const tab = t.browserTabs.get(7);
+        if (tab) tab.url = 'https://elsewhere.example.test/';
+        return RESOLVED;
+      },
+    });
+    await expect(resolve(left, await captured(left)).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+  });
+
+  it('passes on the adapter refusing (debugger busy) and never invents a target', async () => {
+    const t = visual({ locate: () => ({ ok: false, code: 'debugger_unavailable' }) });
+    await expect(resolve(t, await captured(t)).promise).rejects.toMatchObject({ code: 'debugger_unavailable' });
+
+    const odd = visual({ locate: () => ({ ok: true, op: 'click' }) as DriverResponse });
+    await expect(resolve(odd, await captured(odd)).promise).rejects.toBeInstanceOf(Error);
+  });
+
+  it('clips the role and name it returns', async () => {
+    const t = visual({ locate: () => ({ ok: true, op: 'locate', outcome: 'resolved', ref: 'e3', role: 'r'.repeat(100), name: 'n'.repeat(500) }) });
+    const result = (await resolve(t, await captured(t)).promise) as { role: string; name: string };
+    expect(result.role).toHaveLength(64);
+    expect(result.name).toHaveLength(200);
+    expect(actionResultSchemas.resolve_visual.safeParse(result).success).toBe(true);
+  });
+
+  it('shows resolve_visual to the person as a read', async () => {
+    const t = visual();
+    await resolve(t, await captured(t)).promise;
+    expect(t.activities.slice(-2)).toEqual(['start:resolve_visual', 'end:resolve_visual']);
   });
 });

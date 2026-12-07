@@ -20,6 +20,7 @@ import {
   SNAPSHOT_MAX_CHARS,
   TYPE_MAX_CHARS,
   WAIT_MAX_MS,
+  VISUAL_ACTIONS,
 } from '@/browser/protocol';
 import { deviceCapabilities } from '@/shared/build-profile';
 
@@ -44,8 +45,10 @@ describe('Connected Browser Relay contract (Dewee Gateway)', () => {
   });
 
   it('knows exactly the Gateway actions, with the same class', () => {
-    expect(sorted(ACTIONS)).toEqual(sorted(Object.keys(contract.actions)));
-    for (const action of ACTIONS) expect({ action, class: ACTION_CLASS[action] }).toEqual({ action, class: contract.actions[action]?.class });
+    // `resolve_visual` exists only under the visual contract (see visual.contract.test.ts): a contract 1 Gateway never sends it.
+    const actions = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action));
+    expect(sorted(actions)).toEqual(sorted(Object.keys(contract.actions)));
+    for (const action of actions) expect({ action, class: ACTION_CLASS[action] }).toEqual({ action, class: contract.actions[action]?.class });
   });
 
   it('agrees on which capability an action needs: read actions read, interact actions control', () => {

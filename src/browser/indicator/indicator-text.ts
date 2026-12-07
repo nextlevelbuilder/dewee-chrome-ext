@@ -70,6 +70,7 @@ const ACTION_KEYS: Record<string, CopyKey> = {
   snapshot: 'read',
   tabs: 'read',
   webmcp_discover: 'read',
+  resolve_visual: 'read',
   click: 'click',
   type: 'type',
   press: 'press',

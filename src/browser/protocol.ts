@@ -1,7 +1,8 @@
 /**
  * Connected browser relay contract (docs/connected-browser-relay-contract.md) as Zod schemas: v1,
  * plus the v2 snapshot modes and inline snapshots a Gateway may use once `browser.device.attach`
- * negotiated `relay_contract: 2`.
+ * negotiated `relay_contract: 2`, and the capture geometry and `resolve_visual` it may use once
+ * attach negotiated `visual_contract: 1`.
  * Everything the extension sends is validated against a strict schema first; everything it
  * receives is validated before it is acted on. Objects the Gateway returns (grants, devices) are
  * lenient about extra keys so a newer Gateway does not break an older extension.
@@ -57,7 +58,10 @@ export const ACTIONS = [
   'screenshot',
   'webmcp_discover',
   'webmcp_invoke',
+  'resolve_visual',
 ] as const;
+/** Actions that exist only once attach negotiated the visual contract; a contract 1 Gateway never sends them. */
+export const VISUAL_ACTIONS: readonly (typeof ACTIONS)[number][] = ['resolve_visual'];
 export type BrowserAction = (typeof ACTIONS)[number];
 export type ActionClass = 'read' | 'interact';
 
@@ -76,6 +80,8 @@ export const ACTION_CLASS: Record<BrowserAction, ActionClass> = {
   screenshot: 'read',
   webmcp_discover: 'read',
   webmcp_invoke: 'interact',
+  // It names an element and touches nothing: the click that may follow is its own command.
+  resolve_visual: 'read',
 };
 
 export const PRESS_KEYS = ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'PageUp', 'PageDown', 'Home', 'End'] as const;
@@ -100,6 +106,24 @@ export type SnapshotMode = (typeof SNAPSHOT_MODES)[number];
 export const RETURN_SNAPSHOT_MODES = ['none', 'delta', 'interactive'] as const;
 export type ReturnSnapshotMode = (typeof RETURN_SNAPSHOT_MODES)[number];
 
+/** The visual contract this extension offers at attach: capture geometry on `screenshot`, and `resolve_visual`. */
+export const VISUAL_CONTRACT = 1;
+/**
+ * Why a box on a screenshot names no element (`resolve_visual`).
+ * - `stale_capture`: the capture is unknown, too old, or the page is no longer what it showed.
+ * - `no_target`: no element with a ref is where the box is.
+ * - `ambiguous`: the box fits more than one element.
+ * - `covered`: something else is in front of the element, or its centre is off screen.
+ * - `not_interactable`: the element is disabled or hidden.
+ * - `masked`: the box touches an area the screenshot blacked out.
+ */
+export const VISUAL_REFUSALS = ['stale_capture', 'no_target', 'ambiguous', 'covered', 'not_interactable', 'masked'] as const;
+export type VisualRefusal = (typeof VISUAL_REFUSALS)[number];
+/** Most blacked-out rectangles and ref boxes a capture lists, and the longest element name `resolve_visual` returns. */
+export const VISUAL_MAX_MASKS = 1024;
+export const VISUAL_MAX_REFS = 400;
+export const VISUAL_NAME_MAX = 200;
+
 export const SNAPSHOT_DEFAULT_CHARS = 20_000;
 export const SNAPSHOT_MAX_CHARS = 60_000;
 export const WAIT_MAX_MS = 10_000;
@@ -121,6 +145,12 @@ const generation = z.number().int().nonnegative();
 const url = z.string().min(1).max(4096);
 const schemaHash = z.string().regex(/^[0-9a-f]{64}$/);
 const returnSnapshot = z.enum(RETURN_SNAPSHOT_MODES).optional();
+const fraction = z.number().min(0).max(1);
+/** Edges as fractions of the screenshot: finite (Zod refuses NaN and Infinity), inside the image, ordered. */
+const normalizedBox = z
+  .object({ left: fraction, top: fraction, right: fraction, bottom: fraction })
+  .strict()
+  .refine((box) => box.left < box.right && box.top < box.bottom, 'left must be less than right and top less than bottom');
 const webmcpArgs = z
   .record(z.string(), z.unknown())
   .refine((val) => {
@@ -163,6 +193,8 @@ export const actionParamsSchemas = {
       arguments: webmcpArgs,
     })
     .strict(),
+  /** `capture_id`: the capture the box was drawn on. `box`: a hint, never a place to click. */
+  resolve_visual: z.object({ tab, capture_id: z.uuid(), box: normalizedBox }).strict(),
 } satisfies Record<BrowserAction, z.ZodType>;
 
 export type ActionParams = { [A in BrowserAction]: z.infer<(typeof actionParamsSchemas)[A]> };
@@ -197,6 +229,11 @@ export type ParsedCommand = { ok: true; command: BrowserCommand } | { ok: false;
 export function usesRelayV2(command: BrowserCommand): boolean {
   const params = command.params as Record<string, unknown>;
   return ['mode', 'scope', 'viewport_only', 'return_snapshot'].some((name) => params[name] !== undefined);
+}
+
+/** The command exists only under the visual contract. */
+export function usesVisual(command: BrowserCommand): boolean {
+  return VISUAL_ACTIONS.includes(command.action);
 }
 
 /** Validates a `browser.command` payload. The command id is kept when present so the refusal can be reported. */
@@ -283,8 +320,9 @@ export const methodParamsSchemas = {
       capabilities: deviceCapabilities,
       shared_tab_contract: z.literal(1).optional(),
       webmcp_contract: z.literal(1).optional(),
-      // Last, so a Gateway that knows none of these names the older field first when it refuses.
+      // Newest last, so a Gateway that knows none of these names the older field first when it refuses.
       relay_contract: z.literal(RELAY_CONTRACT).optional(),
+      visual_contract: z.literal(VISUAL_CONTRACT).optional(),
     })
     .strict(),
   'browser.device.heartbeat': z.object({ device_id: uuid }).strict(),
@@ -371,6 +409,52 @@ const webmcpToolResult = z
     annotations: webmcpAnnotationsResult,
   })
   .strict();
+const pixels = z.number().int().positive();
+const size = z.object({ width: pixels, height: pixels }).strict();
+const axes = z.object({ x: z.number().positive(), y: z.number().positive() }).strict();
+/**
+ * What a screenshot says about itself under the visual contract. Everything in it was measured;
+ * a capture whose geometry could not be measured has no `capture` at all. Positions only: no page
+ * text, no element names, and nothing about what a blacked-out rectangle hides.
+ */
+const captureSchema = z
+  .object({
+    /** Names this capture in `resolve_visual`. Random, valid for this tab until the page or the grant changes. */
+    id: z.uuid(),
+    /** SHA-256 of the JPEG bytes, hex. */
+    digest: z.string().regex(/^[0-9a-f]{64}$/),
+    captured_at: z.iso.datetime({ offset: true }),
+    grant_id: z.uuid(),
+    /** The snapshot generation the capture belongs to; refs of another generation do not apply. */
+    generation,
+    /** The origin of the page in the picture. */
+    origin: z.string().min(1).max(300),
+    /** The image Chrome captured. */
+    source: size,
+    /** The JPEG in `data_base64`. */
+    image: size,
+    /** `image / source` per axis: 1, or less when the image was downscaled to fit. */
+    scale: axes,
+    /** The visible viewport in CSS pixels. */
+    viewport: z.object({ width: z.number().positive(), height: z.number().positive() }).strict(),
+    /** How far the page was scrolled, in CSS pixels. */
+    scroll: z.object({ x: z.number(), y: z.number() }).strict(),
+    /** Captured pixels per CSS pixel (screen density times browser zoom). */
+    pixel_ratio: axes,
+    /** Pinch zoom, when Chrome reported it; a capture has geometry only at 1. */
+    page_scale: z.number().positive().optional(),
+    /** Browser zoom of the tab (1.25 at 125%), when Chrome reported it. */
+    zoom: z.number().positive().optional(),
+    /** The blacked-out rectangles, in pixels of `image`. */
+    masks: z.array(z.object({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative(), width: pixels, height: pixels }).strict()).max(VISUAL_MAX_MASKS),
+    /** Where the elements with a ref of `generation` are, as fractions of the image. Left out when they could not all be measured. */
+    refs: z.array(z.object({ ref, box: normalizedBox }).strict()).max(VISUAL_MAX_REFS).optional(),
+  })
+  .strict();
+export type Capture = z.infer<typeof captureSchema>;
+
+const visualShape = { tab, url, title: z.string(), generation, capture_id: z.uuid() };
+
 export const actionResultSchemas = {
   tabs: z.object({ tabs: z.array(z.object({ tab, url: z.string(), title: z.string(), active: z.boolean() }).strict()) }).strict(),
   open: z.object({ ...pageShape, ...inlineSnapshot, ...webmcpAvailable }).strict(),
@@ -395,7 +479,8 @@ export const actionResultSchemas = {
   scroll: z.object({ tab }).strict(),
   wait: z.object({ tab }).strict(),
   close: z.object({}).strict(),
-  screenshot: z.object({ tab, url, mime: z.literal('image/jpeg'), data_base64: z.string() }).strict(),
+  // `capture`: only under the visual contract, and only when its geometry was measured.
+  screenshot: z.object({ tab, url, mime: z.literal('image/jpeg'), data_base64: z.string(), capture: captureSchema.optional() }).strict(),
   webmcp_discover: z
     .object({
       tab,
@@ -415,6 +500,15 @@ export const actionResultSchemas = {
       is_error: z.boolean(),
     })
     .strict(),
+  /**
+   * Either the one element the box names, by a ref the snapshot of `generation` already gave out
+   * (to be used with the ordinary `click` or `type`), or the reason there is none. `resnapshot`:
+   * a new snapshot and screenshot may help.
+   */
+  resolve_visual: z.union([
+    z.object({ ...visualShape, resolved: z.literal(true), ref, role: z.string().max(64), name: z.string().max(VISUAL_NAME_MAX) }).strict(),
+    z.object({ ...visualShape, resolved: z.literal(false), refusal: z.enum(VISUAL_REFUSALS), resnapshot: z.boolean() }).strict(),
+  ]),
 } satisfies Record<BrowserAction, z.ZodType>;
 export type ActionResult = { [A in BrowserAction]: z.infer<(typeof actionResultSchemas)[A]> };
 

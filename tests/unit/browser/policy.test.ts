@@ -147,6 +147,18 @@ describe('LocalGuard.checkGrant', () => {
   it('refuses screenshots in the standard build', () => {
     expect(guard.checkGrant(command('screenshot', { tab: 't1' }), grant(), 'active')).toMatchObject({ ok: false, code: 'unsupported_capability' });
   });
+
+  it('treats resolve_visual like a screenshot: debugger on, and a grant that allows reading', () => {
+    const resolve = () => command('resolve_visual', { tab: 't1', capture_id: '66666666-6666-4666-8666-666666666666', box: { left: 0.1, top: 0.1, right: 0.2, bottom: 0.2 } });
+    expect(guard.checkGrant(resolve(), grant(), 'active')).toMatchObject({ ok: false, code: 'unsupported_capability' });
+    expect(guard.checkGrant(resolve(), grant(), 'active', true)).toEqual({ ok: true });
+    // It names an element and touches nothing: a read-only grant is enough, as for the screenshot itself.
+    expect(guard.checkGrant(resolve(), grant({ capabilities: ['browser.read'] }), 'active', true)).toEqual({ ok: true });
+    expect(guard.checkGrant(resolve(), grant({ capabilities: ['browser.control'] }), 'active', true)).toMatchObject({ ok: false, code: 'capability_not_granted' });
+    expect(guard.checkGrant(resolve(), grant(), 'paused', true)).toMatchObject({ ok: false, code: 'device_paused' });
+    expect(guard.checkGrant(resolve(), grant({ agent_ids: [OTHER_AGENT_ID] }), 'active', true)).toMatchObject({ ok: false, code: 'no_grant' });
+    expect(guard.checkGrant(resolve(), grant({ expires_at: new Date(NOW).toISOString() }), 'active', true)).toMatchObject({ ok: false, code: 'grant_expired' });
+  });
 });
 
 describe('LocalGuard.checkUrl', () => {

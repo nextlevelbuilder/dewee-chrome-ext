@@ -23,6 +23,7 @@ import type { ActionApi } from '../tab-marker';
 import type { PresenceApi } from '../tab-presence';
 import { TabRegistry } from '../tabs';
 import { RelayError, type SocketFactory } from '../transport';
+import { CaptureStore } from '../visual/capture-store';
 import type { CdpSessionGuard } from './cdp-session-guard';
 import type { CloudTicket } from './cloud-ticket';
 import type { DeviceControl } from './device-control';
@@ -135,6 +136,8 @@ export class SessionContext {
   /** How the in-page indicator looks and how much it shows (the person's preferences). */
   indicator: IndicatorPrefs = { mode: 'minimal', cursor: true, highlightMs: HIGHLIGHT_MS_DEFAULT, theme: 'system' };
   readonly tabs = new TabRegistry();
+  /** What the latest screenshot of each tab measured, for `resolve_visual`; memory only. */
+  readonly captures = new CaptureStore();
   readonly fence: NavigationFence;
 
   // Built once by `BrowserSession`, before anything can call into them.

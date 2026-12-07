@@ -13,9 +13,43 @@
  */
 import type { BrowserErrorCode } from '../protocol';
 import type { PageRequest, PageResponse } from '../snapshot';
+import type { EdgeBox, PixelRect, Size, ViewportMetrics } from '../visual/geometry';
 import type { WebMcpDriverRequest, WebMcpDriverResponse } from '../webmcp';
 
-export type DriverRequest = PageRequest | WebMcpDriverRequest | { op: 'screenshot'; origins: string[] };
+/**
+ * What a screenshot measured about itself (see visual/geometry.ts): enough to map a point of the
+ * image back to the page, and nothing of the page's content.
+ */
+export interface ScreenshotGeometry {
+  /** SHA-256 of the JPEG, hex. */
+  digest: string;
+  /** The image Chrome captured, in pixels. */
+  source: Size;
+  /** The JPEG that is sent, in pixels. */
+  image: Size;
+  view: ViewportMetrics;
+  /** Captured pixels per CSS pixel. */
+  pixelRatio: { x: number; y: number };
+  /** The blacked-out rectangles, in pixels of the JPEG. */
+  masks: PixelRect[];
+  /** Where the elements the last snapshot named are, as fractions of the image. Left out when they could not all be measured. */
+  refs?: Array<{ ref: string; box: EdgeBox }>;
+}
+
+/** Why a box on a screenshot names no element (see `resolve_visual` in the relay contract). */
+export type LocateRefusal = 'stale_capture' | 'no_target' | 'ambiguous' | 'covered' | 'not_interactable' | 'masked';
+
+export type DriverRequest =
+  | PageRequest
+  | WebMcpDriverRequest
+  /** `generation`: also measure the capture's geometry, with the refs of that snapshot generation. */
+  | { op: 'screenshot'; origins: string[]; generation?: number }
+  /**
+   * Which element with a ref of this generation a box names. `box`: CSS pixels of the viewport,
+   * already checked by the executor. `view`: the viewport the box was drawn on; when the page shows
+   * another one now, the answer is `stale_capture`. Nothing is scrolled, focused or clicked.
+   */
+  | { op: 'locate'; origins: string[]; generation: number; box: EdgeBox; view: ViewportMetrics };
 
 /** Codes an adapter may answer with; all of them are relay error codes. */
 export type DriverErrorCode = Extract<
@@ -43,7 +77,10 @@ export type DriverResponse =
   | Exclude<PageResponse, { ok: false }>
   | Exclude<WebMcpDriverResponse, { ok: false }>
   /** A JPEG of the visible viewport, base64, at most `MAX_SCREENSHOT_BYTES` once decoded. */
-  | { ok: true; op: 'screenshot'; data: string }
+  /** `geometry`: present only when it was asked for and everything in it was measured. */
+  | { ok: true; op: 'screenshot'; data: string; geometry?: ScreenshotGeometry }
+  | { ok: true; op: 'locate'; outcome: 'resolved'; ref: string; role: string; name: string }
+  | { ok: true; op: 'locate'; outcome: LocateRefusal }
   /**
    * `effect: 'maybe'`: the failure came after input may already have reached the page (a click
    * pressed but not released, text inserted but not submitted). The executor then reports

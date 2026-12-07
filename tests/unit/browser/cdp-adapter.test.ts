@@ -1,4 +1,4 @@
-import { CdpAdapter, DISPATCH_GRACE_MS, FOCUS_MAY_BE_IN_FRAME, MAX_REDACTIONS } from '@/browser/adapters/cdp/cdp-adapter';
+import { CdpAdapter, DISPATCH_GRACE_MS, FOCUS_MAY_BE_IN_FRAME, MAX_MEASURED, MAX_REDACTIONS } from '@/browser/adapters/cdp/cdp-adapter';
 import { CDP_METHODS, CdpClient, type DebuggerApi } from '@/browser/adapters/cdp/cdp-client';
 import type { AXNode, DomNode } from '@/browser/adapters/cdp/cdp-outline';
 import type { ImageCodec, Rect } from '@/browser/adapters/cdp/screenshot';
@@ -211,7 +211,13 @@ interface SetupOptions extends PageOptions {
   /** Called on every command sent to Chrome, before it is answered. */
   onSend?: (method: string) => void;
   /** The visual viewport each `Page.getLayoutMetrics` call reports (the call count starts at 1). */
-  viewport?: (call: number) => { pageX: number; pageY: number };
+  viewport?: (call: number) => { pageX: number; pageY: number; scale?: number; zoom?: number; clientWidth?: number; clientHeight?: number };
+  /** The same viewport in device pixels, when Chrome reports it. */
+  device?: { clientWidth: number; clientHeight: number };
+  /** The quads of a node, instead of the default (one row per node id). */
+  quads?: (backend: number) => number[][] | undefined;
+  /** The size of the image Chrome captured (1600 x 1200 by default). */
+  image?: { width: number; height: number };
 }
 
 function setup(options: SetupOptions = {}) {
@@ -284,13 +290,13 @@ function setup(options: SetupOptions = {}) {
       }
       case 'DOM.getContentQuads':
         lastQuads = params.backendNodeId as number;
-        return { quads: [quad(lastQuads)] };
+        return { quads: options.quads?.(lastQuads) ?? [quad(lastQuads)] };
       case 'DOM.getNodeForLocation':
         return { backendNodeId: options.hit ? options.hit(lastQuads) : lastQuads };
       case 'Page.getLayoutMetrics': {
         metricsCalls += 1;
         const scroll = options.viewport?.(metricsCalls) ?? { pageX: 0, pageY: 0 };
-        return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 }, cssVisualViewport: { clientWidth: 800, clientHeight: 600, ...scroll } };
+        return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600, pageX: scroll.pageX, pageY: scroll.pageY }, cssVisualViewport: { clientWidth: 800, clientHeight: 600, ...scroll }, ...(options.device ? { visualViewport: options.device } : {}) };
       }
       case 'Page.captureScreenshot': {
         const run = afterCapture;
@@ -316,7 +322,7 @@ function setup(options: SetupOptions = {}) {
   };
   const encoded: Array<{ scale: number; quality: number; redact: Rect[] }> = [];
   const codec: ImageCodec = {
-    decode: async () => ({ width: 1600, height: 1200 }),
+    decode: async () => options.image ?? { width: 1600, height: 1200 },
     encode: async (_image, step) => {
       encoded.push(step);
       return new Uint8Array(options.size ? options.size(step.scale, step.quality) : 1000);
@@ -1249,5 +1255,297 @@ describe('CdpAdapter and the in-page indicator', () => {
     const t = setup({ failOn: (method) => (method === 'DOM.getContentQuads' ? 'Could not compute content quads.' : null) });
     await snapshot(t);
     await expect(t.adapter.run(1, { op: 'highlight', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'highlight' });
+  });
+});
+
+describe('CdpAdapter: screenshot geometry', () => {
+  const shot = async (t: ReturnType<typeof setup>, generation?: number) => {
+    const response = await t.adapter.run(1, { op: 'screenshot', origins, ...(generation === undefined ? {} : { generation }) });
+    if (!response.ok || response.op !== 'screenshot') throw new Error(`screenshot failed: ${JSON.stringify(response)}`);
+    return response;
+  };
+
+  it('reports nothing about itself unless it is asked to', async () => {
+    const t = setup();
+    await snapshot(t);
+    const response = await shot(t);
+    expect(Object.keys(response).sort()).toEqual(['data', 'ok', 'op']);
+  });
+
+  it('measures the capture: sizes, pixel ratio, viewport, masks and where the refs are', async () => {
+    const t = setup();
+    await snapshot(t);
+    const { geometry } = await shot(t, 1);
+    expect(geometry).toEqual({
+      digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+      source: { width: 1600, height: 1200 },
+      image: { width: 1600, height: 1200 },
+      view: { width: 800, height: 600, scrollX: 0, scrollY: 0 },
+      pixelRatio: { x: 2, y: 2 },
+      // The password field (node 6) and the ad frame (node 9), as they were filled.
+      masks: [
+        { x: 16, y: 236, width: 208, height: 28 },
+        { x: 16, y: 356, width: 208, height: 28 },
+      ],
+      // Email, Next and the coupon button; the password field has no box.
+      refs: [
+        { ref: 'e1', box: { left: 0.0125, top: 0.1667, right: 0.1375, bottom: 0.1833 } },
+        { ref: 'e3', box: { left: 0.0125, top: 0.2333, right: 0.1375, bottom: 0.25 } },
+        { ref: 'e4', box: { left: 0.0125, top: 0.7, right: 0.1375, bottom: 0.7167 } },
+      ],
+    });
+  });
+
+  it('measures the refs between the capture and the second layout, and sends no input', async () => {
+    const t = setup();
+    await snapshot(t);
+    const from = t.sent.length;
+    await shot(t, 1);
+    const calls = t.sent.slice(from);
+    expect(calls.filter((s) => s.method === 'DOM.getContentQuads' || s.method === 'Page.captureScreenshot').map((s) => (s.method === 'Page.captureScreenshot' ? 'capture' : s.params?.backendNodeId))).toEqual([6, 9, 'capture', 5, 7, 21, 6, 9]);
+    expect(t.inputs()).toEqual([]);
+    expect(t.methods()).not.toContain('DOM.scrollIntoViewIfNeeded');
+    for (const method of t.methods()) expect(CDP_METHODS).toContain(method);
+  });
+
+  it('reports the masks and sizes of a downscaled image in its own pixels', async () => {
+    const t = setup({ size: (scale) => (scale > 0.5 ? 2_000_000 : 1000) });
+    await snapshot(t);
+    const { geometry } = await shot(t, 1);
+    expect(geometry).toMatchObject({
+      source: { width: 1600, height: 1200 },
+      image: { width: 800, height: 600 },
+      pixelRatio: { x: 2, y: 2 },
+      masks: [
+        { x: 8, y: 118, width: 104, height: 14 },
+        { x: 8, y: 178, width: 104, height: 14 },
+      ],
+    });
+    // Fractions of the image do not change with its size.
+    expect(geometry?.refs?.[1]).toEqual({ ref: 'e3', box: { left: 0.0125, top: 0.2333, right: 0.1375, bottom: 0.25 } });
+  });
+
+  it('takes the pixel ratio from the viewport Chrome reports, not from an image with a scrollbar in it', async () => {
+    // 785 CSS px next to a 15 px scrollbar at density 2: the image is 1600 px wide, the viewport 1570.
+    const t = setup({ viewport: () => ({ pageX: 0, pageY: 0, clientWidth: 785, zoom: 1, scale: 1 }), device: { clientWidth: 1570, clientHeight: 1200 } });
+    await snapshot(t);
+    const { geometry } = await shot(t, 1);
+    expect(geometry).toMatchObject({ pixelRatio: { x: 2, y: 2 }, view: { width: 785, height: 600, pageScale: 1, zoom: 1, deviceWidth: 1570, deviceHeight: 1200 } });
+    // The black boxes sit where the page put the fields, not stretched by the scrollbar.
+    expect(t.encoded[0]?.redact[0]).toEqual({ x: 16, y: 236, width: 208, height: 28 });
+  });
+
+  it('measures browser zoom', async () => {
+    const t = setup({ viewport: () => ({ pageX: 0, pageY: 0, clientWidth: 640, clientHeight: 480, zoom: 1.25, scale: 1 }), device: { clientWidth: 800, clientHeight: 600 }, image: { width: 800, height: 600 } });
+    await snapshot(t);
+    const { geometry } = await shot(t, 1);
+    expect(geometry).toMatchObject({ pixelRatio: { x: 1.25, y: 1.25 }, view: { width: 640, height: 480, zoom: 1.25 } });
+    // Node 7 at (10, 140)-(110, 150) CSS px: times 1.25, over 800 x 600.
+    expect(geometry?.refs?.find((entry) => entry.ref === 'e3')?.box).toEqual({ left: 0.0156, top: 0.2917, right: 0.1719, bottom: 0.3125 });
+  });
+
+  it('still returns the picture, without geometry, when the ratio cannot be measured or the page is pinch-zoomed', async () => {
+    const odd = setup({ image: { width: 1600, height: 900 } });
+    await snapshot(odd);
+    expect(Object.keys(await shot(odd, 1)).sort()).toEqual(['data', 'ok', 'op']);
+    // The black boxes are still placed, by the image's width as before.
+    expect(odd.encoded[0]?.redact[0]).toEqual({ x: 16, y: 236, width: 208, height: 28 });
+
+    const pinched = setup({ viewport: () => ({ pageX: 0, pageY: 0, scale: 1.5 }) });
+    await snapshot(pinched);
+    expect(await shot(pinched, 1)).not.toHaveProperty('geometry');
+  });
+
+  it('lists no refs for another generation, and none at all when there are more than it measures', async () => {
+    const other = setup();
+    await snapshot(other);
+    expect((await shot(other, 2)).geometry?.refs).toEqual([]);
+
+    const none = setup();
+    expect((await shot(none, 1)).geometry?.refs).toEqual([]);
+
+    const many = setup();
+    const root = many.page.main[0];
+    for (let i = 0; i < MAX_MEASURED; i += 1) {
+      root?.childIds?.push(`m${i}`);
+      many.page.main.push(ax(`m${i}`, 'button', `Item ${i}`, 5000 + i, { parentId: '1' }));
+    }
+    await snapshot(many);
+    const { geometry } = await shot(many, 1);
+    expect(geometry).toBeDefined();
+    expect(geometry).not.toHaveProperty('refs');
+  });
+
+  it('gives an element off screen no box and clips one that is partly on screen', async () => {
+    const t = setup({
+      quads: (backend) => {
+        if (backend === 5) return [[10, 700, 110, 700, 110, 720, 10, 720]];
+        if (backend === 7) return [[700, 590, 900, 590, 900, 610, 700, 610]];
+        return undefined;
+      },
+    });
+    await snapshot(t);
+    const { geometry } = await shot(t, 1);
+    expect(geometry?.refs?.map((entry) => entry.ref)).toEqual(['e3', 'e4']);
+    expect(geometry?.refs?.[0]?.box).toEqual({ left: 0.875, top: 0.9833, right: 1, bottom: 1 });
+  });
+
+  it('gives an element that is not rendered no box', async () => {
+    let capturing = false;
+    const hidden = setup({ onSend: (method) => void (capturing ||= method === 'Page.captureScreenshot'), failOn: (method, params) => (capturing && method === 'DOM.getContentQuads' && params.backendNodeId === 7 ? 'Could not compute content quads.' : null) });
+    await snapshot(hidden);
+    expect((await shot(hidden, 1)).geometry?.refs?.map((entry) => entry.ref)).toEqual(['e1', 'e4']);
+  });
+});
+
+describe('CdpAdapter: which element a box names', () => {
+  const view = { width: 800, height: 600, scrollX: 0, scrollY: 0 };
+  /** The Next button (node 7) as the fake lays it out, in CSS pixels. */
+  const next = { left: 10, top: 140, right: 110, bottom: 150 };
+  const locate = (t: ReturnType<typeof setup>, box = next, overrides: { generation?: number; view?: typeof view; origins?: string[] } = {}) =>
+    t.adapter.run(1, { op: 'locate', origins: overrides.origins ?? origins, generation: overrides.generation ?? 1, box, view: overrides.view ?? view });
+
+  it('names the one element the box fits, by the ref the snapshot gave it', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(locate(t)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'resolved', ref: 'e3', role: 'button', name: 'Next' });
+    // A box drawn a little off still names it.
+    await expect(locate(t, { left: 14, top: 139, right: 104, bottom: 151 })).resolves.toMatchObject({ outcome: 'resolved', ref: 'e3' });
+  });
+
+  it('only reads and measures: no input, no scrolling, no focus, and only allowlisted commands', async () => {
+    const t = setup();
+    await snapshot(t);
+    const from = t.sent.length;
+    await locate(t);
+    const used = t.sent.slice(from).map((s) => s.method);
+    expect(t.inputs()).toEqual([]);
+    for (const method of ['DOM.scrollIntoViewIfNeeded', 'DOM.focus', 'Overlay.highlightNode', 'Page.captureScreenshot']) expect(used).not.toContain(method);
+    for (const method of used) expect(CDP_METHODS).toContain(method);
+    // The hit test is made at the centre of the element itself, not at a point of the box.
+    const hit = t.sent.slice(from).find((s) => s.method === 'DOM.getNodeForLocation');
+    expect(hit?.params).toMatchObject({ x: 60, y: 145 });
+  });
+
+  it('hit-tests the element, not the box: a box off its centre gives the same point', async () => {
+    const t = setup();
+    await snapshot(t);
+    await locate(t, { left: 30, top: 140, right: 120, bottom: 150 });
+    expect(t.sent.filter((s) => s.method === 'DOM.getNodeForLocation').at(-1)?.params).toMatchObject({ x: 60, y: 145 });
+  });
+
+  it('hit-tests a scrolled page at the point of the document, since the quads are relative to the viewport', async () => {
+    const t = setup({ viewport: () => ({ pageX: 15, pageY: 120 }) });
+    await snapshot(t);
+    await expect(locate(t, next, { view: { ...view, scrollX: 15, scrollY: 120 } })).resolves.toMatchObject({ outcome: 'resolved', ref: 'e3' });
+    expect(t.sent.filter((s) => s.method === 'DOM.getNodeForLocation').at(-1)?.params).toMatchObject({ x: 75, y: 265 });
+
+    // A click does the same, and still presses at the viewport point.
+    const clicked = setup({ viewport: () => ({ pageX: 0, pageY: 120 }) });
+    await snapshot(clicked);
+    await expect(clicked.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toMatchObject({ ok: true });
+    expect(clicked.sent.find((s) => s.method === 'DOM.getNodeForLocation')?.params).toMatchObject({ x: 60, y: 265 });
+    expect(clicked.inputs().filter((s) => s.method === 'Input.dispatchMouseEvent').every((s) => s.params?.x === 60 && s.params?.y === 145)).toBe(true);
+  });
+
+  it('names nothing where no element with a ref is', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(locate(t, { left: 400, top: 300, right: 500, bottom: 320 })).resolves.toEqual({ ok: true, op: 'locate', outcome: 'no_target' });
+    // Text and headings have no ref: the heading (node 4) is not a target.
+    await expect(locate(t, { left: 10, top: 80, right: 110, bottom: 90 })).resolves.toMatchObject({ outcome: 'no_target' });
+    expect(t.methods()).not.toContain('DOM.getNodeForLocation');
+  });
+
+  it('never names a secret field or a frame outside the grant', async () => {
+    const t = setup();
+    await snapshot(t);
+    // The password field (node 6, ref e2) is blacked out in the picture.
+    await expect(locate(t, { left: 10, top: 120, right: 110, bottom: 130 })).resolves.toMatchObject({ outcome: 'no_target' });
+    // The coupon button is in a frame; once that frame shows another site it is no target.
+    await expect(locate(t, { left: 10, top: 420, right: 110, bottom: 430 })).resolves.toMatchObject({ outcome: 'resolved', ref: 'e4' });
+    t.frames.inner = `${ADS}/coupons`;
+    await expect(locate(t, { left: 10, top: 420, right: 110, bottom: 430 })).resolves.toMatchObject({ outcome: 'no_target' });
+  });
+
+  it('is ambiguous when two elements are in about the same place', async () => {
+    const t = setup({ quads: (backend) => (backend === 5 ? [[10, 140, 110, 140, 110, 151, 10, 151]] : undefined) });
+    await snapshot(t);
+    await expect(locate(t)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'ambiguous' });
+    expect(t.methods()).not.toContain('DOM.getNodeForLocation');
+  });
+
+  it('is ambiguous when the page has more refs than it measures', async () => {
+    const t = setup();
+    const root = t.page.main[0];
+    for (let i = 0; i < MAX_MEASURED; i += 1) {
+      root?.childIds?.push(`m${i}`);
+      t.page.main.push(ax(`m${i}`, 'button', `Item ${i}`, 5000 + i, { parentId: '1' }));
+    }
+    await snapshot(t);
+    const from = t.sent.length;
+    await expect(locate(t)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'ambiguous' });
+    expect(t.sent.slice(from).map((s) => s.method)).not.toContain('DOM.getContentQuads');
+  });
+
+  it('refuses an element something else covers, and one whose centre is off screen', async () => {
+    const covered = setup({ hit: () => 4 });
+    await snapshot(covered);
+    await expect(locate(covered)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'covered' });
+
+    const cut = setup({ quads: (backend) => (backend === 7 ? [[10, 590, 110, 590, 110, 640, 10, 640]] : undefined) });
+    await snapshot(cut);
+    // The visible part of the button is matched; its centre is below the viewport and nothing scrolls there.
+    await expect(locate(cut, { left: 10, top: 590, right: 110, bottom: 600 })).resolves.toEqual({ ok: true, op: 'locate', outcome: 'covered' });
+    expect(cut.methods()).not.toContain('DOM.scrollIntoViewIfNeeded');
+  });
+
+  it('refuses a disabled element', async () => {
+    const t = setup();
+    await snapshot(t);
+    const button = t.page.main.find((node) => node.backendDOMNodeId === 7);
+    if (button) button.properties = [{ name: 'disabled', value: { type: 'boolean', value: true } }];
+    await expect(locate(t)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'not_interactable' });
+  });
+
+  it('answers stale for another generation, another viewport, or a page that moved while it was measured', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(locate(t, next, { generation: 2 })).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+    await expect(locate(t, next, { view: { ...view, scrollY: 120 } })).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+    await expect(locate(t, next, { view: { ...view, width: 640 } })).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+    expect(t.methods()).not.toContain('DOM.getNodeForLocation');
+
+    const fresh = setup();
+    await expect(locate(fresh)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+
+    let scrolled = false;
+    const moving = setup({ viewport: () => ({ pageX: 0, pageY: scrolled ? 40 : 0 }), onSend: (method) => void (scrolled ||= method === 'DOM.getNodeForLocation') });
+    await snapshot(moving);
+    await expect(locate(moving)).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+
+    const zoomed = setup({ viewport: () => ({ pageX: 0, pageY: 0, zoom: 1.25, scale: 1 }) });
+    await snapshot(zoomed);
+    await expect(locate(zoomed, next, { view: { ...view, pageScale: 1, zoom: 1 } as typeof view })).resolves.toEqual({ ok: true, op: 'locate', outcome: 'stale_capture' });
+  });
+
+  it('answers stale when the element is gone', async () => {
+    const t = setup({ failOn: (method, params) => (method === 'Accessibility.getPartialAXTree' && params.backendNodeId === 7 ? 'No node with given id found' : null) });
+    await snapshot(t);
+    const response = await locate(t);
+    expect(response).toMatchObject({ ok: true, op: 'locate' });
+    expect(response.ok && response.op === 'locate' ? response.outcome : '').not.toBe('resolved');
+  });
+
+  it('refuses a page outside the grant, and passes on a refusal of the debugger', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(locate(t, next, { origins: ['https://other.example.test'] })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+
+    let paused = false;
+    const refused = setup({ refuse: () => (paused ? 'device_paused' : null) });
+    await snapshot(refused);
+    paused = true;
+    await expect(locate(refused)).resolves.toEqual({ ok: false, code: 'device_paused' });
   });
 });

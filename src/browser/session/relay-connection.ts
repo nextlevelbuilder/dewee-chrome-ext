@@ -2,7 +2,8 @@
  * The relay connection of the active profile: one `RelayTransport`, the device registered on it,
  * and attach. A self-hosted profile connects with its personal API key, a Dewee Cloud profile with
  * a relay ticket. Attach announces what is usable now and negotiates the shared-tab and WebMCP
- * contracts and relay contract 2, falling back for a Gateway that rejects the newer fields. Commands
+ * contracts, relay contract 2 and (Advanced build) the visual contract, falling back for a Gateway
+ * that rejects the newer fields. Commands
  * are admitted only from the socket whose attach finished and reconciled the Gateway's grants.
  */
 import { browser } from 'wxt/browser';
@@ -12,7 +13,7 @@ import { deviceCapabilities } from '@/shared/build-profile';
 import type { Profile } from '@/shared/settings';
 import { deviceNameFor, platformOs } from '../device-name';
 import type { PanelState } from '../panel-state';
-import { commandCancelSchema, deviceRevokedSchema, grantRevokedSchema, isValidDeviceName, RELAY_CONTRACT, RELAY_EVENTS, type EventFrame, type MethodParams } from '../protocol';
+import { commandCancelSchema, deviceRevokedSchema, grantRevokedSchema, isValidDeviceName, RELAY_CONTRACT, RELAY_EVENTS, VISUAL_CONTRACT, type EventFrame, type MethodParams } from '../protocol';
 import { RelayError, RelayTransport, relayUrl, type TransportState } from '../transport';
 import { controlKey, deviceKey, grantsKey, type SessionContext } from './context';
 
@@ -21,7 +22,7 @@ const REFUSED_CODES = new Set(['permission_denied', 'unauthenticated', 'browser_
 /** The Gateway's answer (lowercased) while the workspace has connected browsing turned off. */
 export const FEATURE_DISABLED = 'failed_precondition';
 /** The contracts attach offers on top of the device and its capabilities, newest last. */
-type AttachContracts = Pick<MethodParams<'browser.device.attach'>, 'shared_tab_contract' | 'webmcp_contract' | 'relay_contract'>;
+type AttachContracts = Pick<MethodParams<'browser.device.attach'>, 'shared_tab_contract' | 'webmcp_contract' | 'relay_contract' | 'visual_contract'>;
 type AttachContract = keyof AttachContracts;
 
 /**
@@ -30,7 +31,7 @@ type AttachContract = keyof AttachContracts;
  */
 function unknownAttachField(error: unknown): AttachContract | undefined {
   if (!(error instanceof RelayError) || error.code.toLowerCase() !== 'invalid_request') return undefined;
-  const fields: AttachContract[] = ['relay_contract', 'webmcp_contract', 'shared_tab_contract'];
+  const fields: AttachContract[] = ['visual_contract', 'relay_contract', 'webmcp_contract', 'shared_tab_contract'];
   return fields.find((field) => error.message === `params must be an object with only the documented fields: json: unknown field "${field}"`);
 }
 
@@ -57,6 +58,8 @@ export class RelayConnection {
   relayContract = 1;
   /** The Gateway agreed to the WebMCP contract in that attach. */
   webmcpContract = false;
+  /** The Gateway agreed to the visual contract in that attach (capture geometry, `resolve_visual`). */
+  visualContract = false;
 
   constructor(private readonly s: SessionContext) {}
 
@@ -92,6 +95,9 @@ export class RelayConnection {
         if (state !== 'connected') {
           this.relayContract = 1;
           this.webmcpContract = false;
+          this.visualContract = false;
+          // A capture is resolved on the connection it was taken on.
+          this.s.captures.clear();
           this.s.ticket.cancelRenew();
           if (this.attachedTransport === transport) this.attachedTransport = null;
           this.commandAdmission = false;
@@ -120,12 +126,13 @@ export class RelayConnection {
       return;
     }
     try {
-      const { attached, relayContract, webmcpContract } = await this.requestDeviceAttach(transport, device.device_id);
+      const { attached, relayContract, webmcpContract, visualContract } = await this.requestDeviceAttach(transport, device.device_id);
       const reconciled = await this.s.grants.reconcileAttached(transport, epoch, attached.grants);
       if (epoch !== this.s.epoch || this.transport !== transport || generation !== this.attachGeneration) return;
       this.s.grants.set(reconciled);
       this.relayContract = relayContract;
       this.webmcpContract = webmcpContract;
+      this.visualContract = visualContract;
       this.attachedTransport = transport;
       this.commandAdmission = true;
       // Re-send the person's own Pause/Stop/Resume: the Gateway may hold an older state, or none
@@ -150,22 +157,26 @@ export class RelayConnection {
 
   /**
    * Attaches with every contract this extension knows and drops what the Gateway says it does not
-   * know, one field at a time. Relay contract 2 is newer than any Gateway in service, so leaving
-   * it out is allowed on Dewee Cloud too; the older fields are dropped only for a self-hosted Gateway.
+   * know, one field at a time. Relay contract 2 and the visual contract are newer than any Gateway
+   * in service, so leaving them out is allowed on Dewee Cloud too; the older fields are dropped only
+   * for a self-hosted Gateway. The visual contract is the newest: a Gateway that does not know an
+   * older field does not know it either, so it goes with that field in the same retry. It is
+   * offered only while screenshots can be taken (`advanced` is announced).
    */
   private async requestDeviceAttach(transport: RelayTransport, deviceId: string) {
     const params = { device_id: deviceId, capabilities: this.liveCapabilities() };
-    let contracts: AttachContracts = { shared_tab_contract: 1, webmcp_contract: 1, relay_contract: RELAY_CONTRACT };
+    let contracts: AttachContracts = { shared_tab_contract: 1, webmcp_contract: 1, relay_contract: RELAY_CONTRACT, ...(params.capabilities.length > 1 ? { visual_contract: VISUAL_CONTRACT } : {}) };
     for (;;) {
       try {
         const attached = await transport.request('browser.device.attach', { ...params, ...contracts });
         // Accepting the field is agreeing to it; a Gateway that answers with a version settles on that one.
         const relayContract = contracts.relay_contract === undefined ? 1 : Math.max(1, Math.min(RELAY_CONTRACT, attached.relay_contract ?? RELAY_CONTRACT));
-        return { attached, relayContract, webmcpContract: contracts.webmcp_contract !== undefined };
+        return { attached, relayContract, webmcpContract: contracts.webmcp_contract !== undefined, visualContract: contracts.visual_contract !== undefined };
       } catch (error) {
         const unknown = unknownAttachField(error);
         if (unknown === undefined || contracts[unknown] === undefined) throw error;
-        if (unknown === 'relay_contract') contracts = { shared_tab_contract: 1, webmcp_contract: 1 };
+        if (unknown === 'visual_contract') contracts = { shared_tab_contract: 1, webmcp_contract: 1, relay_contract: RELAY_CONTRACT };
+        else if (unknown === 'relay_contract') contracts = { shared_tab_contract: 1, webmcp_contract: 1 };
         else if (this.s.kind !== 'gateway') throw error;
         else contracts = unknown === 'webmcp_contract' ? { shared_tab_contract: 1 } : {};
       }
@@ -208,6 +219,7 @@ export class RelayConnection {
     void this.s.router.detachAll();
     this.s.grants.set([]);
     this.s.tabs.clear();
+    this.s.captures.clear();
     this.s.persistTabs();
     this.s.grants.own = [];
     this.commandAdmission = false;

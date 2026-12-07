@@ -11,7 +11,8 @@
  *   `stale_ref`, and so does `clickOrDescribe` while no input has gone out; the executor starts
  *   every click and type with one of them, so the agent snapshots again and gets Standard refs. A
  *   later step of the same command that cannot attach (highlight, click, type) ends with
- *   `debugger_unavailable`, as does any command without fallback. Screenshots never fall back.
+ *   `debugger_unavailable`, as does any command without fallback. Screenshots never fall back,
+ *   and neither does looking up what a box on a screenshot names (`locate`).
  * - Scrolling, waiting for text, the focused element and the input watcher always use Standard.
  */
 import type { BrowserApi } from './chrome-api';
@@ -95,6 +96,12 @@ export class EngineRouter implements BrowserApi {
     switch (request.op) {
       case 'screenshot':
         if (!cdp || !prefs.enabled) return fail('unsupported_capability');
+        return cdp.run(tabId, request, signal);
+      case 'locate':
+        // A box of a screenshot is matched against debugger refs only; both exist only with the debugger on.
+        if (!cdp || !prefs.enabled) return fail('unsupported_capability');
+        // The refs of this generation came from the page script: the agent snapshots and captures again.
+        if (this.engineFor(tabId, request.generation) !== 'cdp') return { ok: true, op: 'locate', outcome: 'stale_capture' };
         return cdp.run(tabId, request, signal);
       case 'snapshot': {
         const engine = await this.choose(tabId, prefs, signal);

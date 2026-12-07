@@ -6,7 +6,8 @@
  *
  * By default it behaves like a Gateway in service today: relay contract 1, which refuses an
  * attach that carries the `relay_contract` field in the Gateway's own words. With
- * `{ relayContract: 2 }` it accepts the field, as a Gateway with relay contract 2 will.
+ * `{ relayContract: 2 }` it accepts the field, as a Gateway with relay contract 2 will. The same
+ * for `visual_contract`: refused unless `{ visualContract: true }`.
  *
  * The WebSocket side is a minimal RFC 6455 server (text frames, ping/pong, close), written here so
  * the test needs no extra dependency. It is not a general-purpose implementation.
@@ -85,11 +86,12 @@ function encodeFrame(text: string, opcode = 0x1): Buffer {
 }
 
 /** Splits buffered client frames (always masked); returns complete frames and the unread rest. */
-function decodeFrames(buffer: Buffer): { frames: Array<{ opcode: number; data: Buffer }>; rest: Buffer } {
-  const frames: Array<{ opcode: number; data: Buffer }> = [];
+function decodeFrames(buffer: Buffer): { frames: Array<{ opcode: number; fin: boolean; data: Buffer }>; rest: Buffer } {
+  const frames: Array<{ opcode: number; fin: boolean; data: Buffer }> = [];
   let offset = 0;
   while (buffer.length - offset >= 2) {
     const opcode = buffer.readUInt8(offset) & 0x0f;
+    const fin = (buffer.readUInt8(offset) & 0x80) !== 0;
     let length = buffer.readUInt8(offset + 1) & 0x7f;
     let cursor = offset + 2;
     if (length === 126) {
@@ -106,7 +108,7 @@ function decodeFrames(buffer: Buffer): { frames: Array<{ opcode: number; data: B
     cursor += 4;
     const data = Buffer.alloc(length);
     for (let i = 0; i < length; i += 1) data[i] = buffer.readUInt8(cursor + i) ^ mask.readUInt8(i % 4);
-    frames.push({ opcode, data });
+    frames.push({ opcode, fin, data });
     offset = cursor + length;
   }
   return { frames, rest: buffer.subarray(offset) };
@@ -128,7 +130,7 @@ export class BrowserRelay {
   private server: Server | null = null;
   origin = '';
 
-  constructor(private readonly options: { relayContract?: 1 | 2 } = {}) {}
+  constructor(private readonly options: { relayContract?: 1 | 2; visualContract?: boolean } = {}) {}
 
   async start(): Promise<void> {
     const server = createServer((req, res) => this.http(req, res));
@@ -240,6 +242,8 @@ export class BrowserRelay {
     };
     this.connections.add(connection);
     let buffer: Buffer = Buffer.alloc(0);
+    /** The frames of the message being received. */
+    const message: Buffer[] = [];
     socket.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       const { frames, rest } = decodeFrames(buffer);
@@ -250,7 +254,11 @@ export class BrowserRelay {
           return;
         }
         if (frame.opcode === 0x9) socket.write(encodeFrame(frame.data.toString('utf8'), 0xa));
-        if (frame.opcode === 0x1) this.onFrame(connection, frame.data.toString('utf8'));
+        // Chrome splits a large message (a screenshot with a lot on it) into a text frame and continuation frames.
+        if (frame.opcode === 0x1 || frame.opcode === 0x0) {
+          message.push(frame.data);
+          if (frame.fin) this.onFrame(connection, Buffer.concat(message.splice(0)).toString('utf8'));
+        }
       }
     });
     const drop = () => {
@@ -289,6 +297,7 @@ export class BrowserRelay {
     if (method === 'browser.device.attach') {
       this.attaches.push(params);
       if ('relay_contract' in params && (this.options.relayContract ?? 1) < 2) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "relay_contract"');
+      if ('visual_contract' in params && !this.options.visualContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "visual_contract"');
     }
     if ((method === 'browser.device.enroll' || method === 'browser.device.attach') && Array.isArray(params.capabilities)) this.capabilities.push(params.capabilities.map(String));
     switch (method) {
