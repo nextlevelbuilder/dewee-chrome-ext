@@ -47,7 +47,7 @@ describe('loadSettings and saveSettings', () => {
   it('round-trips a saved value', async () => {
     const settings: Settings = {
       ...withProfiles([cloud, gateway], 'p_gw'),
-      prefs: { theme: 'dark', locale: 'vi', showReasoning: true, showToolDetails: false, askOnSelection: true, connectedBrowser: true, askButtonPosition: 'auto' },
+      prefs: { theme: 'dark', locale: 'vi', showReasoning: true, showToolDetails: false, askOnSelection: true, connectedBrowser: true, askButtonPosition: 'auto', askInEditable: true },
     };
     await saveSettings(settings);
     expect(await loadSettings()).toEqual(settings);
@@ -55,7 +55,7 @@ describe('loadSettings and saveSettings', () => {
 
   it('keeps stored theme and language and turns the display options off when an older value lacks them', async () => {
     await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { prefs: { theme: 'dark', locale: 'vi' } } });
-    expect((await loadSettings()).prefs).toEqual({ theme: 'dark', locale: 'vi', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto' });
+    expect((await loadSettings()).prefs).toEqual({ theme: 'dark', locale: 'vi', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false });
   });
 
   it('defaults a profile without the remember flag to false', async () => {
@@ -149,5 +149,44 @@ describe('newProfileId', () => {
     const a = newProfileId();
     expect(a).toMatch(/^p_[0-9a-f-]{36}$/);
     expect(newProfileId()).not.toBe(a);
+  });
+});
+
+describe('stored quick actions', () => {
+  const action = { id: 'qa_mine', name: 'Shorten', triggers: ['selection'], output: 'popover', execution: { kind: 'quick_generate', promptTemplate: 'Shorten the text.' } };
+
+  it('stores none by default and offers "Ask Dewee" in text fields only when asked', () => {
+    expect(defaultSettings().quickActions).toBeUndefined();
+    expect(defaultSettings().prefs.askInEditable).toBe(false);
+  });
+
+  it('round-trips saved actions with their defaults filled in', async () => {
+    await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { quickActions: [action], prefs: { askInEditable: true } } });
+    const loaded = await loadSettings();
+    expect(loaded.prefs.askInEditable).toBe(true);
+    expect(loaded.quickActions).toEqual([expect.objectContaining({ id: 'qa_mine', enabled: true, pinned: false, autoReplace: false, siteFilter: { mode: 'all', hosts: [] } })]);
+    await saveSettings(loaded);
+    expect(await loadSettings()).toEqual(loaded);
+  });
+
+  it('drops a corrupt or duplicate action without losing the profiles or the other actions', async () => {
+    const corrupt = [action, { ...action, id: 'qa_bad', script: 'alert(1)' }, 'nonsense', { ...action, name: 'Duplicate id' }, { ...action, id: 'qa_two' }];
+    await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { profiles: [cloud, gateway], activeProfileId: 'p_gw', quickActions: corrupt } });
+    const loaded = await loadSettings();
+    expect(loaded.profiles).toEqual([cloud, gateway]);
+    expect(loaded.activeProfileId).toBe('p_gw');
+    expect(loaded.quickActions?.map((entry) => [entry.id, entry.name])).toEqual([['qa_mine', 'Shorten'], ['qa_two', 'Shorten']]);
+  });
+
+  it('treats a stored value that is not a list as "no changes" and keeps the profiles', async () => {
+    await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { profiles: [cloud], quickActions: { evil: true } } });
+    const loaded = await loadSettings();
+    expect(loaded.profiles).toEqual([cloud]);
+    expect(loaded.quickActions).toBeUndefined();
+  });
+
+  it('keeps at most 50 stored actions', async () => {
+    await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { quickActions: Array.from({ length: 60 }, (_, index) => ({ ...action, id: `qa_${index}` })) } });
+    expect((await loadSettings()).quickActions).toHaveLength(50);
   });
 });

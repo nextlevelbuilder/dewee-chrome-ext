@@ -60,4 +60,17 @@ describe('runtime message routing', () => {
     await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith({ ok: true }));
     expect(handled).toHaveBeenCalledWith({ type: 'browser.control', state: 'paused' });
   });
+
+  it("answers a web page's quick-action list request, and only that page", async () => {
+    const handled = vi.spyOn(BrowserSession.prototype, 'handleRequest');
+    const sendResponse = vi.fn();
+    expect(onRuntimeMessage({ type: 'ask.actions.list' }, pageSender(), sendResponse)).toBe(true);
+    // The feature is off in this worker, so the page learns nothing.
+    await vi.waitFor(() => expect(sendResponse).toHaveBeenCalledWith({ askInEditable: false, actions: [] }));
+    expect(handled).not.toHaveBeenCalled();
+
+    const fromPanel = vi.fn();
+    expect(onRuntimeMessage({ type: 'ask.actions.list' }, panelSender(), fromPanel)).toBe(true);
+    await vi.waitFor(() => expect(fromPanel).toHaveBeenCalledWith({ ok: false, code: 'invalid_request' }));
+  });
 });

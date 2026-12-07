@@ -10,7 +10,7 @@ import { BROWSER_PORT } from '@/browser/panel-state';
 import { BROWSER_ALARM, BrowserSession } from '@/browser/session';
 import { requestSchema, type BackgroundRequest, type BackgroundResponse, type BrowserRequest } from '@/protocol/messages';
 import { SETTINGS_KEY } from '@/shared/settings';
-import { handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, lockLocalStorage, syncAskScript } from './ask-selection';
+import { handleAskActionsList, handleAskPosition, handleAskSelection, isFromExtensionPage, isFromWebPage, lockLocalStorage, syncAskScript } from './ask-selection';
 import { BADGE_ALARM, refreshPendingBadge } from './pending-badge';
 import { authorizationFor, renewFor, signIn, signOut } from './token-manager';
 
@@ -55,9 +55,10 @@ async function handle(message: unknown, sender: chrome.runtime.MessageSender): P
 }
 
 /**
- * Routes one `runtime.onMessage` message. A web page's content script may only send `ask.selection`
- * or the owned-tab input notice; it never reaches the auth or `browser.*` handlers. Returns true
- * when `sendResponse` will be called later.
+ * Routes one `runtime.onMessage` message. A web page's content script may only send `ask.selection`,
+ * the two read-only `ask.position` and `ask.actions.list` requests, or the owned-tab input notice;
+ * it never reaches the auth or `browser.*` handlers. Returns true when `sendResponse` will be
+ * called later.
  */
 export function onRuntimeMessage(message: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: BackgroundResponse) => void): boolean {
   if (isFromWebPage(sender)) {
@@ -66,6 +67,8 @@ export function onRuntimeMessage(message: unknown, sender: chrome.runtime.Messag
     } else if (pageStopSchema.safeParse(message).success) {
       if (sender.tab.id !== undefined) browserSession.onPageStop(sender.tab.id);
     } else if (handleAskPosition(message, sender, sendResponse as (position: unknown) => void)) {
+      return true;
+    } else if (handleAskActionsList(message, sender, sendResponse as (response: unknown) => void)) {
       return true;
     } else {
       handleAskSelection(message, sender);
