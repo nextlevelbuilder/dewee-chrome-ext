@@ -72,6 +72,12 @@ export async function runPageScript(tabId: number, request: DriverRequest): Prom
   }
 }
 
+/** Brings a tab and its window to the front. Only the session calls this, and only for a tab an agent controls. */
+export async function focusChromeTab(tabId: number): Promise<void> {
+  const tab = await chrome.tabs.update(tabId, { active: true });
+  if (tab?.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+}
+
 export const chromeBrowserApi: BrowserApi = {
   async createTab(url) {
     const tab = await chrome.tabs.create({ url, active: false });

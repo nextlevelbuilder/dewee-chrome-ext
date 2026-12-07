@@ -4,7 +4,7 @@
  * metadata only, and form values stay inside the credential form component).
  */
 import type { Continuation, HistoryMessage } from '@/api/schemas';
-import type { ChatEvent, RecoveryAction, RecoveryCode } from '@/protocol/chat-events';
+import type { ChatEvent, MediaItem, RecoveryAction, RecoveryCode } from '@/protocol/chat-events';
 import type { UiActionCard } from '@/protocol/ui-action';
 import { formatToolInput, formatToolText } from './tool-detail';
 
@@ -31,6 +31,12 @@ export interface ChatMessage {
   cardIds?: string[];
   error?: { code: RecoveryCode | string; action?: RecoveryAction; retryAfterSeconds?: number; message?: string };
   stopped?: boolean;
+  /** The run was stopped before the assistant wrote anything (the server's `stopped_turn` marker). */
+  stoppedBeforeReply?: boolean;
+  /** What the agent is doing while no text arrives; cleared by the next delta, tool event or end of the run. */
+  activity?: ActivityPhase;
+  /** Files the reply produced: name, type and size only; never loaded or rendered by the panel. */
+  media?: MediaItem[];
   /** User text that can be re-sent from the error state. */
   retryText?: string;
   /** A card continuation not proven delivered; the Gateway sends each at most once, so "Continue" is safe. */
@@ -43,6 +49,15 @@ export interface ChatMessage {
   /** A local turn the server history may not hold: kept across history reloads until settled. */
   local?: boolean;
 }
+
+/** Phases the runtime reports in `reasoning.activity`; anything else is shown as plain "working". */
+export type ActivityPhase = 'tool_slow' | 'injected_message' | 'working';
+const ACTIVITY_PHASES: readonly string[] = ['tool_slow', 'injected_message'];
+/** Most files shown under one reply. */
+export const MEDIA_MAX_ITEMS = 20;
+
+/** `injected_kind` of the assistant turn stored after a user turn whose run was stopped before any reply. */
+export const INJECTED_KIND_STOPPED_TURN = 'stopped_turn';
 
 export type ChatPhase = 'idle' | 'loading' | 'streaming' | 'reconciling';
 
@@ -112,16 +127,19 @@ let seq = 0;
 export const localId = (prefix = 'local') => `${prefix}-${Date.now().toString(36)}-${(seq++).toString(36)}`;
 
 /**
- * Server-written (`injected`) messages never render as model text: an injected assistant turn is
- * the marker of a run stopped before replying, shown like a live Stop (an empty "Stopped" reply);
- * any other injected message is dropped.
+ * Server-written messages never render as model text, and are told apart by `injected_kind`, never
+ * by their content. The `stopped_turn` marker (a run stopped before replying) becomes an empty
+ * reply with a translated note. An injected assistant turn without a kind, from a server that does
+ * not send the field, is shown like a live Stop, as before. Any other injected message is dropped.
  */
 function fromHistory(messages: HistoryMessage[]): ChatMessage[] {
   return messages.flatMap((m, index): ChatMessage[] => {
     if (m.role !== 'user' && m.role !== 'assistant') return [];
-    if (m.injected && m.role !== 'assistant') return [];
     const message: ChatMessage = { id: m.id ?? `h-${index}-${m.created_at ?? ''}`, role: m.role, content: m.content, createdAt: m.created_at };
-    return [m.injected ? { ...message, content: '', stopped: true } : message];
+    if (m.role === 'assistant' && m.injected_kind === INJECTED_KIND_STOPPED_TURN) return [{ ...message, content: '', stopped: true, stoppedBeforeReply: true }];
+    if (!m.injected && !m.injected_kind) return [message];
+    if (m.role !== 'assistant' || m.injected_kind) return [];
+    return [{ ...message, content: '', stopped: true }];
   });
 }
 
@@ -158,12 +176,13 @@ function applyEvent(state: ChatState, event: ChatEvent): ChatState {
     case 'chat.started':
       return { ...state, sessionKey: event.sessionKey ?? state.sessionKey, runId: event.runId };
     case 'message.delta':
-      return patchStreaming(state, (m) => ({ ...m, content: m.content + event.delta }));
+      return patchStreaming(state, (m) => ({ ...m, content: m.content + event.delta, activity: undefined }));
     case 'thinking.delta':
-      return patchStreaming(state, (m) => ({ ...m, thinking: (m.thinking ?? '') + event.delta }));
+      return patchStreaming(state, (m) => ({ ...m, thinking: (m.thinking ?? '') + event.delta, activity: undefined }));
     case 'tool.call.started':
       return patchStreaming(state, (m) => ({
         ...m,
+        activity: undefined,
         tools: upsertTool(m.tools, { id: event.toolCall.id ?? localId('tool'), name: event.toolCall.name, state: 'running', viaAgent: event.toolCall.viaAgent, input: formatToolInput(event.toolCall.arguments) }),
       }));
     case 'tool.call.completed':
@@ -172,6 +191,7 @@ function applyEvent(state: ChatState, event: ChatEvent): ChatState {
       const card = call.uiAction;
       const next = patchStreaming(state, (m) => ({
         ...m,
+        activity: undefined,
         tools: upsertTool(m.tools, {
           id: call.id ?? localId('tool'),
           name: call.name,
@@ -185,13 +205,16 @@ function applyEvent(state: ChatState, event: ChatEvent): ChatState {
       return card ? { ...next, cards: upsertCard(next.cards, card) } : next;
     }
     case 'reasoning.activity':
-      return state;
+      // Only the phase name is kept; the frame's `details` are never shown.
+      return patchStreaming(state, (m) => ({ ...m, activity: event.phase && ACTIVITY_PHASES.includes(event.phase) ? (event.phase as ActivityPhase) : 'working' }));
     case 'message.completed': {
       const next = patchStreaming(state, (m) => ({
         ...m,
         content: event.content || m.content,
         createdAt: event.createdAt ?? m.createdAt,
         streaming: false,
+        activity: undefined,
+        media: event.media.length ? event.media.slice(0, MEDIA_MAX_ITEMS) : undefined,
       }));
       return { ...next, phase: 'idle', runId: undefined };
     }
@@ -199,12 +222,13 @@ function applyEvent(state: ChatState, event: ChatEvent): ChatState {
       const next = patchStreaming(state, (m) => ({
         ...m,
         streaming: false,
+        activity: undefined,
         error: { code: event.code, action: event.action, retryAfterSeconds: event.retryAfterSeconds },
       }));
       return { ...next, phase: 'idle', runId: undefined };
     }
     case 'chat.stopped': {
-      const next = patchStreaming(state, (m) => ({ ...m, streaming: false, stopped: true }));
+      const next = patchStreaming(state, (m) => ({ ...m, streaming: false, stopped: true, activity: undefined }));
       return { ...next, phase: 'idle', runId: undefined };
     }
   }
@@ -246,6 +270,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const turnId = state.messages[index]!.id.replace(/-reply$/, '');
       const fix: Partial<ChatMessage> = {
         streaming: false,
+        activity: undefined,
         error: { code: action.code, message: action.message, retryAfterSeconds: action.retryAfterSeconds },
         retryText: action.reconcile ? undefined : action.retryText,
         retryContinuation: action.reconcile ? undefined : action.retryContinuation,
@@ -298,7 +323,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         phase: 'idle',
         offline: undefined,
         runId: undefined,
-        messages: state.messages.some((m) => m.streaming) ? state.messages.map((m) => (m.streaming ? { ...m, streaming: false } : m)) : state.messages,
+        messages: state.messages.some((m) => m.streaming) ? state.messages.map((m) => (m.streaming ? { ...m, streaming: false, activity: undefined } : m)) : state.messages,
       };
     case 'cards':
       return { ...state, cards: action.cards.reduce(upsertCard, state.cards) };

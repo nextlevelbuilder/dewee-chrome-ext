@@ -2,7 +2,7 @@
  * Workspaces, agents and sessions for the active profile. Super Agent is pinned first; a failed
  * load shows an error for that scope and never falls back to another workspace or profile.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeweeClient } from '@/api/dewee-client';
 import { isApiError, type DeweeApiError } from '@/api/errors';
 import type { Agent, Session, Workspace } from '@/api/schemas';
@@ -77,17 +77,75 @@ export function useAgents(client: DeweeClient | null, workspaceId: string | unde
   );
 }
 
-export function useSessions(
-  client: DeweeClient | null,
-  workspaceId: string | undefined,
-  agentKey: string | undefined,
-  limit: number,
-  onAuthError: (e: DeweeApiError) => void,
-) {
-  return useLoad<{ sessions: Session[]; total: number }>(
+/** Conversations fetched per request; the endpoint accepts at most 50. */
+export const SESSION_PAGE = 50;
+
+export interface SessionsState extends LoadState<{ sessions: Session[]; total: number }> {
+  reload(): void;
+  /** Fetches the next page and appends it. */
+  more(): void;
+  loadingMore: boolean;
+  /** The server holds conversations that are not loaded yet. */
+  hasMore: boolean;
+}
+
+/**
+ * The caller's conversations with one agent, newest first, read a page at a time with `offset`, so
+ * the list is not capped at one page. A page that fails keeps what is already shown.
+ */
+export function useSessions(client: DeweeClient | null, workspaceId: string | undefined, agentKey: string | undefined, onAuthError: (e: DeweeApiError) => void): SessionsState {
+  const scope = JSON.stringify([workspaceId, agentKey]);
+  const first = useLoad<{ sessions: Session[]; total: number }>(
     client,
-    JSON.stringify([workspaceId, agentKey, limit]),
-    client && workspaceId && agentKey ? () => client.sessions(workspaceId, { agentKey, limit }) : null,
+    scope,
+    client && workspaceId && agentKey ? () => client.sessions(workspaceId, { agentKey, limit: SESSION_PAGE, offset: 0 }) : null,
     onAuthError,
   );
+  // Later pages belong to one first page: a reload or another agent starts over.
+  const [extra, setExtra] = useState<{ base: object | null; sessions: Session[]; total?: number; done: boolean; loading: boolean; error?: DeweeApiError | Error }>({ base: null, sessions: [], done: false, loading: false });
+  const base = first.data;
+  const pages = extra.base === base ? extra : { base, sessions: [], done: false, loading: false, total: undefined, error: undefined };
+  const sessions = useMemo(() => {
+    const seen = new Set<string>();
+    // A conversation that moved between two reads appears once.
+    return [...(base?.sessions ?? []), ...pages.sessions].filter((s) => !seen.has(s.key) && seen.add(s.key));
+  }, [base, pages.sessions]);
+  const total = pages.total ?? base?.total ?? 0;
+  const fetched = (base?.sessions.length ?? 0) + pages.sessions.length;
+  const hasMore = Boolean(base) && !pages.done && total > fetched;
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+
+  const more = useCallback(() => {
+    if (!client || !workspaceId || !agentKey || !base || pages.loading || !hasMore) return;
+    const before = pages.sessions;
+    setExtra({ base, sessions: before, total: pages.total, done: false, loading: true });
+    client.sessions(workspaceId, { agentKey, limit: SESSION_PAGE, offset: fetched }).then(
+      (page) => {
+        if (!live.current) return;
+        // An empty page means the end, whatever the total says.
+        setExtra((current) => (current.base === base ? { base, sessions: [...before, ...page.sessions], total: page.total, done: page.sessions.length === 0, loading: false } : current));
+      },
+      (error: unknown) => {
+        if (!live.current) return;
+        if (isApiError(error) && error.status === 401) onAuthError(error);
+        setExtra((current) => (current.base === base ? { base, sessions: before, total: pages.total, done: false, loading: false, error: error instanceof Error ? error : new Error(String(error)) } : current));
+      },
+    );
+  }, [client, workspaceId, agentKey, base, pages.loading, pages.sessions, pages.total, hasMore, fetched, onAuthError]);
+
+  return {
+    data: base ? { sessions, total } : null,
+    loading: first.loading,
+    error: first.error ?? pages.error,
+    reload: first.reload,
+    more,
+    loadingMore: pages.loading,
+    hasMore,
+  };
 }

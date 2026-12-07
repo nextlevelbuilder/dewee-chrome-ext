@@ -30,6 +30,12 @@ export const requestSchema = z.discriminatedUnion('type', [
     ttlSeconds: z.number().int(),
   }),
   z.object({ type: z.literal('browser.grant.revoke'), grantId: id }),
+  /** One more hour for a grant the person created here, with the same agents, sites and capabilities. */
+  z.object({ type: z.literal('browser.grant.extend'), grantId: id }).strict(),
+  /** Bring a tab an agent controls (opened or shared) to the front; the worker refuses any other tab. */
+  z.object({ type: z.literal('browser.tab.focus'), tabId: z.number().int().nonnegative() }).strict(),
+  /** The person finished a step an agent handed to them. */
+  z.object({ type: z.literal('browser.handoff.done'), id }).strict(),
   z.object({ type: z.literal('browser.grant.refresh') }),
   z.object({ type: z.literal('browser.control'), state: z.enum(['active', 'paused', 'stopped']) }),
   z.object({ type: z.literal('browser.approval'), id, approve: z.boolean() }),

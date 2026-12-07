@@ -8,18 +8,54 @@ export function baseUrlFor(profile: Pick<Profile, 'kind' | 'origin'>): string {
   return profile.kind === 'cloud' ? cloudBaseUrl(profile.origin) : gatewayBaseUrl(profile.origin);
 }
 
-/** Pages ask the service worker for credentials so Cloud renewal stays single-flight. */
-export function pageAuthAdapter(profileId: string): AuthAdapter {
+/** How long one answer from the service worker serves the requests that start right after it. */
+export const AUTH_REUSE_MS = 300;
+
+/**
+ * Pages ask the service worker for credentials so Cloud renewal stays single-flight. A panel that
+ * opens asks for workspaces, agents and sessions almost at once: those requests share one worker
+ * round trip. The header value is held in this adapter's memory only, for `AUTH_REUSE_MS`, and is
+ * dropped on any failure and before a renewal after a 401. An adapter serves one profile, so a
+ * profile switch never sees another profile's value.
+ */
+export function pageAuthAdapter(profileId: string, now: () => number = Date.now): AuthAdapter {
+  let pending: Promise<string> | null = null;
+  let recent: { value: string; at: number } | null = null;
+  const forget = () => {
+    pending = null;
+    recent = null;
+  };
+  const ask = async (): Promise<string> => {
+    const result = await callBackground({ type: 'auth.authorization', profileId });
+    if (result.ok && result.authorization) return result.authorization;
+    if (result.ok || result.status === 401) throw new DeweeApiError(401, result.ok ? 'not_connected' : result.code, 'Not signed in');
+    // A network error during renewal or an unavailable worker is not a sign-out: keep the
+    // credential and report a transport failure the caller can retry.
+    throw new DeweeApiError(result.status ?? 0, result.code, result.message ?? 'Could not get credentials');
+  };
   return {
-    async authorization() {
-      const result = await callBackground({ type: 'auth.authorization', profileId });
-      if (result.ok && result.authorization) return result.authorization;
-      if (result.ok || result.status === 401) throw new DeweeApiError(401, result.ok ? 'not_connected' : result.code, 'Not signed in');
-      // A network error during renewal or an unavailable worker is not a sign-out: keep the
-      // credential and report a transport failure the caller can retry.
-      throw new DeweeApiError(result.status ?? 0, result.code, result.message ?? 'Could not get credentials');
+    authorization() {
+      if (recent && now() - recent.at < AUTH_REUSE_MS) return Promise.resolve(recent.value);
+      if (pending) return pending;
+      const task: Promise<string> = ask().then(
+        (value) => {
+          if (pending === task) {
+            pending = null;
+            recent = { value, at: now() };
+          }
+          return value;
+        },
+        (error: unknown) => {
+          if (pending === task) forget();
+          throw error;
+        },
+      );
+      pending = task;
+      return task;
     },
     async renew() {
+      // The server just refused the value in use: nothing may reuse it.
+      forget();
       const result = await callBackground({ type: 'auth.renew', profileId });
       if (result.ok) return true;
       if (result.status === 401) return false;

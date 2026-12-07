@@ -9,11 +9,16 @@ import { z } from 'zod';
 import type { BackgroundResponse, BrowserRequest } from '@/protocol/messages';
 import { checkOrigin } from '@/shared/origin';
 import { grantExpired, isRestrictedUrl, urlOrigin } from '../policy';
-import { isExactOrigin, type Grant } from '../protocol';
+import { GRANT_TTL, isExactOrigin, type Grant, type GrantCapability } from '../protocol';
 import { RelayError, type RelayTransport } from '../transport';
 import { errorCode, grantsKey, revokeIsSettled, sameSet, type SessionContext } from './context';
 
 const OWN_GRANTS_MAX = 200;
+/** What "Extend" adds to a grant's remaining time. */
+export const GRANT_EXTEND_SECONDS = 3_600;
+
+type Capabilities = ['browser.read'] | ['browser.read', 'browser.control'];
+const capabilitiesOf = (list: readonly GrantCapability[]): Capabilities => (list.includes('browser.control') ? ['browser.read', 'browser.control'] : ['browser.read']);
 /** Longest single wait of the grant-expiry timer; it re-arms after. */
 const EXPIRY_TIMER_MAX_MS = 60 * 60_000;
 
@@ -90,7 +95,7 @@ export class GrantStore {
   /** The agent loses the grant's tabs (they stay open for the person); the debugger lets go of them at once. */
   private releaseTabs(grantId: string): void {
     for (const tab of this.s.tabs.releaseGrant(grantId)) {
-      this.s.panel.tabMeta.delete(tab.handle);
+      this.s.panel.forgetTab(tab.handle);
       void this.s.router.forget(tab.tabId);
     }
   }
@@ -199,24 +204,71 @@ export class GrantStore {
       if (!(await this.s.api.hasHostPermission(checked.origin))) return { ok: false, code: 'origin_permission_missing' };
       if (!origins.includes(checked.origin)) origins.push(checked.origin);
     }
-    const capabilities: ['browser.read'] | ['browser.read', 'browser.control'] = request.capabilities.includes('browser.control') ? ['browser.read', 'browser.control'] : ['browser.read'];
+    const issued = await this.issue(transport, device.device_id, { agentIds: request.agentIds, origins, capabilities: capabilitiesOf(request.capabilities), ttlSeconds: request.ttlSeconds });
+    if ('ok' in issued) return issued;
+    this.scheduleExpiry();
+    this.s.panel.broadcast();
+    return { ok: true };
+  }
+
+  /** Creates a grant on the Gateway and takes it into force only if it is exactly what was asked for. */
+  private async issue(
+    transport: RelayTransport,
+    deviceId: string,
+    wanted: { agentIds: string[]; origins: string[]; capabilities: Capabilities; ttlSeconds: number },
+  ): Promise<{ grant: Grant } | BackgroundResponse> {
     let grant: Grant;
     try {
-      ({ grant } = await transport.request('browser.grant.create', { device_id: device.device_id, agent_ids: request.agentIds, origins, capabilities, ttl_seconds: request.ttlSeconds }));
+      ({ grant } = await transport.request('browser.grant.create', { device_id: deviceId, agent_ids: wanted.agentIds, origins: wanted.origins, capabilities: wanted.capabilities, ttl_seconds: wanted.ttlSeconds }));
     } catch (error) {
       return await this.createRefusal(transport, error);
     }
     if (this.s.relay.transport !== transport) return { ok: false, code: 'device_offline' };
     await this.remember(grant.grant_id);
     // The Gateway's copy must be exactly what the person approved: sites, agents and capabilities.
-    if (!sameSet(grant.origins, origins) || !sameSet(grant.agent_ids, request.agentIds) || !sameSet(grant.capabilities, capabilities) || !this.acceptable(grant)) {
+    if (!sameSet(grant.origins, wanted.origins) || !sameSet(grant.agent_ids, wanted.agentIds) || !sameSet(grant.capabilities, wanted.capabilities) || !this.acceptable(grant)) {
       this.forgetId(grant.grant_id);
       // It exists on the Gateway, so withdraw it there as well (best effort).
       void transport.request('browser.grant.revoke', { grant_id: grant.grant_id }).catch(() => undefined);
       return { ok: false, code: 'invalid_response' };
     }
     this.live.set(grant.grant_id, grant);
+    return { grant };
+  }
+
+  /**
+   * One more hour for a grant the person created here. The relay has no "extend" call, so the grant
+   * is replaced: a new one with the same agents, sites and capabilities for the time left plus an
+   * hour (never past the longest a grant may last), then the old one is revoked. The agent's open
+   * tabs continue under the new grant. A shared tab is not extended this way: it is shared again.
+   */
+  async extend(transport: RelayTransport, grantId: string): Promise<BackgroundResponse> {
+    const device = this.s.device;
+    if (!device) return { ok: false, code: 'not_enrolled' };
+    if (this.s.relay.attachedTransport !== transport) return { ok: false, code: 'device_offline' };
+    const old = this.live.get(grantId);
+    if (!old || old.tab) return { ok: false, code: 'not_found' };
+    const now = this.s.now();
+    if (grantExpired(old, now)) return { ok: false, code: 'grant_expired' };
+    for (const origin of old.origins) if (!(await this.s.api.hasHostPermission(origin))) return { ok: false, code: 'origin_permission_missing' };
+    const left = Math.max(0, Math.ceil((Date.parse(old.expires_at) - now) / 1000));
+    const issued = await this.issue(transport, device.device_id, {
+      agentIds: [...old.agent_ids],
+      origins: [...old.origins],
+      capabilities: capabilitiesOf(old.capabilities),
+      ttlSeconds: Math.min(GRANT_TTL.max, left + GRANT_EXTEND_SECONDS),
+    });
+    if ('ok' in issued) return issued;
+    this.s.tabs.moveGrant(old.grant_id, issued.grant.grant_id);
+    try {
+      await transport.request('browser.grant.revoke', { grant_id: old.grant_id });
+      this.drop(old.grant_id);
+    } catch (error) {
+      // Still in force on the Gateway: it stays listed until it expires or is revoked by hand.
+      if (revokeIsSettled(error)) this.drop(old.grant_id);
+    }
     this.scheduleExpiry();
+    this.s.persistTabs();
     this.s.panel.broadcast();
     return { ok: true };
   }

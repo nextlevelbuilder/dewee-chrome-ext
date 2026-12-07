@@ -60,6 +60,8 @@ export const historyMessage = z.object({
   created_at: nullableString,
   /** Written by the server, not the model (e.g. the marker of a run stopped before replying). */
   injected: z.boolean().optional(),
+  /** Names what an injected message stands for; clients match on it, never on `content`. */
+  injected_kind: z.string().nullish().transform((v) => v ?? undefined).optional(),
 });
 export type HistoryMessage = z.infer<typeof historyMessage>;
 export const historyResponse = z.object({

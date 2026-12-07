@@ -1,14 +1,22 @@
 /**
  * What the service worker shows the side panel about browser control, pushed over a runtime port
  * named `browser-control`. It holds no secret and no page content: connection state, the device,
- * grants, Pause/Stop state, the current action (agent, channel, domain, action name), the tabs
- * agents control, the tabs the person shared, a short timeline of finished actions, the debugger choice (Advanced build) and
- * the approval cards waiting for the person.
+ * grants, Pause/Stop state, the actions running now (agent, channel, domain, action name), the tabs
+ * agents control, the tabs the person shared, a short timeline of finished actions, the debugger choice (Advanced build),
+ * the approval cards waiting for the person and the steps only the person can do (hand-offs).
  */
 import { z } from 'zod';
 import { grantSchema } from './protocol';
 
 export const BROWSER_PORT = 'browser-control';
+
+/**
+ * Command outcomes that mean "the person has to do this step": the extension refused to type into
+ * a password, payment or one-time-code field, or the page needs a sign-in, a CAPTCHA or a
+ * verification the agent cannot pass (`human_step_required`, relay contract v2).
+ */
+export const HANDOFF_REASONS = ['sensitive_field', 'human_step_required'] as const;
+export type HandoffReason = (typeof HANDOFF_REASONS)[number];
 
 export const panelStateSchema = z.object({
   /**
@@ -25,27 +33,33 @@ export const panelStateSchema = z.object({
   control: z.enum(['active', 'paused', 'stopped']),
   /** Why control is paused, when the extension paused it by itself (the person used an agent's tab). */
   pauseReason: z.enum(['takeover']).optional(),
-  activity: z
-    .object({
+  /** Every command running now, oldest first: agents may work in several tabs at once. */
+  activities: z.array(
+    z.object({
+      id: z.string(),
       agentName: z.string(),
       channel: z.string(),
       domain: z.string(),
       action: z.string(),
+      /** The Chrome tab the command runs in, once known. */
+      tabId: z.number().int().nullable(),
       /** Sites in the grant the command runs under, and when that grant ends (ISO time). */
       origins: z.array(z.string()),
       expiresAt: z.string().nullable(),
-    })
-    .nullable(),
+    }),
+  ),
   /** Advanced build only: the person's debugger choice for this device session, and the tabs attached right now. */
   advanced: z.object({ available: z.boolean(), enabled: z.boolean(), fallback: z.boolean(), attached: z.number().int().nonnegative() }),
   /** Tabs agents opened and still control. */
-  tabs: z.array(z.object({ handle: z.string(), agentName: z.string(), domain: z.string(), expiresAt: z.string().nullable() })),
+  tabs: z.array(z.object({ handle: z.string(), tabId: z.number().int(), agentName: z.string(), domain: z.string(), expiresAt: z.string().nullable() })),
   /** Tabs the person shared with an agent ("Agent is using this tab"), each with its end time. */
   shares: z.array(z.object({ grantId: z.string(), tabId: z.number().int(), agentName: z.string(), domain: z.string(), expiresAt: z.string().nullable() })),
   /** The last commands that ended here, newest first: what, where and how it ended. No page content. */
   timeline: z.array(
     z.object({ id: z.string(), at: z.number(), agentName: z.string(), action: z.string(), domain: z.string(), ok: z.boolean(), code: z.string().optional() }),
   ),
+  /** Steps an agent could not do and handed to the person, one per tab, until they say they are done. */
+  handoffs: z.array(z.object({ id: z.string(), tabId: z.number().int(), agentName: z.string(), domain: z.string(), reason: z.enum(HANDOFF_REASONS) })),
   approvals: z.array(
     z.object({
       id: z.string(),
@@ -71,11 +85,12 @@ export function emptyPanelState(): PanelState {
     device: null,
     grants: [],
     control: 'active',
-    activity: null,
+    activities: [],
     advanced: { available: false, enabled: false, fallback: true, attached: 0 },
     tabs: [],
     shares: [],
     timeline: [],
+    handoffs: [],
     approvals: [],
   };
 }

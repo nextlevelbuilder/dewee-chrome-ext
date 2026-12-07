@@ -7,6 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { browser } from 'wxt/browser';
 import { createClient, pageAuthAdapter } from '@/api/client-factory';
 import { isApiError, type DeweeApiError } from '@/api/errors';
+import { draftKey } from '@/chat/composer-drafts';
 import { useChat } from '@/chat/use-chat';
 import type { RespondFn } from '@/credentials/respond-types';
 import { callBackground } from '@/protocol/messages';
@@ -15,6 +16,7 @@ import { BrandMark, IconBrowser, IconCompose, IconSettings, IconSidebar } from '
 import { withSelectedWorkspace, withWorkspaceSelection, workspaceSelectionOf, type Profile, type Settings } from '@/shared/settings';
 import { BrowserActivity } from './browser/BrowserActivity';
 import { BrowserControlDrawer } from './browser/BrowserControlDrawer';
+import { ShareTabChip } from './browser/CloudBrowser';
 import { useBrowserControl } from './browser/use-browser-control';
 import { AgentPicker } from './components/AgentPicker';
 import { Composer } from './components/Composer';
@@ -22,9 +24,6 @@ import { MessageList } from './components/MessageList';
 import { SessionList } from './components/SessionList';
 import { useAskDraft } from './use-ask-draft';
 import { useAgents, useSessions, useWorkspaces } from './use-directory';
-
-/** Largest limit the sessions endpoint accepts. */
-const MAX_SESSION_LIMIT = 50;
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
@@ -59,7 +58,6 @@ export function ChatShell({
   const { id: profileId, kind, origin } = profile;
   const client = useMemo(() => createClient({ kind, origin }, pageAuthAdapter(profileId)), [profileId, kind, origin]);
   const [showSessions, setShowSessions] = useState(false);
-  const [sessionLimit, setSessionLimit] = useState(20);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const drawerToggleRef = useRef<HTMLButtonElement>(null);
   /** Where focus goes once the drawer has closed and the rest of the panel is no longer inert. */
@@ -70,14 +68,31 @@ export function ChatShell({
   const browserEnabled = settings.prefs.connectedBrowser;
   const browserControl = useBrowserControl(browserEnabled);
   const [showBrowser, setShowBrowser] = useState(false);
-  // Dewee Cloud offers the switch in the panel itself; a self-hosted profile turns it on in Settings.
-  const browserAvailable = browserEnabled || profile.kind === 'cloud';
-  const browserOpen = showBrowser && browserAvailable;
+  // Both kinds of profile reach browser control from the header and turn it on in the drawer itself.
+  const browserOpen = showBrowser;
   const setBrowserPref = useCallback((on: boolean) => void update((s) => ({ ...s, prefs: { ...s.prefs, connectedBrowser: on } })), [update]);
   const closeBrowser = useCallback(() => setShowBrowser(false), []);
 
   const workspaces = useWorkspaces(client, onAuthError);
   const askDraft = useAskDraft();
+  // After "I'm done" on a hand-off: a ready-to-send line for the agent, never sent by itself.
+  const [handoffDraft, setHandoffDraft] = useState<{ id: string; text: string } | null>(null);
+  const handoffSeq = useRef(0);
+  const onHandoffDone = useCallback(() => {
+    handoffSeq.current += 1;
+    setHandoffDraft({ id: `handoff-${handoffSeq.current}`, text: `${t('browser.handoff.draft')} ` });
+    setShowBrowser(false);
+  }, [t]);
+  const composerDraft = askDraft.draft ?? handoffDraft;
+  const onDraftTaken = useCallback(
+    (id: string) => {
+      askDraft.taken(id);
+      setHandoffDraft((current) => (current?.id === id ? null : current));
+    },
+    [askDraft],
+  );
+  /** The session key the engine gave to the new chat on screen: its unsent text stays in the box. */
+  const [adoptedSession, setAdoptedSession] = useState<string | undefined>(undefined);
   const { showReasoning, showToolDetails } = settings.prefs;
   const display = useMemo(() => ({ reasoning: showReasoning, toolDetails: showToolDetails }), [showReasoning, showToolDetails]);
   const remembered = settings.selections[profile.id]?.workspaceId;
@@ -99,11 +114,12 @@ export function ChatShell({
   const sessionKey = agentKey ? selection.sessions[agentKey] : undefined;
   const agentName = agent ? agent.name || agent.key : '';
 
-  const sessions = useSessions(client, workspaceId, showSessions ? agentKey : undefined, sessionLimit, onAuthError);
+  const sessions = useSessions(client, workspaceId, showSessions ? agentKey : undefined, onAuthError);
 
   const setSession = useCallback(
-    (key: string | undefined) => {
+    (key: string | undefined, adopted = false) => {
       if (!workspaceId || !agentKey) return;
+      setAdoptedSession(adopted ? key : undefined);
       void update((s) =>
         withWorkspaceSelection(s, profile.id, workspaceId, (cur) => {
           const next = { ...cur.sessions };
@@ -117,7 +133,8 @@ export function ChatShell({
   );
 
   const chat = useChat(workspaceId && agentKey ? { client, profileId, workspaceId, agentKey, sessionKey } : null, {
-    onSessionKey: (key) => setSession(key),
+    // A new chat that received its key is the same conversation; any other change is a switch.
+    onSessionKey: (key) => setSession(key, !sessionKey),
     onAuthError,
   });
 
@@ -159,6 +176,7 @@ export function ChatShell({
     },
     [client, profileId, workspaceId, agentKey, chat, onAuthError],
   );
+
 
   const busy = chat.state.phase === 'streaming';
   // Without an agent there is no list to show; forget the request so the drawer does not reopen by itself later.
@@ -263,21 +281,19 @@ export function ChatShell({
               <IconCompose />
             </button>
           ) : null}
-          {browserAvailable ? (
-            <button
-              ref={browserToggleRef}
-              type="button"
-              className="btn btn-ghost icon"
-              aria-label={t('browser.title')}
-              title={t('browser.title')}
-              aria-expanded={browserOpen}
-              aria-controls="browser-drawer"
-              data-testid="browser-toggle"
-              onClick={() => setShowBrowser(true)}
-            >
-              <IconBrowser />
-            </button>
-          ) : null}
+          <button
+            ref={browserToggleRef}
+            type="button"
+            className="btn btn-ghost icon"
+            aria-label={t('browser.title')}
+            title={t('browser.title')}
+            aria-expanded={browserOpen}
+            aria-controls="browser-drawer"
+            data-testid="browser-toggle"
+            onClick={() => setShowBrowser(true)}
+          >
+            <IconBrowser />
+          </button>
           <button type="button" className="btn btn-ghost icon" aria-label={t('app.settings')} title={t('app.settings')} onClick={() => void browser.runtime.openOptionsPage()}>
             <IconSettings />
           </button>
@@ -337,11 +353,11 @@ export function ChatShell({
         {agents.data && agentList.length === 0 ? <p className="notice">{t('header.noAgents')}</p> : null}
       </header>
 
-      {browserControl.state ? <BrowserActivity state={browserControl.state} call={browserControl.call} /> : null}
+      {browserControl.state ? <BrowserActivity state={browserControl.state} call={browserControl.call} onHandoffDone={onHandoffDone} /> : null}
 
       <main className="chat-main">
         {agentKey && workspaceId ? (
-          <MessageList state={chat.state} agentName={agentName} respond={respond} deweeUrl={deweeUrl} display={display} onRetry={(message) => void chat.retry(message)} onLoadOlder={() => void chat.loadOlder()} onReload={() => void chat.reload()} onShowSessions={() => {
+          <MessageList state={chat.state} agentName={agentName} respond={respond} deweeUrl={deweeUrl} display={display} filesOrigin={profile.kind === 'gateway' ? profile.origin : undefined} onRetry={(message) => void chat.retry(message)} onLoadOlder={() => void chat.loadOlder()} onReload={() => void chat.reload()} onShowSessions={() => {
             sessions.reload();
             setShowSessions(true);
           }} />
@@ -358,8 +374,17 @@ export function ChatShell({
           ref={composerRef}
           agentName={agentName}
           busy={busy}
-          draft={askDraft.draft}
-          onDraftTaken={askDraft.taken}
+          draft={composerDraft}
+          onDraftTaken={onDraftTaken}
+          draftKey={draftKey({ profileId, workspaceId, agentKey, sessionKey })}
+          // Text typed in a new chat while its first reply streams stays in the box when the session key arrives.
+          draftContinuesFrom={sessionKey !== undefined && adoptedSession === sessionKey ? draftKey({ profileId, workspaceId, agentKey }) : undefined}
+          tools={
+            // One click to share the front tab, once the relay is connected and nothing is paused.
+            browserControl.state?.mode === 'ready' && browserControl.state.connection === 'connected' && browserControl.state.control === 'active' ? (
+              <ShareTabChip state={browserControl.state} agent={agent} call={browserControl.call} />
+            ) : null
+          }
           disabled={chat.state.phase === 'reconciling' || chat.state.phase === 'loading'}
           onSend={(text) => chat.send(text)}
           onStop={() => void chat.stop()}
@@ -381,8 +406,9 @@ export function ChatShell({
             }}
             onNew={newChat}
             onClose={closeDrawer}
-            onMore={() => setSessionLimit((n) => Math.min(n + 20, MAX_SESSION_LIMIT))}
-            canLoadMore={sessionLimit < MAX_SESSION_LIMIT}
+            onMore={sessions.more}
+            canLoadMore={sessions.hasMore}
+            loadingMore={sessions.loadingMore}
             onRetry={sessions.reload}
           />
         </div>
@@ -397,10 +423,12 @@ export function ChatShell({
               agents={agentList}
               agent={agent}
               profileId={profile.id}
+              cloudProfile={profile.kind === 'cloud'}
               call={browserControl.call}
               onClose={closeBrowser}
-              onTurnOn={profile.kind === 'cloud' ? () => setBrowserPref(true) : undefined}
-              onTurnOff={profile.kind === 'cloud' ? () => setBrowserPref(false) : undefined}
+              onTurnOn={() => setBrowserPref(true)}
+              onTurnOff={() => setBrowserPref(false)}
+              onHandoffDone={onHandoffDone}
             />
           ) : (
             <section className="browser-panel" aria-busy="true">

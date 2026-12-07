@@ -12,8 +12,8 @@ import type { Device, Grant } from '@/browser/protocol';
 import type { BackgroundResponse, BrowserRequest } from '@/protocol/messages';
 import { errorText, useI18n } from '@/shared/i18n';
 import { IconClose } from '@/shared/icons';
-import { ApprovalCards, ControlButtons, controlNotice, formatTime } from './BrowserActivity';
-import { CloudTurnOn, PolicyScreen, SharedTabs, ShareTab, SignInAgain, WorkspaceGate } from './CloudBrowser';
+import { ApprovalCards, ControlButtons, controlNotice, formatTime, HandoffCards } from './BrowserActivity';
+import { PolicyScreen, SharedTabs, ShareTab, SignInAgain, TabLink, TurnOn, WorkspaceGate } from './CloudBrowser';
 import { GrantForm } from './GrantForm';
 
 type Call = (request: BrowserRequest) => Promise<BackgroundResponse>;
@@ -189,6 +189,19 @@ function GrantList({ grants, agents, call }: { grants: Grant[]; agents: Agent[];
               <li key={grant.grant_id} className="browser-grant">
                 <div className="browser-row">
                   <span className="grow truncate">{grant.agent_ids.map(agentName).join(', ')}</span>
+                  {/* A shared tab is shared again instead; an expired grant cannot be extended. */}
+                  {!grant.tab && !expired ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost small"
+                      disabled={busy}
+                      title={t('browser.grant.extendHint')}
+                      onClick={() => void run({ type: 'browser.grant.extend', grantId: grant.grant_id })}
+                      data-testid="grant-extend"
+                    >
+                      {t('browser.grant.extend')}
+                    </button>
+                  ) : null}
                   <button type="button" className="btn btn-ghost small text-danger" disabled={busy} onClick={() => void run({ type: 'browser.grant.revoke', grantId: grant.grant_id })}>
                     {t('browser.grant.revoke')}
                   </button>
@@ -246,8 +259,8 @@ function AdvancedSection({ advanced, call }: { advanced: PanelState['advanced'];
   );
 }
 
-/** Tabs agents opened and still control: who, which site, until when. */
-function AgentTabs({ tabs }: { tabs: PanelState['tabs'] }) {
+/** Tabs agents opened and still control: who, which site, until when. A click brings the tab to the front. */
+function AgentTabs({ tabs, call }: { tabs: PanelState['tabs']; call: Call }) {
   const { t, locale } = useI18n();
   if (!tabs.length) return null;
   return (
@@ -259,10 +272,10 @@ function AgentTabs({ tabs }: { tabs: PanelState['tabs'] }) {
             <span className="browser-tab-marker" aria-hidden="true">
               AI
             </span>
-            <span className="grow truncate">
+            <TabLink tabId={tab.tabId} label={t('browser.tabs.open', { domain: tab.domain || tab.agentName || t('browser.tabs.agent') })} call={call}>
               {tab.agentName || t('browser.tabs.agent')}
               {tab.domain ? <span className="muted"> · {tab.domain}</span> : null}
-            </span>
+            </TabLink>
             {tab.expiresAt ? <span className="muted">{t('browser.grant.until', { time: formatTime(locale, tab.expiresAt) })}</span> : null}
           </li>
         ))}
@@ -303,7 +316,7 @@ function Timeline({ timeline }: { timeline: PanelState['timeline'] }) {
 }
 
 interface DrawerProps {
-  /** Null while browser use is off for a Cloud profile (the drawer then offers the switch). */
+  /** Null until the service worker reported a state; the drawer then offers the switch, as it does while browser use is off. */
   state: PanelState | null;
   agents: Agent[];
   /** The agent of the current chat: the one a shared tab is shared with. */
@@ -311,8 +324,12 @@ interface DrawerProps {
   profileId: string;
   call: Call;
   onClose(): void;
-  onTurnOn?(): void;
-  onTurnOff?(): void;
+  /** The active profile is a Dewee Cloud profile (known even while browser use is off and there is no state). */
+  cloudProfile: boolean;
+  onTurnOn(): void;
+  onTurnOff(): void;
+  /** The person finished a step an agent handed to them. */
+  onHandoffDone?(): void;
 }
 
 /** Cloud errors that stop the relay until the person (or an admin) does something. */
@@ -329,7 +346,7 @@ function CloudBlocker({ error, profileId, call }: { error: string | undefined; p
   return null;
 }
 
-export function BrowserControlDrawer({ state, agents, agent, profileId, call, onClose, onTurnOn, onTurnOff }: DrawerProps) {
+export function BrowserControlDrawer({ state, agents, agent, profileId, cloudProfile, call, onClose, onTurnOn, onTurnOff, onHandoffDone }: DrawerProps) {
   const { t } = useI18n();
   const panelRef = useRef<HTMLElement>(null);
 
@@ -350,8 +367,8 @@ export function BrowserControlDrawer({ state, agents, agent, profileId, call, on
         </button>
       </div>
       <div className="browser-scroll">
-        {!state ? (
-          onTurnOn ? <CloudTurnOn onTurnOn={onTurnOn} /> : null
+        {!state || state.mode === 'off' ? (
+          <TurnOn cloud={cloudProfile} onTurnOn={onTurnOn} />
         ) : cloud && state.mode === 'policy' ? (
           <PolicyScreen call={call} onTurnOff={onTurnOff} />
         ) : state.mode === 'ready' ? (
@@ -379,22 +396,20 @@ export function BrowserControlDrawer({ state, agents, agent, profileId, call, on
                 {controlNotice(t, state)}
               </p>
             ) : null}
+            <HandoffCards handoffs={state.handoffs} call={call} onDone={onHandoffDone} />
             <ApprovalCards approvals={state.approvals} call={call} />
             <SharedTabs shares={state.shares} call={call} />
             {/* One click for both modes: sharing registers this browser first when needed. */}
             {state.connection === 'connected' ? <ShareTab state={state} agent={agent} call={call} /> : null}
-            <AgentTabs tabs={state.tabs} />
+            <AgentTabs tabs={state.tabs} call={call} />
             <Timeline timeline={state.timeline} />
             {state.connection === 'connected' && cloud ? (
               <>
                 {state.device ? <DeviceSection device={state.device} call={call} /> : null}
+                {/* Shown only in the Advanced build; the Gateway still decides what the workspace may use. */}
+                {state.device ? <AdvancedSection advanced={state.advanced} call={call} /> : null}
                 {state.device ? <GrantList grants={state.grants} agents={agents} call={call} /> : null}
               </>
-            ) : null}
-            {cloud && onTurnOff ? (
-              <button type="button" className="link small" onClick={onTurnOff}>
-                {t('browser.cloud.turnOff')}
-              </button>
             ) : null}
             {state.connection === 'connected' && !cloud ? (
               <>
@@ -408,6 +423,9 @@ export function BrowserControlDrawer({ state, agents, agent, profileId, call, on
                 ) : null}
               </>
             ) : null}
+            <button type="button" className="link small" onClick={onTurnOff} data-testid="browser-turn-off">
+              {t('browser.cloud.turnOff')}
+            </button>
           </>
         ) : (
           <div className="stack">

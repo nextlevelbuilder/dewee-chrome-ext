@@ -36,6 +36,7 @@ export const IconCompose = icon(
 export const IconPlus = icon(<path d="M12 5v14M5 12h14" />);
 export const IconChevronDown = icon(<path d="m6 9 6 6 6-6" />);
 export const IconArrowUp = icon(<path d="M12 19V5M5 12l7-7 7 7" />);
+export const IconArrowDown = icon(<path d="M12 5v14M5 12l7 7 7-7" />);
 export const IconStop = ({ size = 16, ...rest }: IconProps) => (
   <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false" {...rest}>
     <rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor" />

@@ -11,6 +11,7 @@ import { GRANT_MAX_ORIGINS, isExactOrigin } from '@/browser/protocol';
 import type { BackgroundResponse, BrowserRequest } from '@/protocol/messages';
 import { errorText, useI18n, type Translate } from '@/shared/i18n';
 import { checkOrigin, originPermissionPattern } from '@/shared/origin';
+import { shareableOrigin, useActiveTab } from './use-active-tab';
 
 const TTL_OPTIONS = [900, 3600, 14400, 28800] as const;
 type Ttl = (typeof TTL_OPTIONS)[number];
@@ -86,6 +87,14 @@ export function GrantForm({ agents, call }: { agents: Agent[]; call(request: Bro
   const [busy, setBusy] = useState(false);
   // Shown while typing, before the click: a successful Allow clears the box.
   const rewritten = rewrittenOrigins(originsText);
+  // The site in the front tab, when it is one an agent may be allowed on.
+  const currentOrigin = shareableOrigin(useActiveTab());
+  const listed = (origin: string) => originsText.split(/[\s,]+/).some((line) => line.trim().replace(/\/$/, '').toLowerCase() === origin.toLowerCase());
+  const addCurrent = () => {
+    if (!currentOrigin || listed(currentOrigin)) return;
+    setError(null);
+    setOriginsText((text) => (text.trim() ? `${text.replace(/\s+$/, '')}\n${currentOrigin}` : currentOrigin));
+  };
 
   const submit = async () => {
     setError(null);
@@ -182,6 +191,16 @@ export function GrantForm({ agents, call }: { agents: Agent[]; call(request: Bro
           ))}
         </ul>
       ) : null}
+      <button
+        type="button"
+        className="btn btn-ghost small browser-add-current"
+        disabled={!currentOrigin || listed(currentOrigin)}
+        title={currentOrigin ?? t('browser.allow.addCurrentUnavailable')}
+        onClick={addCurrent}
+        data-testid="grant-add-current"
+      >
+        + {t('browser.allow.addCurrent')}
+      </button>
       <fieldset className="browser-fieldset">
         <legend className="small muted">{t('browser.allow.capability')}</legend>
         <label className="checkbox">
