@@ -9,7 +9,7 @@ import { MAX_SCREENSHOT_BYTES, type DriverRequest, type DriverResponse } from '.
 import { approvalPreview, type ApprovalBroker, type ApprovalRequest } from './approvals';
 import type { BrowserApi } from './chrome-api';
 import { isHighRiskName, isRestrictedUrl, LocalGuard, urlOrigin, type ControlState, type GuardResult } from './policy';
-import { SNAPSHOT_DEFAULT_CHARS, type ActionResult, type BrowserCommand, type BrowserErrorCode, type Grant } from './protocol';
+import { SNAPSHOT_DEFAULT_CHARS, usesRelayV2, type ActionResult, type BrowserCommand, type BrowserErrorCode, type Grant, type ReturnSnapshotMode, type SnapshotMode } from './protocol';
 import type { OwnedTab, TabRegistry } from './tabs';
 import { redactWebMcpArgsPreview } from './webmcp';
 
@@ -48,6 +48,10 @@ export interface ExecutorDeps {
   control(): ControlState;
   /** Screenshots can be taken (Advanced build, debugger turned on). */
   screenshots?(): boolean;
+  /** The relay contract the Gateway agreed to at attach; 1 when it was not said. */
+  relayContract?(): number;
+  /** The Gateway agreed to the WebMCP contract at attach. */
+  webmcp?(): boolean;
   onActivity(activity: Activity, running: boolean): void;
   onTabsChanged(): void;
   now?(): number;
@@ -84,6 +88,23 @@ function ensure(result: GuardResult): asserts result is { ok: true; tab?: OwnedT
 
 function pageError(response: DriverResponse): never {
   throw new CommandError(response.ok ? 'internal' : response.code, response.ok ? undefined : response.message);
+}
+
+/** What an action adds to its result when it was asked to bring a snapshot back. */
+interface InlineSnapshot {
+  url?: string;
+  title?: string;
+  generation?: number;
+  snapshot_text?: string;
+  snapshot_mode?: 'delta' | 'interactive';
+  delta_fallback?: boolean;
+}
+
+interface ReadOptions {
+  maxChars: number;
+  mode?: SnapshotMode;
+  scope?: string;
+  viewportOnly?: boolean;
 }
 
 type Described = Pick<Extract<DriverResponse, { op: 'describe' }>, 'role' | 'name' | 'sensitive' | 'editable'>;
@@ -130,6 +151,8 @@ export class Executor {
 
   async execute(command: BrowserCommand, signal: AbortSignal, context: ExecutionContext): Promise<ActionResult[BrowserCommand['action']]> {
     const grant = this.recheck(command, signal);
+    // Snapshot modes and inline snapshots belong to relay contract 2: a Gateway that did not agree to it never gets them.
+    if (usesRelayV2(command) && (this.deps.relayContract?.() ?? 1) < 2) throw new CommandError('unsupported_capability', 'This connection did not negotiate relay contract 2');
     await this.checkSharedOrigin(command, grant);
     const activity: Activity = { commandId: command.command_id, grantId: command.grant_id, agentName: command.agent_name ?? '', channel: command.channel ?? '', domain: '', action: command.action };
     this.deps.onActivity(activity, true);
@@ -199,7 +222,8 @@ export class Executor {
         throw new CommandError(landed.code, landed.message);
       }
       await this.watch(owned, grant);
-      return { tab: owned.handle, url: info.url ?? '', title: info.title ?? '' };
+      const opened = { tab: owned.handle, url: info.url ?? '', title: info.title ?? '', ...(await this.probe(owned, grant)) };
+      return this.inline(command, grant, owned, signal, opened);
     }
 
     const handle = command.params.tab;
@@ -238,20 +262,21 @@ export class Executor {
           throw error;
         });
         await this.waitForLoad(load, tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), NAVIGATION_GRACE_MS);
-        return this.landed(tab, grant);
+        const page = await this.landed(tab, grant);
+        return this.inline(command, grant, tab, signal, { ...page, ...(await this.probe(tab, grant)) });
       }
       case 'snapshot': {
-        const maxChars = command.params.max_chars ?? SNAPSHOT_DEFAULT_CHARS;
-        let response = await api.run(tab.tabId, { op: 'snapshot', origins, generation: tab.generation, maxChars }, signal);
-        if (!response.ok && response.code === 'stale_ref') {
-          // The page changed a lot since the last snapshot: start a new generation and read it again.
-          tabs.bump(tab.tabId);
-          this.deps.onTabsChanged();
-          response = await api.run(tab.tabId, { op: 'snapshot', origins, generation: tab.generation, maxChars }, signal);
-        }
-        if (!response.ok || response.op !== 'snapshot') pageError(response);
-        ensure(await guard.checkUrl(response.url, grant));
-        return { tab: tab.handle, url: response.url, title: response.title, generation: tab.generation, text: response.text };
+        const { mode, scope, viewport_only: viewportOnly } = command.params;
+        const response = await this.read(tab, grant, { maxChars: command.params.max_chars ?? SNAPSHOT_DEFAULT_CHARS, mode, scope, viewportOnly }, signal);
+        return {
+          tab: tab.handle,
+          url: response.url,
+          title: response.title,
+          generation: tab.generation,
+          text: response.text,
+          ...(response.mode !== undefined ? { mode: response.mode } : {}),
+          ...(response.deltaFallback ? { delta_fallback: true } : {}),
+        };
       }
       case 'click': {
         const { ref, generation } = command.params;
@@ -280,7 +305,7 @@ export class Executor {
         } finally {
           load.stop();
         }
-        return this.landed(tab, grant);
+        return this.inline(command, grant, tab, signal, await this.landed(tab, grant));
       }
       case 'type': {
         const { ref, generation } = command.params;
@@ -312,13 +337,13 @@ export class Executor {
         // The adapter reports what the field holds now, so the agent can check its text without
         // another snapshot, and whether a form submit actually happened. Where the adapter could not
         // tell (the debugger cannot ask a form whether it is valid), a navigation that began says so.
-        if (done.op !== 'type') return page;
+        if (done.op !== 'type') return this.inline(command, grant, tab, signal, page);
         const submitted = done.submitted ?? (submit && load.began ? true : undefined);
-        return {
+        return this.inline(command, grant, tab, signal, {
           ...page,
           ...(done.value !== undefined ? { value: done.value } : {}),
           ...(submitted !== undefined ? { submitted } : {}),
-        };
+        });
       }
       case 'press': {
         await this.watch(tab, grant);
@@ -337,7 +362,7 @@ export class Executor {
         this.recheck(command, signal);
         context.sideEffect = true;
         await this.page(tab.tabId, { op: 'press', origins, key: command.params.key }, signal);
-        return { tab: tab.handle };
+        return this.inline(command, grant, tab, signal, { tab: tab.handle });
       }
       case 'scroll': {
         await this.page(tab.tabId, { op: 'scroll', origins, direction: command.params.direction, amount: command.params.amount ?? 'page' }, signal);
@@ -453,6 +478,70 @@ export class Executor {
     if (tab.generation !== generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
   }
 
+  /**
+   * One snapshot of the tab. When the page script says its refs went stale (most of what they
+   * pointed at is gone), a new generation begins and the page is read again. The address the text
+   * was read from must be in the grant, or nothing is returned.
+   */
+  private async read(tab: OwnedTab, grant: Grant, options: ReadOptions, signal: AbortSignal): Promise<Extract<DriverResponse, { op: 'snapshot' }>> {
+    const { api, tabs, guard } = this.deps;
+    const request = (): DriverRequest => ({
+      op: 'snapshot',
+      origins: grant.origins,
+      generation: tab.generation,
+      maxChars: options.maxChars,
+      ...(options.mode !== undefined ? { mode: options.mode } : {}),
+      ...(options.scope !== undefined ? { scope: options.scope } : {}),
+      ...(options.viewportOnly ? { viewportOnly: true } : {}),
+    });
+    let response = await api.run(tab.tabId, request(), signal);
+    if (!response.ok && response.code === 'stale_ref') {
+      tabs.bump(tab.tabId);
+      this.deps.onTabsChanged();
+      // A scope is a ref of the generation that just ended: the agent has to look again first.
+      if (options.scope !== undefined) throw new CommandError('stale_ref', 'The page changed since that snapshot');
+      response = await api.run(tab.tabId, request(), signal);
+    }
+    if (!response.ok || response.op !== 'snapshot') pageError(response);
+    ensure(await guard.checkUrl(response.url, grant));
+    return response;
+  }
+
+  /**
+   * Adds the snapshot an action asked for (`return_snapshot`) to its result. The action is over by
+   * now, so reading is best effort: without `browser.read`, after Pause, Stop or a revoke, on a page
+   * outside the grant or when the read fails, the result goes back without a snapshot (and without
+   * any page text) and the agent takes one itself.
+   */
+  private async inline<R extends object>(command: BrowserCommand, grant: Grant, tab: OwnedTab, signal: AbortSignal, result: R): Promise<R & InlineSnapshot> {
+    const wanted = (command.params as { return_snapshot?: ReturnSnapshotMode }).return_snapshot;
+    if (wanted === undefined || wanted === 'none') return result;
+    try {
+      if (!grant.capabilities.includes('browser.read')) return result;
+      this.recheck(command, signal);
+      ensure(await this.deps.guard.checkTab(tab.handle, grant, true));
+      const shot = await this.read(tab, grant, { maxChars: SNAPSHOT_DEFAULT_CHARS, mode: wanted }, signal);
+      return {
+        ...result,
+        url: shot.url,
+        title: shot.title,
+        generation: tab.generation,
+        snapshot_text: shot.text,
+        snapshot_mode: shot.mode === 'delta' ? 'delta' : 'interactive',
+        ...(shot.deltaFallback ? { delta_fallback: true } : {}),
+      };
+    } catch {
+      return result;
+    }
+  }
+
+  /** After `open` and `navigate`: whether the page offers WebMCP tools, so the agent can ask for them before reading the DOM. */
+  private async probe(tab: OwnedTab, grant: Grant): Promise<{ webmcp_available?: boolean }> {
+    if ((this.deps.relayContract?.() ?? 1) < 2 || !this.deps.webmcp?.()) return {};
+    const probed = await this.deps.api.run(tab.tabId, { op: 'probe', origins: grant.origins }).catch(() => null);
+    return probed?.ok && probed.op === 'probe' ? { webmcp_available: probed.webmcp } : {};
+  }
+
   /** Waits for the person's "Allow once"; anything else (deny, no panel, panel closed, cancel) refuses. */
   private async approve(command: BrowserCommand, tab: OwnedTab, signal: AbortSignal, details: Pick<ApprovalRequest, 'action' | 'target' | 'submit' | 'preview'>): Promise<void> {
     const domain = hostOf((await this.deps.api.getTab(tab.tabId))?.url);
@@ -482,8 +571,10 @@ export class Executor {
       // Input may already have reached the page (a click pressed, text inserted): the agent must
       // look before trying again, whatever stopped the rest of the step.
       if (response.effect === 'maybe') throw new CommandError('outcome_unknown');
+      // Only this ref is out of date (its element is no longer what the snapshot showed): the rest of the generation holds.
+      if (response.code === 'stale_ref' && response.refOnly) throw new CommandError('stale_ref', 'That element changed since the snapshot');
       if (response.code === 'stale_ref') {
-        // A large DOM change: move the generation so the next snapshot hands out fresh refs.
+        // The page was rebuilt: move the generation so the next snapshot hands out fresh refs.
         this.deps.tabs.bump(tabId);
         this.deps.onTabsChanged();
       }

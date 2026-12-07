@@ -90,13 +90,20 @@ describe('snapshot', () => {
     expect(pageRun({ op: 'snapshot', origins: ['https://other.example.test'], generation: 1, maxChars: 1000 })).toEqual({ ok: false, code: 'origin_not_granted' });
   });
 
-  it('marks refs stale after a large DOM change', async () => {
-    snapshot(1);
+  it('keeps refs through a large DOM change elsewhere', async () => {
+    const go = refOf(snapshot(1), 'Sign in');
     const list = document.createElement('div');
     document.body.append(list);
     for (let i = 0; i < 260; i += 1) list.append(document.createElement('span'));
     await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pageRun({ op: 'snapshot', origins: origins(), generation: 1, maxChars: 1000 })).toMatchObject({ ok: true, op: 'snapshot' });
+    expect(pageRun({ op: 'describe', origins: origins(), generation: 1, ref: go })).toMatchObject({ ok: true, name: 'Sign in' });
+  });
+
+  it('marks refs stale once most of the elements they named are gone', () => {
+    snapshot(1);
+    document.getElementById('login')?.remove();
     expect(pageRun({ op: 'snapshot', origins: origins(), generation: 1, maxChars: 1000 })).toEqual({ ok: false, code: 'stale_ref' });
   });
 });

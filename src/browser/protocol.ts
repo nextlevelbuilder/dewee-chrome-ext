@@ -1,5 +1,7 @@
 /**
- * Connected browser relay contract v1 (docs/connected-browser-relay-contract.md) as Zod schemas.
+ * Connected browser relay contract (docs/connected-browser-relay-contract.md) as Zod schemas: v1,
+ * plus the v2 snapshot modes and inline snapshots a Gateway may use once `browser.device.attach`
+ * negotiated `relay_contract: 2`.
  * Everything the extension sends is validated against a strict schema first; everything it
  * receives is validated before it is acted on. Objects the Gateway returns (grants, devices) are
  * lenient about extra keys so a newer Gateway does not break an older extension.
@@ -82,6 +84,22 @@ export type PressKey = (typeof PRESS_KEYS)[number];
 export const CAPABILITIES = ['browser.read', 'browser.control'] as const;
 export type GrantCapability = (typeof CAPABILITIES)[number];
 
+/** The relay contract this extension offers at attach; a Gateway that does not know it gets v1. */
+export const RELAY_CONTRACT = 2;
+/**
+ * What a snapshot contains (relay contract 2). Without a mode the snapshot is the v1 outline.
+ * - `interactive`: landmarks, headings and the elements that can be used, with their state.
+ * - `delta`: what changed since the last snapshot of this tab and generation.
+ * - `outline`: the headings with the length of the text under each.
+ * - `read`: the text of the main content.
+ * - `full`: everything, nested by landmark.
+ */
+export const SNAPSHOT_MODES = ['interactive', 'delta', 'read', 'outline', 'full'] as const;
+export type SnapshotMode = (typeof SNAPSHOT_MODES)[number];
+/** The snapshot an action may bring back in its own result (relay contract 2). */
+export const RETURN_SNAPSHOT_MODES = ['none', 'delta', 'interactive'] as const;
+export type ReturnSnapshotMode = (typeof RETURN_SNAPSHOT_MODES)[number];
+
 export const SNAPSHOT_DEFAULT_CHARS = 20_000;
 export const SNAPSHOT_MAX_CHARS = 60_000;
 export const WAIT_MAX_MS = 10_000;
@@ -102,6 +120,7 @@ const ref = z.string().regex(/^e[1-9]\d{0,8}$/);
 const generation = z.number().int().nonnegative();
 const url = z.string().min(1).max(4096);
 const schemaHash = z.string().regex(/^[0-9a-f]{64}$/);
+const returnSnapshot = z.enum(RETURN_SNAPSHOT_MODES).optional();
 const webmcpArgs = z
   .record(z.string(), z.unknown())
   .refine((val) => {
@@ -115,12 +134,21 @@ const webmcpArgs = z
 export const actionParamsSchemas = {
   // Under a shared-tab grant the Gateway names the shared tab here; the guard checks it equals grant_tab.
   tabs: z.object({ tab: tab.optional() }).strict(),
-  open: z.object({ url }).strict(),
-  navigate: z.object({ tab, url }).strict(),
-  snapshot: z.object({ tab, max_chars: z.number().int().min(1).max(SNAPSHOT_MAX_CHARS).optional() }).strict(),
-  click: z.object({ tab, ref, generation }).strict(),
-  type: z.object({ tab, ref, generation, text: z.string().max(TYPE_MAX_CHARS), submit: z.boolean().optional() }).strict(),
-  press: z.object({ tab, key: z.enum(PRESS_KEYS) }).strict(),
+  open: z.object({ url, return_snapshot: returnSnapshot }).strict(),
+  navigate: z.object({ tab, url, return_snapshot: returnSnapshot }).strict(),
+  snapshot: z
+    .object({
+      tab,
+      max_chars: z.number().int().min(1).max(SNAPSHOT_MAX_CHARS).optional(),
+      mode: z.enum(SNAPSHOT_MODES).optional(),
+      /** A ref from a snapshot of the tab's current generation: only that element and what is inside it is read. */
+      scope: ref.optional(),
+      viewport_only: z.boolean().optional(),
+    })
+    .strict(),
+  click: z.object({ tab, ref, generation, return_snapshot: returnSnapshot }).strict(),
+  type: z.object({ tab, ref, generation, text: z.string().max(TYPE_MAX_CHARS), submit: z.boolean().optional(), return_snapshot: returnSnapshot }).strict(),
+  press: z.object({ tab, key: z.enum(PRESS_KEYS), return_snapshot: returnSnapshot }).strict(),
   scroll: z.object({ tab, direction: z.enum(['up', 'down']), amount: z.enum(['page', 'half']).optional() }).strict(),
   wait: z.union([z.object({ tab, ms: z.number().int().min(0).max(WAIT_MAX_MS) }).strict(), z.object({ tab, text: z.string().min(1).max(500) }).strict()]),
   close: z.object({ tab }).strict(),
@@ -164,6 +192,12 @@ export type CommandEnvelope = z.infer<typeof commandEnvelopeSchema>;
 export type BrowserCommand = { [A in BrowserAction]: Omit<CommandEnvelope, 'action' | 'params'> & { action: A; params: ActionParams[A] } }[BrowserAction];
 
 export type ParsedCommand = { ok: true; command: BrowserCommand } | { ok: false; commandId?: string; code: 'invalid_params' };
+
+/** The command uses a field of relay contract 2 (a snapshot mode, scope or viewport, or an inline snapshot). */
+export function usesRelayV2(command: BrowserCommand): boolean {
+  const params = command.params as Record<string, unknown>;
+  return ['mode', 'scope', 'viewport_only', 'return_snapshot'].some((name) => params[name] !== undefined);
+}
 
 /** Validates a `browser.command` payload. The command id is kept when present so the refusal can be reported. */
 export function parseCommand(payload: unknown): ParsedCommand {
@@ -249,6 +283,8 @@ export const methodParamsSchemas = {
       capabilities: deviceCapabilities,
       shared_tab_contract: z.literal(1).optional(),
       webmcp_contract: z.literal(1).optional(),
+      // Last, so a Gateway that knows none of these names the older field first when it refuses.
+      relay_contract: z.literal(RELAY_CONTRACT).optional(),
     })
     .strict(),
   'browser.device.heartbeat': z.object({ device_id: uuid }).strict(),
@@ -283,7 +319,8 @@ const empty = z.object({}).passthrough();
 export const methodResultSchemas = {
   connect: z.unknown(),
   'browser.device.enroll': z.object({ device_id: z.uuid() }),
-  'browser.device.attach': z.object({ device_id: z.uuid(), grants: z.array(grantSchema).default([]) }),
+  // `relay_contract`: the version the Gateway settled on, when it says so (accepting the field is enough).
+  'browser.device.attach': z.object({ device_id: z.uuid(), grants: z.array(grantSchema).default([]), relay_contract: z.number().int().optional() }),
   'browser.device.heartbeat': empty,
   'browser.device.list': z.object({ devices: z.array(deviceSchema) }),
   'browser.device.rename': z.object({ device: deviceSchema }),
@@ -302,7 +339,20 @@ export type MethodResult<M extends RelayMethod> = z.output<(typeof methodResultS
 // The Gateway withholds a page result without its `url` (it checks it against the grant), so a
 // result without a valid one is reported as `internal` instead, or as `outcome_unknown` after an
 // interaction (the action may have run).
-const pageResult = z.object({ tab, url, title: z.string() }).strict();
+const pageShape = { tab, url, title: z.string() };
+/**
+ * The snapshot an action brings back when it was asked to (`return_snapshot`). Present together or
+ * not at all: it is left out when the page could not be read after the action.
+ */
+const inlineSnapshot = {
+  generation: generation.optional(),
+  snapshot_text: z.string().max(SNAPSHOT_MAX_CHARS).optional(),
+  snapshot_mode: z.enum(['delta', 'interactive']).optional(),
+  /** A delta was asked for, and the whole interactive outline is returned instead. */
+  delta_fallback: z.boolean().optional(),
+};
+/** After `open` and `navigate`: the page offers WebMCP tools (`document.modelContext`). */
+const webmcpAvailable = { webmcp_available: z.boolean().optional() };
 const webmcpAnnotationsResult = z
   .object({
     read_only_hint: z.boolean(),
@@ -323,13 +373,25 @@ const webmcpToolResult = z
   .strict();
 export const actionResultSchemas = {
   tabs: z.object({ tabs: z.array(z.object({ tab, url: z.string(), title: z.string(), active: z.boolean() }).strict()) }).strict(),
-  open: pageResult,
-  navigate: pageResult,
-  snapshot: z.object({ tab, url, title: z.string(), generation, text: z.string().max(SNAPSHOT_MAX_CHARS) }).strict(),
-  click: pageResult,
+  open: z.object({ ...pageShape, ...inlineSnapshot, ...webmcpAvailable }).strict(),
+  navigate: z.object({ ...pageShape, ...inlineSnapshot, ...webmcpAvailable }).strict(),
+  snapshot: z
+    .object({
+      tab,
+      url,
+      title: z.string(),
+      generation,
+      text: z.string().max(SNAPSHOT_MAX_CHARS),
+      /** The mode the text is in, when the command named one. */
+      mode: z.enum(SNAPSHOT_MODES).optional(),
+      delta_fallback: z.boolean().optional(),
+    })
+    .strict(),
+  click: z.object({ ...pageShape, ...inlineSnapshot }).strict(),
   /** value: what the field contains afterwards (clipped); submitted: a form submit was requested. */
-  type: pageResult.extend({ value: z.string().max(TYPED_VALUE_MAX).optional(), submitted: z.boolean().optional() }).strict(),
-  press: z.object({ tab }).strict(),
+  type: z.object({ ...pageShape, ...inlineSnapshot, value: z.string().max(TYPED_VALUE_MAX).optional(), submitted: z.boolean().optional() }).strict(),
+  // With an inline snapshot the page's address comes along, so the Gateway can check it is granted.
+  press: z.object({ tab, url: url.optional(), title: z.string().optional(), ...inlineSnapshot }).strict(),
   scroll: z.object({ tab }).strict(),
   wait: z.object({ tab }).strict(),
   close: z.object({}).strict(),

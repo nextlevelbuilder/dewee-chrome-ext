@@ -1,4 +1,4 @@
-# Connected browser relay contract (v1)
+# Connected browser relay contract (v1, with the v2 additions)
 
 The wire contract between the Dewee Gateway and the Dewee Chrome Extension for the
 connected browser: Dewee agents drive tabs in a person's own Chrome through the
@@ -62,14 +62,16 @@ self-hosted Gateway that returns `INVALID_REQUEST` with exactly
 `params must be an object with only the documented fields: json: unknown field "webmcp_contract"`
 or `params must be an object with only the documented fields: json: unknown field "shared_tab_contract"`
 gets a fallback retry without the unsupported field(s) for its existing agent-owned browser support.
-Cloud connections and other errors never use this retry. A current Gateway still
+Cloud connections and other errors never use this retry. The extension also offers `relay_contract:2`
+(see [Relay contract 2](#relay-contract-2)); a Gateway that refuses that field, Cloud included, gets one
+retry without it and is served contract 1 unchanged. A current Gateway still
 requires `shared_tab_contract:1` before dispatching shared-tab commands and `webmcp_contract:1`
 before dispatching WebMCP commands (`unsupported_capability` otherwise).
 
 | Method | Params | Result |
 |---|---|---|
 | `browser.device.enroll` | `{name, platform, capabilities:["standard"] \| ["standard","advanced"]}` | `{device_id}` (server-generated, random) |
-| `browser.device.attach` | `{device_id, capabilities, shared_tab_contract?:1, webmcp_contract?:1}` | `{device_id, grants:[Grant]}`. Binds this socket as the device's live connection. The extension enrolls with what its build can do and sends on every attach what is usable now (`advanced` only while the person has Advanced mode on); it re-attaches on the same socket when that changes. `shared_tab_contract:1` announces exact shared-tab and current-origin enforcement before side effects; `webmcp_contract:1` announces isolated-world WebMCP support (`webmcp_discover` / `webmcp_invoke`). Refused (`NOT_FOUND`) unless the device belongs to the authenticated principal and tenant and is not revoked. A newer attach replaces an older socket. |
+| `browser.device.attach` | `{device_id, capabilities, shared_tab_contract?:1, webmcp_contract?:1, relay_contract?:2}` | `{device_id, grants:[Grant], relay_contract?}`. Binds this socket as the device's live connection. The extension enrolls with what its build can do and sends on every attach what is usable now (`advanced` only while the person has Advanced mode on); it re-attaches on the same socket when that changes. `shared_tab_contract:1` announces exact shared-tab and current-origin enforcement before side effects; `webmcp_contract:1` announces isolated-world WebMCP support (`webmcp_discover` / `webmcp_invoke`). Refused (`NOT_FOUND`) unless the device belongs to the authenticated principal and tenant and is not revoked. A newer attach replaces an older socket. |
 | `browser.device.heartbeat` | `{device_id}` | `{}` |
 | `browser.device.list` | `{}` | `{devices:[Device]}` (the principal's devices in this tenant) |
 | `browser.device.rename` | `{device_id, name}` | `{device}` |
@@ -187,8 +189,18 @@ loss without replay.
 
 Snapshot text is a compact accessibility outline, one element per line:
 `[e12] button "Sign in"`, `[e13] textbox "Email" value=""`. Refs are valid only
-for the `generation` they came from; a navigation, reload or large DOM change
-bumps it and stale refs fail with `stale_ref`. Password fields, hidden inputs and
+for the `generation` they came from; a navigation or reload bumps it and stale refs
+fail with `stale_ref`. Each ref also remembers the element it named (role, name, whether it takes text, whether it is a sensitive field, and the origin of its frame): a
+ref whose element was replaced by a different one fails with `stale_ref` on its own, and the
+generation is bumped only when more than 60% of the elements the last snapshot named are gone, so a
+feed or chat that keeps adding content elsewhere no longer invalidates every ref. In Standard mode a ref exists, and its element is remembered, only from the moment a
+snapshot prints its line: an element that a snapshot read but did not print (`read` or `outline`
+mode, off screen with `viewport_only`, cut for `max_chars`) gets no ref, and one that already has a
+ref keeps the element it was last printed with, so the ref still fails with `stale_ref` if the page
+put something else there. Text on the page that spells out a ref changes nothing.
+In Advanced mode a
+ref is bound to the browser's own node id, so it cannot move to another element; there is no
+fingerprint to compare there. Password fields, hidden inputs and
 `autocomplete="cc-*|one-time-code"` values are never included (`value=[redacted]`).
 The same holds for a password, payment or one-time-code field built without an
 `<input>` (a `contenteditable` element or `role="textbox"`), recognised by its
@@ -209,6 +221,91 @@ label: it is one `value=[redacted]` line and its text is not included.
 
 The list is checked against the Gateway's declarations: `tests/contract-fixtures/connected-browser-relay-v1`
 (see [development.md](development.md#contract-sync)).
+
+## Relay contract 2
+
+Additions for cheaper and more precise page reads. They are negotiated, so a contract 1 Gateway
+sees no difference. The Gateway side is `nextlevelbuilder/dewee#3764`; until it ships, the
+extension's tests run against `tests/contract-fixtures/connected-browser-relay-v2`, written by hand
+from that contract.
+
+**Negotiation.** The extension sends `relay_contract: 2` as the last field of
+`browser.device.attach`. A Gateway that accepts the field agrees to contract 2; it may also answer
+with `relay_contract` in the result, and the extension then uses that version (never above 2). A
+Gateway that refuses the field with `INVALID_REQUEST` and
+`params must be an object with only the documented fields: json: unknown field "relay_contract"`
+gets one retry without it, on self-hosted and Cloud connections alike, and nothing below applies.
+The negotiation is repeated on every reconnect. A command that carries a contract 2 parameter on a
+connection that settled on contract 1 fails with `unsupported_capability`; it is never half-served.
+
+**Snapshot.** `snapshot` takes three more optional params: `{tab, max_chars?, mode?, scope?, viewport_only?}`.
+Without any of them the result is the v1 outline, byte for byte.
+
+| `mode` | Text |
+|---|---|
+| `interactive` | Landmarks, headings and the elements that can be used, with their state (`expanded`, `collapsed`, `selected`, `required`, `disabled`, `checked`, `value=`) and links with their `href`, nested by landmark, in page order |
+| `delta` | Only what changed since the last snapshot of this tab and generation (see below) |
+| `outline` | The headings, each with the length of the text under it (`heading "Pricing" level=2 ~840 chars`); site chrome (header, navigation, footer, aside) is not counted |
+| `read` | The text of the page's one article, else of its main content, else of everything but site chrome; headings start with `#`, one paragraph per block |
+| `full` | Everything, nested by landmark |
+
+- `scope` is a ref from a snapshot of the tab's current generation; only that element and what is
+  inside it is read. It has no `generation` of its own: a ref from an older generation is
+  `stale_ref`, an unknown one `element_not_found`. Landmarks get refs (`[e1] main`,
+  `[e4] nav "Primary"`) so they can be used as a scope. A landmark ref is valid only there:
+  `click` or `type` on one fails with `element_not_interactable`.
+- `viewport_only: true` keeps only what is on screen now.
+- When the text does not fit `max_chars`, whole lines are left out in this order: site chrome off
+  screen, the rest of the page off screen, the main content off screen, site chrome on screen,
+  content on screen, and an open dialog last. Landmark lines stay while something inside them is
+  shown, and the last line says how many lines were left out.
+- The result adds `mode` (the mode the text is in) and, for a delta that could not be served,
+  `delta_fallback: true`.
+
+**Delta format.** One line per change, in the outline's own notation:
+
+```
+url: https://shop.example.test/cart
+title: "Cart"
+modal: opened "Remove item?"
++ [e9] dialog "Remove item?" modal
++ [e10] button "Remove"
+~ [e2] button "Checkout" disabled
+- [e5] link "Imprint" href="/imprint"
+```
+
+`+` is new, `~` changed (the whole new line), `-` gone; `url:` and `title:` appear when they
+changed, `modal: opened "<name>"` or `modal: closed` when a dialog came or went. Nothing changed is
+the single line `(no changes)`. When there is no earlier snapshot to compare with (a new document
+or generation), or the delta would be longer than 70% of the interactive outline, the interactive
+outline is returned instead with `mode: "interactive"` and `delta_fallback: true`.
+
+A delta is compared with what earlier snapshots of the generation printed, line by line, not with
+what they merely read. A change that a snapshot left out (`viewport_only`, lines cut for
+`max_chars`, a delta line that was cut) is reported by the next delta that covers it. `read` and
+`outline` print no refs and leave the comparison untouched.
+
+**Disambiguation hints.** When two or more controls in a snapshot share a role and name, each gets
+a `hint="..."` (at most 60 characters) built from what tells them apart: its icon (`icon:trash`),
+its description, its id (`id:save-top`) or the row, list item or card it sits in (`in:Invoice 1042`).
+A control with no name at all always gets one, and keeps its icon in it. Hints are read from the page and are
+untrusted text like every other part of a snapshot.
+
+**Inline snapshot.** `open`, `navigate`, `click`, `type` and `press` take
+`return_snapshot: "none" | "delta" | "interactive"` (absent means `none`). After the action has
+settled the result then also carries `{generation, snapshot_text, snapshot_mode, delta_fallback?}`,
+with `snapshot_mode` `delta` or `interactive` and at most 20000 characters of text, so the agent
+does not need a second round trip. `press` returns `url` and `title` next to it, so the Gateway can
+check the page is granted. The four fields come together or not at all: they are left out, and the
+action still succeeds, when the grant has no `browser.read`, control was paused meanwhile, the page
+left the grant's origins or the read failed. The agent then takes an ordinary `snapshot`.
+
+**WebMCP hint.** When contract 2 and `webmcp_contract: 1` are both negotiated, `open` and
+`navigate` results carry `webmcp_available: true | false` (left out when it could not be read): whether the page offers
+`document.modelContext`. It is read in the isolated world like every other WebMCP check, and is a
+hint only; `webmcp_discover` stays the source of truth.
+
+Contract 2 adds no action, error code, press key or capability.
 
 ## Agent tool surface
 

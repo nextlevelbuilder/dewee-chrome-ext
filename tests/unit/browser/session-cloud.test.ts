@@ -147,6 +147,27 @@ describe('BrowserSession on Dewee Cloud', () => {
     expect(t.socket().closed).toBe(true);
   });
 
+  it('attaches without relay contract 2 when Dewee Cloud does not know the field yet', async () => {
+    await fakeBrowser.storage.local.set({
+      [policyKey(PERSON)]: { accepted_at: NOW },
+      [deviceKey(SCOPE)]: { device_id: DEVICE_ID, name: 'Chrome on Windows' },
+    });
+    const t = setup();
+    await t.session.sync();
+    await t.connect();
+    const first = t.socket().last('browser.device.attach');
+    expect(first.params).toMatchObject({ shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    t.socket().refuse(first, 'INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "relay_contract"');
+    await flush();
+    const attaches = t.socket().sent.filter((frame) => frame.method === 'browser.device.attach');
+    expect(attaches).toHaveLength(2);
+    expect(attaches[1]?.params).toMatchObject({ shared_tab_contract: 1, webmcp_contract: 1 });
+    expect(attaches[1]?.params).not.toHaveProperty('relay_contract');
+    t.socket().reply(attaches[1]!, { device_id: DEVICE_ID, grants: [] });
+    await flush();
+    expect(t.session.state().connection).toBe('connected');
+  });
+
   it('reconnects with a fresh ticket a minute before the key expires', async () => {
     vi.useFakeTimers();
     try {

@@ -134,7 +134,7 @@ describe('BrowserSession', () => {
       expect(t.sockets).toHaveLength(2);
       await t.connect();
       expect(t.socket().methods()).toEqual(['connect', 'browser.device.attach']);
-      expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1 });
+      expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
     } finally {
       vi.useRealTimers();
     }
@@ -147,7 +147,7 @@ describe('BrowserSession', () => {
     await t.session.sync();
     await t.connect();
     const first = t.socket().last('browser.device.attach');
-    expect(first.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1 });
+    expect(first.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
 
     t.socket().refuse(first, 'INVALID_REQUEST', LEGACY_ATTACH_REJECTION);
     await flush();
@@ -166,7 +166,7 @@ describe('BrowserSession', () => {
     await t.session.sync();
     await t.connect();
     const first = t.socket().last('browser.device.attach');
-    expect(first.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1 });
+    expect(first.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
 
     t.socket().refuse(first, 'INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "webmcp_contract"');
     await flush();

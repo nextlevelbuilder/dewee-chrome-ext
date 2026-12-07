@@ -5,6 +5,7 @@
  * person adds a question and presses Send.
  */
 import { z } from 'zod';
+import { shareableUrl } from '@/shared/shareable-url';
 
 /** Longest selection kept; the rest is cut with a marker. */
 export const MAX_SELECTION = 4000;
@@ -42,17 +43,7 @@ export const askDraftSchema = z.object({
 });
 export type AskDraft = z.infer<typeof askDraftSchema>;
 
-const SECRET_PARAM = /pass(word)?|secret|token|key|auth|code|session|sig(nature)?|hmac|expir|state|ticket|jwt|credential|^(t|s|k|sid|oh|oe|x-amz-.*|x-goog-.*)$/i;
-
-/** The page address without its fragment and without query values that could carry a credential. */
-export function shareableUrl(raw: string): string {
-  const url = new URL(raw);
-  url.hash = '';
-  url.username = '';
-  url.password = '';
-  for (const name of [...url.searchParams.keys()]) if (SECRET_PARAM.test(name)) url.searchParams.delete(name);
-  return url.toString();
-}
+export { shareableUrl };
 
 /** Composer text for a selection: the quote, then where it came from, then an empty line for the question. */
 export function formatAskDraft({ text, url, title }: Pick<AskSelection, 'text' | 'url' | 'title'>): string {
