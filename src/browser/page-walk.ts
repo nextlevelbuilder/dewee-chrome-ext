@@ -28,7 +28,10 @@ export interface WalkContext {
   /** A secret editable sits inside the element. */
   holdsSecret(el: Element): boolean;
   pageOrigin(doc: Document): string;
-  /** The ref of an element, new or known. `container`: a landmark, which only names a scope. */
+  /**
+   * The ref of an element, new or known. `name`: what the ref is checked against when it is
+   * used, so it must be `nameOf` of a control. `container`: a landmark, which only names a scope.
+   */
   refFor(el: Element, name: string, container: boolean): string;
   /** The ref an element already has, if any. */
   knownRef(el: Element): string | undefined;
@@ -219,9 +222,10 @@ export function collectItems(ctx: WalkContext, options: WalkOptions): OutlineIte
     return state;
   };
 
-  const control = (el: Element, role: string, name: string, state: string, env: Env): OutlineItem => ({
+  /** `seen`: the name the ref is checked against later, when it is not the name printed. */
+  const control = (el: Element, role: string, name: string, state: string, env: Env, seen = name): OutlineItem => ({
     kind: 'control',
-    ref: ctx.refFor(el, name, false),
+    ref: ctx.refFor(el, seen, false),
     role,
     name,
     state,
@@ -275,8 +279,11 @@ export function collectItems(ctx: WalkContext, options: WalkOptions): OutlineIte
     if (summed && ctx.interactiveRoles.has(role) && ctx.hasArea(el)) {
       // A list of options built from elements is read through, so each option can be picked;
       // a native `<select>` stays one line with its value.
+      // Such a list is printed with its label alone, its options being lines of their own, but
+      // its ref is still checked against its whole name, like the ref of any other control.
       const opened = role === 'listbox' && tag !== 'SELECT';
-      items.push(control(el, role, clip(opened ? labelOf(el) : ctx.nameOf(el), TEXT_LINE_MAX), stateOf(el, role), env));
+      const whole = clip(ctx.nameOf(el), TEXT_LINE_MAX);
+      items.push(control(el, role, opened ? clip(labelOf(el), TEXT_LINE_MAX) : whole, stateOf(el, role), env, whole));
       if (opened) walk(el, { ...env, depth: env.depth + 1 });
       return;
     }

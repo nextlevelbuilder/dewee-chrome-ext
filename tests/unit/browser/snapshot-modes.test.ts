@@ -147,6 +147,19 @@ describe('snapshot modes: interactive and full', () => {
     expect(text).toMatch(/\[e\d+\] button "Country" expanded\n\[e\d+\] listbox "Countries"\n {2}\[e\d+\] option "Vietnam" selected\n {2}\[e\d+\] option "Germany"\n\[e\d+\] combobox "Size" value="M"/);
   });
 
+  it('keeps the ref of a list of options that has no label usable', () => {
+    document.body.innerHTML = '<main><div role="listbox"><div role="option">One</div><div role="option">Two</div></div></main>';
+    const { text } = snap();
+    expect(text).toMatch(/\[e\d+\] listbox ""\n {4}\[e\d+\] option "One"/);
+    const listbox = refOf(text, 'listbox ""');
+    expect(pageRun({ op: 'describe', origins: origins(), generation: 1, ref: listbox })).toMatchObject({ ok: true, role: 'listbox' });
+    expect(pageRun({ op: 'describe', origins: origins(), generation: 1, ref: refOf(text, 'option "Two"') })).toMatchObject({ ok: true, name: 'Two' });
+    // Other options took their place: the ref no longer stands for the list the snapshot showed.
+    document.querySelector('[role=listbox]')!.innerHTML = '<div role="option">Three</div>';
+    expect(pageRun({ op: 'describe', origins: origins(), generation: 1, ref: listbox })).toEqual({ ok: false, code: 'stale_ref', refOnly: true });
+    expect(pageRun({ op: 'describe', origins: origins(), generation: 1, ref: refOf(snap().text, 'listbox ""') })).toMatchObject({ ok: true, role: 'listbox' });
+  });
+
   it('keeps the dialog and what is on screen when the outline is too long', () => {
     for (const link of document.querySelectorAll('footer, aside')) link.setAttribute('data-off', '');
     const { text } = snap({ maxChars: 900 });
@@ -181,6 +194,19 @@ describe('snapshot modes: scope', () => {
     // Refs are the same ones the whole snapshot gave out.
     expect(refOf(scoped.text, 'button "More options"')).toBe(refOf(whole.text, 'button "More options"'));
     expect(pageRun({ op: 'click', origins: origins(), generation: 1, ref: form })).toEqual({ ok: false, code: 'element_not_interactable' });
+  });
+
+  it('refuses input on a landmark that has no label, and still scopes to it', () => {
+    document.body.innerHTML = '<header><a href="/">Home</a></header><main><p>Welcome back.</p><button>Continue</button></main>';
+    const whole = snap();
+    for (const landmark of ['banner', 'main']) {
+      const ref = refOf(whole.text, `] ${landmark}`);
+      expect(pageRun({ op: 'click', origins: origins(), generation: 1, ref })).toEqual({ ok: false, code: 'element_not_interactable' });
+      expect(pageRun({ op: 'describe', origins: origins(), generation: 1, ref })).toEqual({ ok: false, code: 'element_not_interactable' });
+      expect(pageRun({ op: 'type', origins: origins(), generation: 1, ref, text: 'x', submit: false })).toEqual({ ok: false, code: 'element_not_interactable' });
+    }
+    const main = refOf(whole.text, '] main');
+    expect(snap({ scope: main }).text.split('\n')).toEqual([`[${main}] main`, expect.stringMatching(/^ {2}\[e\d+\] button "Continue"$/)]);
   });
 
   it('answers element_not_found for a scope that is gone or unknown', () => {

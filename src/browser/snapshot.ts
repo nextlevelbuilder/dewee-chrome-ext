@@ -496,13 +496,15 @@ export function pageRun(request: PageRequest): PageResponse {
     const el = entry?.el.deref();
     if (!entry || !el || !el.isConnected) return { ok: false, code: 'element_not_found' };
     if (!request.origins.includes(pageOrigin(el.ownerDocument))) return { ok: false, code: 'origin_not_granted' };
+    // A landmark's ref only names what a snapshot is scoped to. It is refused before the
+    // fingerprint is compared: a landmark is printed with its label alone, so it has no name
+    // to compare, and whatever the page made of it since, it takes no input.
+    if (entry.container) return { ok: false, code: 'element_not_interactable' };
     const now = fingerprint(el, clip(nameOf(el), TEXT_LINE_MAX));
     const seen = entry.seen;
     if (now.role !== seen.role || now.name !== seen.name || now.sensitive !== seen.sensitive || now.editable !== seen.editable || now.frameOrigin !== seen.frameOrigin) {
       return { ok: false, code: 'stale_ref', refOnly: true };
     }
-    // A landmark's ref only names what a snapshot is scoped to.
-    if (entry.container) return { ok: false, code: 'element_not_interactable' };
     for (let node: Element | null = el; node; node = node.parentElement) {
       if (!isVisible(node)) return { ok: false, code: 'element_not_interactable' };
     }
