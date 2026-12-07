@@ -1,6 +1,7 @@
 /**
  * Runs one quick action for a target and shows its result where the action says: a popover that
- * streams the answer, a verdict badge on the post, or a short notice. Text is written into a field
+ * streams the answer, a verdict badge on the post, or a short notice. A result of another kind than
+ * the action's output expects is shown where that kind belongs. Text is written into a field
  * only through the input writer, which keeps an Undo step and refuses sensitive fields.
  */
 import type { PageQuickAction } from '@/protocol/ask-actions';
@@ -14,7 +15,7 @@ import type { ByPerson } from './ask-ui';
 import { autoReplace, undoLastWrite, writeToTarget, type WriteMode } from './input-writer';
 import { startQuickRun, type QuickPortLike, type QuickRun, type QuickRunRequest } from './quick-run-client';
 import { openResultPopover, type ResultPopover } from './result-popover';
-import { attachBadge } from './verdict-badge';
+import { attachBadge, type VerdictBadge } from './verdict-badge';
 
 export interface RunEnvironment {
   doc: Document;
@@ -53,6 +54,7 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
   };
   let run: QuickRun | null = null;
   let popover: ResultPopover | null = null;
+  let badge: VerdictBadge | null = null;
   let guard: GuardStatus | null = null;
   const again = (override = false) => {
     run?.dispose();
@@ -81,18 +83,26 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
       },
     }));
 
-  const badge =
-    output === 'badge'
-      ? attachBadge(doc, target.kind === 'element' ? target.element : (targetRect(target) ?? { top: spec.at.top, bottom: spec.at.top, left: spec.at.left, right: spec.at.left }), {
-          strings,
-          byPerson: env.byPerson,
-          onCancel: () => run?.dispose(),
-          onRetry: () => again(),
-          onSidePanel: () => env.openSidePanel(target),
-        })
-      : null;
-  if (output !== 'badge' && output !== 'toast') ensurePopover();
-  else if (output === 'toast') showToast(doc, strings.working, { byPerson: env.byPerson });
+  const ensureBadge = (): VerdictBadge =>
+    (badge ??= attachBadge(doc, target.kind === 'element' ? target.element : (targetRect(target) ?? { top: spec.at.top, bottom: spec.at.top, left: spec.at.left, right: spec.at.left }), {
+      strings,
+      byPerson: env.byPerson,
+      onCancel: () => run?.dispose(),
+      onRetry: () => again(),
+      onSidePanel: () => env.openSidePanel(target),
+    }));
+  const closePopover = () => {
+    popover?.close();
+    popover = null;
+  };
+  const removeBadge = () => {
+    badge?.remove();
+    badge = null;
+  };
+
+  if (output === 'badge') ensureBadge();
+  else if (output !== 'toast') ensurePopover();
+  else showToast(doc, strings.working, { byPerson: env.byPerson });
 
   /** Replaces the field's text without a preview when the action asks for it and every condition holds. */
   const settle = (text: string) => {
@@ -116,21 +126,29 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
         return popover?.guard(event.status, event.confirmationRequired);
       case 'message.delta':
         return popover?.append(event.delta);
+      // What arrived decides where it is shown, whatever output the action was set to: a person can
+      // give any kind of action any output in Settings, and a result must never be dropped.
       case 'message.completed':
-        // An answer in words for an action set to show a badge (hand-written questions): it is shown as text.
-        if (badge && !popover) {
-          badge.remove();
+        // An answer in words for an action set to show a badge or only a notice: it is shown as text.
+        if (!popover) {
+          removeBadge();
           ensurePopover();
         }
         popover?.complete(event.text);
         return settle(event.text);
       case 'quick.verdict':
-        return badge?.verdict(event);
+        // A verdict for an action set to show text: the badge is the one place that can show it.
+        closePopover();
+        return ensureBadge().verdict(event);
       case 'quick.memorized':
+        // Nothing to read or write back, so a popover or a badge left open would wait forever.
+        closePopover();
+        removeBadge();
         return void showToast(doc, strings.memorized, { byPerson: env.byPerson });
       case 'quick.stopped':
-        if (badge) badge.remove();
-        return popover?.stopped();
+        removeBadge();
+        if (popover) return popover.stopped();
+        return void showToast(doc, strings.stopped, { byPerson: env.byPerson });
       case 'quick.error':
         if (badge) return badge.fail(errorText(event));
         if (popover) return popover.fail(errorText(event));

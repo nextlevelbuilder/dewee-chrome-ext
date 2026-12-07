@@ -11,6 +11,7 @@ import { DeweeClient } from '../../../src/api/dewee-client';
 import { baseUrlFor } from '../../../src/api/client-factory';
 import { connectQuickPort } from '../../../src/background/ask-quick-runner';
 import { pageQuickActions } from '../../../src/protocol/ask-actions';
+import type { ActionOutput } from '../../../src/protocol/quick-actions';
 import { builtInQuickActions, PRESET_IDS } from '../../../src/protocol/quick-action-presets';
 import { buttonNamed, byPerson, personClick, trackShadowRoots } from '../../unit/ask/ask-test-helpers';
 import { configure, pageSender, resetQuickRunner, TOKEN } from '../../unit/background/quick-runner-test-helpers';
@@ -88,8 +89,10 @@ describe('a quick action, end to end over quick/run', () => {
     vi.unstubAllGlobals();
   });
 
-  function start(actionId: string, server: ReturnType<typeof gateway>, text = POST) {
-    const action = pageQuickActions(builtInQuickActions('en'), 'news.example.com').find((candidate) => candidate.id === actionId)!;
+  /** `output`: the person changed where the action shows its result in Settings. */
+  function start(actionId: string, server: ReturnType<typeof gateway>, text = POST, output?: ActionOutput) {
+    const preset = pageQuickActions(builtInQuickActions('en'), 'news.example.com').find((candidate) => candidate.id === actionId)!;
+    const action = output ? { ...preset, output } : preset;
     const node = document.getElementById('text')!.firstChild!;
     node.textContent = text;
     const range = document.createRange();
@@ -200,5 +203,34 @@ describe('a quick action, end to end over quick/run', () => {
     start(PRESET_IDS.memorize, server, 'The launch is on 12 March.');
     await vi.waitFor(() => expect(toast()).toContain('needs Quick Actions on your Dewee server'));
     expect(server.calls.map((call) => call.url)).toEqual([QUICK]);
+  });
+
+  describe('an action set to an output its kind of result does not fit', () => {
+    it.each(['popover', 'toast', 'replace_selection'] as const)('Slop Detect set to %s still pins its verdict to the post and leaves nothing running', async (output) => {
+      const server = gateway({ [QUICK]: () => sse(streamText('decision-slop-detect')) });
+      start(PRESET_IDS.slopDetect, server, POST, output);
+      expect(document.querySelector('dewee-ask-badge')).toBeNull();
+      await vi.waitFor(() => expect(badgeText()).toBe('85% AI Slop'));
+      expect(shadows.root('dewee-ask-badge').querySelector('.breakdown')!.textContent).toContain('7 of 7 conditions answered');
+      expect(document.querySelector('dewee-ask-result')).toBeNull();
+    });
+
+    it.each(['popover', 'badge'] as const)('a memory save set to %s confirms with a toast and closes what was waiting', async (output) => {
+      const server = gateway({ [QUICK]: () => sse(streamText('memorize')) });
+      start(PRESET_IDS.memorize, server, 'The launch is on 12 March.', output);
+      expect(document.querySelector(output === 'popover' ? 'dewee-ask-result' : 'dewee-ask-badge')).not.toBeNull();
+      await vi.waitFor(() => expect(toast()).toContain(strings.memorized));
+      expect(document.querySelector('dewee-ask-result')).toBeNull();
+      expect(document.querySelector('dewee-ask-badge')).toBeNull();
+    });
+
+    it.each(['toast', 'badge'] as const)('a generate action set to %s shows its answer as text', async (output) => {
+      const server = gateway({ [QUICK]: () => sse(streamText('generate')) });
+      start(PRESET_IDS.translate, server, 'Hello', output);
+      expect(document.querySelector('dewee-ask-result')).toBeNull();
+      await vi.waitFor(() => expect(result().querySelector('.body')!.textContent).toContain('Xin chào'));
+      expect((buttonNamed(result(), strings.stop) as HTMLElement).hidden).toBe(true);
+      expect(document.querySelector('dewee-ask-badge')).toBeNull();
+    });
   });
 });
