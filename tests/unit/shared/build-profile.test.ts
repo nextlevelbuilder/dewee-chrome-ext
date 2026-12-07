@@ -1,4 +1,5 @@
-import { ADVANCED_BUILD, BASE_PERMISSIONS, deviceCapabilities, permissionsFor, profileFromEnv } from '@/shared/build-profile';
+import { ADVANCED_BUILD, BASE_PERMISSIONS, deviceCapabilities, devKeyFromEnv, manifestKeyFor, permissionsFor, profileFromEnv } from '@/shared/build-profile';
+import pinned from '../../../extension-public-key.json';
 
 describe('build profiles', () => {
   it('defaults to Standard and refuses an unknown profile', () => {
@@ -20,7 +21,44 @@ describe('build profiles', () => {
     expect(deviceCapabilities(true, true)).toEqual(['standard', 'advanced']);
   });
 
-  it('counts unit tests as a Standard build', () => {
-    expect(ADVANCED_BUILD).toBe(false);
+  it('runs the unit tests as the profile they were started for (Standard unless DEWEE_PROFILE says otherwise)', () => {
+    expect(ADVANCED_BUILD).toBe(profileFromEnv(process.env.DEWEE_PROFILE) === 'advanced');
+  });
+
+  describe('manifest key', () => {
+    const pinnedKey = pinned.key;
+    const ownKey = `${'B'.repeat(390)}==`;
+    const base = { store: false, pinnedKey, devKeyRequested: false, devKey: undefined } as const;
+
+    it('ships every sideload build with the pinned key and the store build with none', () => {
+      expect(manifestKeyFor({ ...base, profile: 'standard' })).toBe(pinnedKey);
+      expect(manifestKeyFor({ ...base, profile: 'advanced' })).toBe(pinnedKey);
+      expect(manifestKeyFor({ ...base, profile: 'standard', store: true })).toBeUndefined();
+    });
+
+    it('ignores a development key file nobody asked for', () => {
+      expect(manifestKeyFor({ ...base, profile: 'advanced', devKey: ownKey })).toBe(pinnedKey);
+    });
+
+    it('gives the unpacked Advanced build the developer\'s own key only when asked', () => {
+      expect(manifestKeyFor({ ...base, profile: 'advanced', devKeyRequested: true, devKey: ownKey })).toBe(ownKey);
+    });
+
+    it('refuses the development key for Standard, for a store build, without a usable file, or with the pinned key', () => {
+      const asked = { ...base, devKeyRequested: true, devKey: ownKey };
+      expect(() => manifestKeyFor({ ...asked, profile: 'standard' })).toThrow(/unpacked Advanced build only/);
+      expect(() => manifestKeyFor({ ...asked, profile: 'advanced', store: true })).toThrow(/unpacked Advanced build only/);
+      expect(() => manifestKeyFor({ ...asked, profile: 'advanced', devKey: undefined })).toThrow(/extension-advanced-dev-key\.json/);
+      expect(() => manifestKeyFor({ ...asked, profile: 'advanced', devKey: 'not a key' })).toThrow(/base64 public key/);
+      expect(() => manifestKeyFor({ ...asked, profile: 'advanced', devKey: pinnedKey })).toThrow(/must be your own/);
+    });
+
+    it('reads the opt-in flag strictly', () => {
+      expect(devKeyFromEnv(undefined)).toBe(false);
+      expect(devKeyFromEnv('')).toBe(false);
+      expect(devKeyFromEnv('0')).toBe(false);
+      expect(devKeyFromEnv(' 1 ')).toBe(true);
+      expect(() => devKeyFromEnv('yes')).toThrow(/Unknown DEWEE_ADVANCED_DEV_KEY/);
+    });
   });
 });

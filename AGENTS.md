@@ -15,15 +15,17 @@ pnpm install        # also runs `wxt prepare`
 pnpm dev            # Chrome with the extension loaded and hot reload
 pnpm lint
 pnpm typecheck
-pnpm test           # unit + integration (Vitest)
+pnpm test           # unit + integration (Vitest), as the Standard build
+pnpm test:advanced  # the same tests, as the Advanced build
 pnpm test:e2e       # builds, then runs Playwright against the unpacked build
 pnpm build          # .output/chrome-mv3
 pnpm build:advanced # .output-advanced/chrome-mv3, adds the `debugger` permission (zip with `pnpm zip:advanced`)
 pnpm zip            # sideload zip (keeps the pinned extension key)
 pnpm zip:store      # Chrome Web Store zip (manifest without `key`)
+pnpm verify:build standard advanced # after both builds: permissions, key, no debugger code in Standard
 ```
 
-Run `pnpm lint && pnpm typecheck && pnpm test && pnpm build` before every push. CI runs the same gates plus e2e.
+Run `pnpm lint && pnpm typecheck && pnpm test && pnpm build` before every push. CI runs the same gates for both build profiles (`pnpm test:advanced`, `pnpm build:advanced`, `pnpm verify:build`, the three zips) plus e2e.
 
 ## Issue and PR workflow (required for every contributor)
 

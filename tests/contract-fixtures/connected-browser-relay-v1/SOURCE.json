@@ -1,0 +1,8 @@
+{
+  "repo": "nextlevelbuilder/dewee",
+  "commit": "bfc19c80df1879aba6df0a11e3b908c947750377",
+  "files": [
+    "internal/browserrelay/errors.go",
+    "internal/browserrelay/policy.go"
+  ]
+}

@@ -4,6 +4,7 @@ import type { BrowserApi } from '@/browser/chrome-api';
 import type { Grant } from '@/browser/protocol';
 import { BrowserSession, controlKey, deviceKey, grantsKey } from '@/browser/session';
 import type { BrowserRequest } from '@/protocol/messages';
+import { ADVANCED_BUILD } from '@/shared/build-profile';
 import { defaultSettings, saveSettings, type Profile, type Settings } from '@/shared/settings';
 import { AGENT_ID, DEVICE_ID, grant, GRANT_ID, NOW, ORIGIN, OTHER_AGENT_ID, payload } from './fixtures';
 import { FakeSocket, flush } from './fake-socket';
@@ -105,7 +106,7 @@ describe('BrowserSession', () => {
 
     const enrolled = t.session.handleRequest({ type: 'browser.enroll', name: 'Work laptop' });
     await flush();
-    expect(t.socket().last('browser.device.enroll').params).toEqual({ name: 'Work laptop', platform: expect.any(String), capabilities: ['standard'] });
+    expect(t.socket().last('browser.device.enroll').params).toEqual({ name: 'Work laptop', platform: expect.any(String), capabilities: ADVANCED_BUILD ? ['standard', 'advanced'] : ['standard'] });
     t.socket().reply(t.socket().last('browser.device.enroll'), { device_id: DEVICE_ID });
     await flush();
     // A grant this browser never created is not used, whatever the Gateway says.

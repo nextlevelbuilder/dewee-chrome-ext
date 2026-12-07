@@ -27,13 +27,27 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+      # The same suite as the Advanced build sees itself (the debugger adapter wired in by default).
+      - run: pnpm test:advanced
       - run: pnpm build
+      - run: pnpm build:advanced
+      # Standard has no debugger permission or code, Advanced has both, and the page scripts are bundled files.
+      - run: pnpm verify:build standard advanced
       - run: pnpm zip
+      - run: pnpm zip:advanced
+      - run: pnpm zip:store
+      - run: pnpm verify:build store
       - uses: actions/upload-artifact@v4
         with:
           name: dewee-chrome-ext
           path: .output/*.zip
           # .output is a dot directory, which upload-artifact skips unless told otherwise.
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dewee-chrome-ext-advanced
+          path: .output-advanced/*.zip
           include-hidden-files: true
           if-no-files-found: error
 

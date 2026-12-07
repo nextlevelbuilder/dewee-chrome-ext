@@ -38,7 +38,9 @@ The unpacked extension id is pinned by the public key in `extension-public-key.j
 
 ```bash
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
+pnpm test:advanced   # the same unit tests, run as the Advanced build
 pnpm build:advanced  # Advanced profile into .output-advanced/chrome-mv3
+pnpm verify:build standard advanced   # after both builds: checks what each one contains
 pnpm test:e2e     # builds both profiles into .output-e2e*/, then Playwright loads them
 pnpm zip          # .output/dewee-chrome-ext-<version>-chrome.zip (keeps the pinned key, for sideloading)
 pnpm zip:advanced # .output-advanced/… Advanced sideload zip (keeps the pinned key)
@@ -49,7 +51,23 @@ The Chrome Web Store rejects a manifest that carries `key` and assigns its own e
 
 ### Build profiles
 
-`DEWEE_PROFILE` picks the profile at build time (`src/shared/build-profile.ts`): `standard` (default) or `advanced`. Advanced adds the `debugger` permission, names the extension "Dewee (Advanced)" and compiles in the CDP adapter (`src/browser/adapters/cdp/`); Standard bundles leave it out (`__DEWEE_ADVANCED__` is `false`, so the bundler drops it). Unit tests run as Standard. Both profiles share the pinned sideload key, so they have the same extension ID and only one of them can be installed in a Chrome profile at a time; remove one before loading the other. Advanced has no Chrome Web Store listing yet: `DEWEE_STORE=1` with the Advanced profile fails the build on purpose.
+`DEWEE_PROFILE` picks the profile at build time (`src/shared/build-profile.ts`): `standard` (default) or `advanced`. Advanced adds the `debugger` permission, names the extension "Dewee (Advanced)" and compiles in the CDP adapter (`src/browser/adapters/cdp/`); Standard bundles leave it out (`__DEWEE_ADVANCED__` is `false`, so the bundler drops it). Unit tests run once per profile: `pnpm test` as Standard and `pnpm test:advanced` as Advanced (`vitest.config.ts` defines `__DEWEE_ADVANCED__` from `DEWEE_PROFILE`), so a session built with defaults is tested both without and with the debugger adapter. Both profiles share the pinned sideload key, so they have the same extension ID and only one of them can be installed in a Chrome profile at a time; remove one before loading the other, or use a development key (below). Advanced has no Chrome Web Store listing yet: `DEWEE_STORE=1` with the Advanced profile fails the build on purpose.
+
+`pnpm verify:build <standard|advanced|store>` (`scripts/verify-build.mjs`) reads a finished build: Standard and store builds have no `debugger` permission and no debugger code in any script, Advanced has both and only in the service worker; sideload builds carry the pinned key and the store build none; no build has required host permissions, `<all_urls>`, manifest content scripts or web accessible resources; and `page-runtime.js` and `webmcp-runtime.js` (the scripts injected into agent tabs) are present, small, and free of the schema library. CI runs it for all three.
+
+#### Development key for the unpacked Advanced build
+
+To load the unpacked Advanced build next to Standard in the same Chrome profile, give it your own extension ID. This is opt-in and for development only:
+
+```bash
+# Your own public key, base64 DER, as {"key": "..."} in extension-advanced-dev-key.json (git-ignored).
+node -e "const k=require('node:crypto').generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'der'}).toString('base64');require('node:fs').writeFileSync('extension-advanced-dev-key.json',JSON.stringify({key:k},null,2)+'\n')"
+DEWEE_ADVANCED_DEV_KEY=1 pnpm build:advanced   # load .output-advanced/chrome-mv3 unpacked
+```
+
+- Only the public key is written; nothing secret is created or kept, and the file is never committed.
+- The flag works only with `DEWEE_PROFILE=advanced` and only for an unpacked build. It fails the build for Standard, for a store build and without the file, and `wxt zip` refuses to run with it, so a zip always carries the pinned key. Without the flag the file is ignored.
+- The build has a different extension ID (shown on `chrome://extensions`). Allow `chrome-extension://<that id>` in your local Gateway's `GOCLAW_ALLOWED_ORIGINS`; Cloud sign-in needs `https://<that id>.chromiumapp.org/oauth2` registered as a redirect URI, so use a self-hosted profile unless you registered it. `pnpm verify:build advanced` reports such a build as not carrying the pinned key, which is correct: it is not a release.
 
 Chrome Web Store review notes for a future Advanced listing (`debugger` is a sensitive permission and needs a justification and in-depth review):
 
@@ -85,11 +103,24 @@ pnpm build:e2e
 npx playwright test tests/e2e/live-   # all live specs; screenshots in test-results/live/
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same gates and uploads the built extension and Playwright report. Tagging `v*` runs `.github/workflows/release.yml`, which attaches the zip to a GitHub release.
+CI (`.github/workflows/ci.yml`) runs the same gates for both profiles (unit tests, builds, `verify:build`, the three zips) and uploads the Standard and Advanced sideload zips and the Playwright report. Tagging `v*` runs `.github/workflows/release.yml`, which attaches the zip to a GitHub release.
 
 ## Contract sync
 
-`scripts/sync-dewee-contract.mjs` copies the `dewee.ui-action.v1` schema and examples from a Dewee checkout into `tests/contract-fixtures/ui-action-v1`. Contract tests fail when the Zod schemas drift from Dewee.
+`scripts/sync-dewee-contract.mjs` vendors the contracts shared with the Gateway from a local checkout of `nextlevelbuilder/dewee` into `tests/contract-fixtures`, each with a `SOURCE.json` naming the Dewee commit. Contract tests fail when the extension drifts from what was vendored.
+
+| Contract | Fixture | From Dewee | Test |
+|---|---|---|---|
+| `ui-action` (`dewee.ui-action.v1`) | `ui-action-v1/` (golden JSON Schema, examples) | `internal/setup/uiaction/testdata`, copied as it is | `tests/unit/protocol/ui-action.contract.test.ts` |
+| `relay` (Connected Browser Relay v1) | `connected-browser-relay-v1/contract.json` (error codes, actions with class, capability and Advanced flag, press keys, capabilities, limits) | `internal/browserrelay/errors.go` and `policy.go`. Dewee has no fixture file for the relay, so the script reads the Go declarations and stops when it cannot resolve one | `tests/unit/browser/relay.contract.test.ts` |
+
+```bash
+node scripts/sync-dewee-contract.mjs ../dewee --check              # report drift, write nothing (exit 1 on drift)
+node scripts/sync-dewee-contract.mjs ../dewee --contract relay     # vendor one contract
+node scripts/sync-dewee-contract.mjs ../dewee                      # vendor both
+```
+
+Sync one contract at a time when the other would bring changes the extension does not implement yet. CI does not run `--check`: it needs a Dewee checkout.
 
 ## Conventions
 
