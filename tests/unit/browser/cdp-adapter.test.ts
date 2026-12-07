@@ -29,6 +29,8 @@ interface ExtraFrame {
   within?: string;
   /** Attributes of the owner element. */
   attrs?: string[];
+  /** The owner element (an `<iframe>` by default). */
+  tag?: string;
   /** Chrome returns no document for it (as for an out-of-process frame, which the frame tree does not list either). */
   noDocument?: boolean;
   /** `Page.getFrameTree` does not list it. */
@@ -73,7 +75,7 @@ function page(options: PageOptions = {}) {
     extra
       .filter((x) => x.within === frame)
       .map((x) =>
-        el(200 + x.n, 'IFRAME', x.attrs ?? [], {
+        el(200 + x.n, x.tag ?? 'IFRAME', x.attrs ?? [], {
           frameId: x.id,
           ...(x.noDocument
             ? {}
@@ -619,6 +621,7 @@ describe('CdpAdapter: click, type and press', () => {
     ['a blank frame inside a granted same-site frame', [{ url: 'about:blank', within: 'F2' }]],
     ['a blank frame inside a blank frame', [{ url: 'about:blank' }, { url: 'about:srcdoc', within: 'X0' }]],
     ['a sandboxed blank frame that keeps its origin', [{ url: 'about:blank', attrs: ['sandbox', 'allow-scripts ALLOW-SAME-ORIGIN'] }]],
+    ['an editor frame whose src is a script URL or blank', [{ url: 'about:blank', attrs: ['src', 'javascript:void(0)'] }, { url: 'about:blank', attrs: ['src', ' About:Blank '] }, { url: 'about:blank', attrs: ['src', ''] }]],
   ])('sends keys to the main document of a background tab with %s, which takes the origin of the frame it sits in', async (_name, extra) => {
     const t = setup({ focus: 'none', ad: 'none', extra });
     await expect(t.adapter.run(1, { op: 'press', origins, key: 'PageDown' })).resolves.toEqual({ ok: true, op: 'press' });
@@ -636,6 +639,9 @@ describe('CdpAdapter: click, type and press', () => {
     ['inside a frame sandboxed into an origin of its own', [{ url: 'about:blank', attrs: ['sandbox', ''] }, { url: 'about:blank', within: 'X0' }], {}],
     ['inside a frame whose document Chrome did not return', [{ url: 'about:blank', within: 'F2' }], { innerOutOfProcess: true }],
     ['next to a cross-site frame', [{ url: 'about:blank' }], { ad: 'iframe' }],
+    ['whose owner names a page it may have loaded before going blank', [{ url: 'about:blank', attrs: ['src', `${ADS}/banner`] }], {}],
+    ['whose owner names a page of the granted site', [{ url: 'about:blank', attrs: ['src', '/frame'] }], {}],
+    ['held by an <object>', [{ url: 'about:blank', tag: 'OBJECT' }], {}],
   ])('sends no key to a background tab with a blank frame %s', async (_name, extra, options) => {
     const t = setup({ focus: 'none', ad: 'none', extra, ...options });
     await expect(t.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', message: FOCUS_MAY_BE_IN_FRAME });

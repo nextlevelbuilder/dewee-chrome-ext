@@ -36,6 +36,6 @@ First MVP of the Dewee Chrome extension.
 
 ### Fixed
 
-- Connected browser, Advanced mode: keys now reach a background tab whose page holds an `about:blank` or `srcdoc` frame (an editor's iframe, an empty ad slot) instead of being refused with `origin_not_granted`. Such a frame counts as part of the granted page only when Chrome returned its document, it is not sandboxed into another origin and every frame above it is granted; cross-site and out-of-process frames still refuse the key.
+- Connected browser, Advanced mode: keys now reach a background tab whose page holds an `about:blank` or `srcdoc` frame (an editor's iframe, an empty ad slot) instead of being refused with `origin_not_granted`. Such a frame counts as part of the granted page only when Chrome returned its document, it is not sandboxed into another origin, its `src` names no page and every frame above it is granted; cross-site and out-of-process frames still refuse the key.
 - Connected browser, Advanced mode: a page's own root element is no longer taken for a frame. In a real background tab this refused every key while nothing showed focus, and blacked out the whole page in screenshots.
 - Connected browser: a command runs only after the Gateway confirmed its ack. A command the Gateway already failed as not run (`device_unresponsive`, `device_offline`) can no longer run late and repeat a side effect when the agent retries; a cancel while the ack is pending stops it before it runs.

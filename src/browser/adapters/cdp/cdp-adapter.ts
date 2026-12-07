@@ -127,17 +127,27 @@ const INHERITING_URLS = new Set(['about:blank', 'about:srcdoc']);
 /** Blank frames nested inside each other that are followed up to a frame with an origin of its own. */
 const MAX_BLANK_DEPTH = 16;
 
-/** A sandboxed frame without `allow-same-origin` gets an origin of its own, whatever its parent's is. */
+/**
+ * The owner is an `<iframe>` or `<frame>` whose blank document is its parent's own. Not when it is
+ * sandboxed without `allow-same-origin` (the document then has an origin of its own), and not when
+ * its `src` names a page: a blank document takes the origin of whoever navigated the frame to it,
+ * so a frame that loaded another origin's page and went blank afterwards may still belong to that
+ * origin, which nothing read here can tell apart. `srcdoc` content always comes from the parent.
+ */
 function keepsParentOrigin(info: DomInfo): boolean {
+  if (info.tag !== 'IFRAME' && info.tag !== 'FRAME') return false;
   const sandbox = info.attrs.get('sandbox');
-  return sandbox === undefined || sandbox.toLowerCase().split(/\s+/).includes('allow-same-origin');
+  if (sandbox !== undefined && !sandbox.toLowerCase().split(/\s+/).includes('allow-same-origin')) return false;
+  if (info.attrs.has('srcdoc')) return true;
+  const src = (info.attrs.get('src') ?? '').trim().toLowerCase();
+  return src === '' || src === 'about:blank' || src.startsWith('javascript:');
 }
 
 /**
  * The owner holds an `about:blank` or `srcdoc` document that counts as the granted main page's
- * own: Chrome returned the document here and lists its frame (same process), the owner does not
- * sandbox it into another origin, and every frame above it up to the main one is either blank too
- * or shows the main page's granted origin. A document that is missing (out of process), a frame
+ * own: Chrome returned the document here and lists its frame (same process), the owner neither
+ * sandboxes it into another origin nor names a page to load, and every frame above it up to the
+ * main one is either blank too or shows the main page's granted origin. A document that is missing (out of process), a frame
  * the tree does not list, or any other URL without an origin (`data:`, `blob:`, other `about:`
  * pages) does not.
  */

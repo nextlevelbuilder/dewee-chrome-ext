@@ -187,6 +187,18 @@ test('presses keys in a background agent tab whose page holds a blank editor fra
   await expect.poll(() => siteAttached(serviceWorker)).toBe(false);
 });
 
+test('sends no key to a background tab with a cross-site frame, where focus may be unseen', async ({ serviceWorker, openPanel, context }) => {
+  await connectAdvanced(serviceWorker, openPanel);
+  await openSite('/frames', 'E2E Frames');
+  const page = context.pages().find((p) => p.url().startsWith(siteOrigin))!;
+  await unfocused(context, page);
+  const answer = await run('press', { tab: 't1', key: 'Tab' });
+  expect(answer).toMatchObject({ ok: false, error: { code: 'origin_not_granted', message: expect.stringContaining('focus may be inside a frame the grant does not cover') } });
+  const foreignFrame = page.frames().find((f) => f.url().includes('/foreign'))!;
+  expect(await foreignFrame.evaluate(() => document.body.dataset.keys ?? '')).toBe('');
+  await expect.poll(() => siteAttached(serviceWorker)).toBe(false);
+});
+
 test('sends no key while focus is inside a cross-site frame', async ({ serviceWorker, openPanel, context }) => {
   await connectAdvanced(serviceWorker, openPanel);
   await openSite('/frames', 'E2E Frames');
