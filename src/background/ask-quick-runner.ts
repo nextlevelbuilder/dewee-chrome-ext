@@ -3,15 +3,15 @@
  * action; the request to Dewee is made here, with the credential that never leaves the worker, and
  * only result events go back.
  *
- * Until the server has `quick/run`, a generate action is sent as one chat message (it leaves a
- * conversation in the side panel, and the page is told so with `transport: 'chat_stream'`).
- * Decision and memorize actions need `quick/run`: they answer `quick_run_unavailable`, and no
- * result is made up.
+ * Every action is sent to the server's stateless `quick/run` first. A server without it (an older
+ * Gateway, or one with quick actions turned off) answers 404: a generate action is then sent as one
+ * chat message instead (it leaves a conversation in the side panel, and the page is told so with
+ * `transport: 'chat_stream'`), while decision and memorize actions answer `quick_run_unavailable`.
+ * No result is ever made up.
  */
 import { baseUrlFor } from '@/api/client-factory';
 import { DeweeClient } from '@/api/dewee-client';
 import { isApiError } from '@/api/errors';
-import { chatFallbackMessage } from '@/protocol/quick-chat-fallback';
 import { renderActionPrompt } from '@/protocol/quick-action-prompt';
 import { resolveQuickActions } from '@/protocol/quick-action-registry';
 import { siteAllows, type CustomAction } from '@/protocol/quick-actions';
@@ -25,15 +25,21 @@ import {
   type QuickPortEvent,
   type QuickRunMessage,
 } from '@/protocol/quick-port';
+import { buildQuickRunRequest } from '@/protocol/quick-run-request';
 import { resolveLocale } from '@/shared/locale';
 import { activeProfile, loadSettings, type Profile } from '@/shared/settings';
+import { runOverChat, runQuick, type QuickClient, type Run, type RunContext } from './ask-quick-transports';
 import { hostOf, isAskActive, isFromWebPage } from './ask-selection';
 import { authorizationFor, renewFor } from './token-manager';
 
-/** Longest answer passed to the page; the stream is cut there. */
-export const QUICK_OUTPUT_MAX = 60_000;
+/**
+ * How long a 404 from `quick/run` is remembered for a connection and workspace, so a server
+ * without quick actions is not asked twice for every generate action. Short, and in memory only:
+ * the server can turn quick actions on at any time.
+ */
+export const QUICK_RUN_RECHECK_MS = 60_000;
 
-type QuickClient = Pick<DeweeClient, 'agents' | 'streamChat' | 'abort'>;
+export { QUICK_OUTPUT_MAX } from './ask-quick-transports';
 
 export interface QuickRunnerDeps {
   createClient(profile: Profile): QuickClient;
@@ -65,6 +71,14 @@ const defaults: QuickRunnerDeps = { createClient: workerClient, now: Date.now };
 const recent = new Map<number, number[]>();
 const running = new Map<number, number>();
 
+/** Connections and workspaces whose server answered 404 for `quick/run`, with the time to ask again. */
+const withoutQuickRun = new Map<string, number>();
+
+/** Forgets which servers had no `quick/run`. */
+export function forgetQuickRunSupport(): void {
+  withoutQuickRun.clear();
+}
+
 /** Forgets a closed tab's counters. */
 export function forgetQuickTab(tabId: number): void {
   recent.delete(tabId);
@@ -80,16 +94,6 @@ function admit(tabId: number, now: number): QuickErrorCode | null {
   }
   recent.set(tabId, [...kept, now]);
   return null;
-}
-
-function errorCode(error: unknown): { code: QuickErrorCode; retryAfterSeconds?: number } {
-  if (!isApiError(error)) return { code: 'run_failed' };
-  if (error.code === 'not_connected' || error.code === 'profile_not_found') return { code: 'not_connected' };
-  if (error.status === 401) return { code: 'unauthenticated' };
-  if (error.status === 403) return { code: 'forbidden' };
-  if (error.status === 429) return { code: 'rate_limited', ...(error.retryAfterSeconds ? { retryAfterSeconds: error.retryAfterSeconds } : {}) };
-  if (error.status === 0 && !error.afterResponse) return { code: 'network_error' };
-  return { code: 'run_failed' };
 }
 
 /** A prompt typed into the menu, as an action that may use whatever the page script collected. */
@@ -110,12 +114,6 @@ function adHocAction(prompt: string): CustomAction {
   };
 }
 
-interface Run {
-  controller: AbortController;
-  /** Set once the server named the conversation, so Stop can end the run there too. */
-  stopOnServer?: () => void;
-}
-
 async function execute(run: Run, message: QuickRunMessage, tab: chrome.tabs.Tab, emit: (event: QuickPortEvent) => void, deps: QuickRunnerDeps): Promise<void> {
   const { runId } = message;
   const fail = (code: QuickErrorCode, retryAfterSeconds?: number) => emit({ type: 'quick.error', runId, code, ...(retryAfterSeconds ? { retryAfterSeconds } : {}) });
@@ -134,7 +132,6 @@ async function execute(run: Run, message: QuickRunMessage, tab: chrome.tabs.Tab,
   if (!action || !action.enabled || !siteAllows(action.siteFilter, hostOf(tab.url))) return fail('action_unavailable');
   const { execution } = action;
   if (execution.kind === 'agent') return fail('unsupported_action');
-  if (execution.kind !== 'quick_generate') return fail('quick_run_unavailable');
 
   const { context } = message;
   const prompt = renderActionPrompt(action, message.params ?? {}, {
@@ -145,49 +142,20 @@ async function execute(run: Run, message: QuickRunMessage, tab: chrome.tabs.Tab,
     mediaUrls: context.mediaUrls,
     page: { title: tab.title, url: tab.url },
   });
+  const agentKey = selection?.workspaces[workspaceId]?.agentKey;
+  const body = buildQuickRunRequest(execution, prompt, { agentKey, confirmedInjectionOverride: message.confirmedInjectionOverride });
+  if (!body) return fail('run_failed');
 
-  const client = deps.createClient(profile);
-  const signal = run.controller.signal;
-  try {
-    let agentKey = selection?.workspaces[workspaceId]?.agentKey;
-    if (!agentKey) {
-      const directory = await client.agents(workspaceId);
-      agentKey = directory.super_agent_key ?? directory.agents.find((agent) => agent.is_super)?.key ?? directory.agents[0]?.key;
-    }
-    if (signal.aborted) return emit({ type: 'quick.stopped', runId });
-    if (!agentKey) return fail('no_agent');
-    emit({ type: 'quick.started', runId, mode: 'quick_generate', transport: 'chat_stream' });
-    let text = '';
-    for await (const event of client.streamChat(workspaceId, { agent_key: agentKey, message: chatFallbackMessage(prompt) }, signal)) {
-      if (event.type === 'chat.started') {
-        const sessionKey = event.sessionKey;
-        const chatRunId = event.runId;
-        const key = agentKey;
-        if (sessionKey) run.stopOnServer = () => void client.abort(workspaceId, { session_key: sessionKey, ...(chatRunId ? { run_id: chatRunId } : {}), agent_key: key }).catch(() => undefined);
-        if (signal.aborted) run.stopOnServer?.();
-      } else if (event.type === 'message.delta') {
-        const delta = event.delta.slice(0, QUICK_OUTPUT_MAX - text.length);
-        text += delta;
-        if (delta) emit({ type: 'message.delta', runId, delta });
-        if (text.length >= QUICK_OUTPUT_MAX) {
-          run.controller.abort();
-          run.stopOnServer?.();
-          return emit({ type: 'message.completed', runId, text });
-        }
-      } else if (event.type === 'message.completed') {
-        return emit({ type: 'message.completed', runId, text: (event.content || text).slice(0, QUICK_OUTPUT_MAX) });
-      } else if (event.type === 'chat.error') {
-        return event.code === 'provider_rate_limited' ? fail('rate_limited', event.retryAfterSeconds) : fail('run_failed');
-      } else if (event.type === 'chat.stopped') {
-        return emit({ type: 'quick.stopped', runId });
-      }
-    }
-    return signal.aborted ? emit({ type: 'quick.stopped', runId }) : fail('run_failed');
-  } catch (error) {
-    if (signal.aborted) return emit({ type: 'quick.stopped', runId });
-    const { code, retryAfterSeconds } = errorCode(error);
-    return fail(code, retryAfterSeconds);
+  const runContext: RunContext = { run, runId, client: deps.createClient(profile), workspaceId, agentKey, prompt, emit, fail };
+  // Only a generate action has another way to run, so only it skips a server known to have no quick/run.
+  const server = `${profile.id}\n${workspaceId}`;
+  const canFallBack = execution.kind === 'quick_generate';
+  if (!(canFallBack && (withoutQuickRun.get(server) ?? 0) > deps.now())) {
+    if (await runQuick(runContext, execution, body)) return void withoutQuickRun.delete(server);
+    withoutQuickRun.set(server, deps.now() + QUICK_RUN_RECHECK_MS);
   }
+  if (!canFallBack) return fail('quick_run_unavailable');
+  return runOverChat(runContext);
 }
 
 /**

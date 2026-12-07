@@ -1,0 +1,12 @@
+event: quick.started
+data: {"run_id":"qr_01","mode":"quick_generate","model":"fast-model"}
+
+event: quick.guard
+data: {"status":"clean","confidence":0.95,"confirmation_required":false}
+
+event: message.delta
+data: {"delta":"Hi"}
+
+event: message.completed
+data: {"text":"Hi","usage":{"input_tokens":10,"output_tokens":1}}
+

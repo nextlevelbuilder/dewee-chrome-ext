@@ -1,0 +1,9 @@
+event: quick.started
+data: {"mode":"memorize","request_id":"req_01JQUICKRUN","agent_key":"writer","trace_id":"0b6f5c1e-6a57-4a0b-9d1a-1c5b3f0f8e11"}
+
+event: quick.guard
+data: {"status":"clean","confidence":0.97,"enforced":true,"confirmation_required":false}
+
+event: quick.error
+data: {"code":"memory_failed","message":"The content could not be saved to memory."}
+

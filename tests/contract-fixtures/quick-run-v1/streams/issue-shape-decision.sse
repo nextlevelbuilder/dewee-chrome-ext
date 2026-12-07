@@ -1,0 +1,9 @@
+event: quick.started
+data: {"run_id":"qr_02","mode":"decision","model":"system-one"}
+
+event: quick.guard
+data: {"status":"skipped","confirmation_required":false}
+
+event: quick.decision
+data: {"model":"system-one","answers":{"r1":{"type":"noul","probability":0.8},"tone":{"type":"choice","option":"o1","confidence":0.7,"probabilities":{"o1":0.7,"o2":0.3}},"overall":{"type":"score","score":2,"level":"Likely AI Slop","confidence":0.9,"legend":{"0":"Clean / Human","1":"Mildly AI-assisted","2":"Likely AI Slop","3":"Pure AI Slop"}}},"unanswered":["r2"]}
+

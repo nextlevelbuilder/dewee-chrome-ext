@@ -1,0 +1,11 @@
+{
+  "mode": "memorize",
+  "agent_key": "writer",
+  "context": {
+    "selection": "The launch is on 12 March.",
+    "page": {
+      "title": "Story",
+      "url": "https://news.example.com/story?id=4"
+    }
+  }
+}

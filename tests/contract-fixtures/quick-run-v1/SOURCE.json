@@ -1,0 +1,29 @@
+{
+  "repo": "nextlevelbuilder/dewee",
+  "status": "unmerged: the contract is specified in dewee#3769 (Gateway) and dewee#3770 (Cloud BFF); these fixtures follow the frames of the Gateway branch below and must be refreshed when the backend merges",
+  "issues": [
+    "nextlevelbuilder/dewee#3769",
+    "nextlevelbuilder/dewee#3770"
+  ],
+  "branches": [
+    {
+      "ref": "claude/festive-mayer-m0m4qm",
+      "commit": "11dec9f64566d694febeaed71beefbb73c49cd58",
+      "files": [
+        "internal/http/extension_api_quick.go",
+        "docs/extension-quick-actions.md"
+      ]
+    },
+    {
+      "ref": "claude/festive-mayer-qsf680",
+      "commit": "48d834173d031ccfa556c2982333a2a0b6b87d62",
+      "files": [
+        "apps/dewee-app/src/lib/extension-api/extension-quick-run.ts"
+      ]
+    }
+  ],
+  "notes": [
+    "streams/issue-shape-*.sse use the field names written in dewee-chrome-ext#58 (run_id, text, probability/option/score, unanswered) instead of the branch names; the client reads both.",
+    "requests/decision-slop-detect.json reuses quick-actions-v1/slop-detect-questions.en.json: 8 questions in one batch, within the 16 of dewee#3769."
+  ]
+}

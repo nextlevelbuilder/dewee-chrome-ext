@@ -117,6 +117,11 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
       case 'message.delta':
         return popover?.append(event.delta);
       case 'message.completed':
+        // An answer in words for an action set to show a badge (hand-written questions): it is shown as text.
+        if (badge && !popover) {
+          badge.remove();
+          ensurePopover();
+        }
         popover?.complete(event.text);
         return settle(event.text);
       case 'quick.verdict':
