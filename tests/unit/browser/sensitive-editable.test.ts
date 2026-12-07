@@ -39,6 +39,15 @@ const CASES: Case[] = [
   { label: 'heading role', html: '<div class="t" role="heading" contenteditable aria-label="Password">SECRET</div>', sensitive: true },
   { label: 'combobox role names itself by its text', html: '<div class="t" role="combobox" data-kind="cvc">SECRET</div>', sensitive: true },
   { label: 'button role', html: '<div class="t" role="button" contenteditable title="Card number">SECRET</div>', sensitive: true },
+  // Sensitive inside, or named into, an element that would otherwise be summed up from its text.
+  { label: 'inside an unlabelled textbox wrapper', html: '<div role="textbox"><div class="t" contenteditable aria-label="Card number">SECRET</div></div>', sensitive: true },
+  { label: 'inside a combobox wrapper', html: '<div role="combobox"><span>Pay with</span><div class="t" role="textbox" data-field="cvv">SECRET</div></div>', sensitive: true },
+  { label: 'inside a heading', html: '<h2>Your code <span class="t" contenteditable aria-label="PIN">SECRET</span></h2>', sensitive: true },
+  { label: 'inside a button', html: '<button type="button">Pay <span class="t" role="textbox" aria-label="CVV">SECRET</span></button>', sensitive: true },
+  { label: 'inside a link', html: '<a href="#x">Resend <span class="t" contenteditable title="One-time code">SECRET</span></a>', sensitive: true },
+  { label: 'names another field by aria-labelledby', html: '<div class="t" id="c" contenteditable aria-label="Card number">SECRET</div><input type="text" aria-labelledby="c">', sensitive: true },
+  { label: 'inside a label that names an input', html: '<label for="i">Code <span class="t" contenteditable aria-label="OTP">SECRET</span></label><input type="text" id="i">', sensitive: true },
+  { label: 'inside a label wrapping an input', html: '<label><span class="t" contenteditable aria-label="Passcode">SECRET</span><input type="checkbox"> Remember</label>', sensitive: true },
   // Not sensitive: ordinary editors keep working.
   { label: 'message composer', html: '<div class="t" contenteditable="true" role="textbox" aria-label="Message">SECRET</div>', sensitive: false },
   { label: 'comment box', html: '<div class="t" role="textbox" contenteditable aria-label="Add a comment">SECRET</div>', sensitive: false },
@@ -54,6 +63,7 @@ const CASES: Case[] = [
 ];
 
 const TEXT_ENTRY_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+const NATIVE_ROLES: Record<string, string> = { BUTTON: 'button', A: 'link', H2: 'heading', INPUT: 'textbox' };
 
 /** The live document as `DOM.getDocument` would return it, and the backend id given to each node. */
 function domTree(): { root: DomNode; ids: Map<Node, number> } {
@@ -91,13 +101,16 @@ function axTree(ids: Map<Node, number>): AXNode[] {
       nodes.push({ nodeId, ignored: false, role: { type: 'role', value: 'StaticText' }, name: { type: 'computedString', value: node.nodeValue ?? '' }, parentId });
       return nodeId;
     }
-    const role = element?.getAttribute('role') ?? (element ? 'generic' : 'RootWebArea');
+    const role = element?.getAttribute('role') ?? (element ? (NATIVE_ROLES[element.tagName] ?? 'generic') : 'RootWebArea');
+    // Chrome names an element by `aria-labelledby`, then its labels, and a button, link or heading by its text.
+    const labelledBy = (element?.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map((id) => (element?.getRootNode() as Document | ShadowRoot).getElementById(id)?.textContent ?? '').join(' ');
+    const labels = [...((element as HTMLInputElement | null)?.labels ?? [])].map((label) => label.textContent ?? '').join(' ');
+    const fromText = role === 'button' || role === 'link' || role === 'heading' ? (element?.textContent ?? '') : '';
     const entry: AXNode = {
       nodeId,
       ignored: false,
       role: { type: 'role', value: role },
-      // Chrome names buttons, headings and the like from their text.
-      name: { type: 'computedString', value: element?.getAttribute('aria-label') ?? (role === 'button' || role === 'heading' ? (element?.textContent ?? '') : '') },
+      name: { type: 'computedString', value: element?.getAttribute('aria-label') || labelledBy || labels || fromText },
       ...(TEXT_ENTRY_ROLES.has(role) ? { value: { type: 'string', value: element?.textContent ?? '' } } : {}),
       backendDOMNodeId: ids.get(node),
       parentId,
@@ -175,7 +188,7 @@ describe('sensitive editable elements that are not form controls', () => {
   });
 
   it('really splits both ways', () => {
-    expect(CASES.filter((c) => c.sensitive).length).toBe(18);
+    expect(CASES.filter((c) => c.sensitive).length).toBe(26);
     expect(CASES.filter((c) => !c.sensitive).length).toBe(11);
   });
 

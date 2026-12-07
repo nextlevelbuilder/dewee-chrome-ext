@@ -156,6 +156,8 @@ export function pageRun(request: PageRequest): PageResponse {
    * or wrapping it) and the label of the nearest group or fieldset around it.
    */
   function fieldHints(el: Element): string[] {
+    // Label text is read whole here: it only decides whether the field is secret and is never written out.
+    const textOf = (node: Element) => collapse(node.textContent);
     const hints: string[] = [];
     const add = (text: string | null | undefined) => {
       if (text) hints.push(text);
@@ -234,8 +236,35 @@ export function pageRun(request: PageRequest): PageResponse {
     return Boolean(el.closest('fieldset[disabled]'));
   }
 
+  /** The secret editables (not form controls) of one document or shadow root, found once per call. */
+  const secretEditables = new Map<Node, Element[]>();
+  function secretsNear(el: Element): Element[] {
+    const root = el.getRootNode() as Document | ShadowRoot;
+    let found = secretEditables.get(root);
+    if (!found) {
+      found = typeof root.querySelectorAll === 'function' ? [...root.querySelectorAll('[contenteditable], [role]')].filter((node) => isTextEntry(node) && isSecretField(node)) : [];
+      secretEditables.set(root, found);
+    }
+    return found;
+  }
+
+  /** A secret editable sits inside the element, so the element's text holds a secret value. */
+  function holdsSecret(el: Element): boolean {
+    return secretsNear(el).some((secret) => secret !== el && el.contains(secret));
+  }
+
+  /** The element's text without the text of any secret editable in it: what a name or value may show. */
   function textOf(el: Element): string {
-    return collapse(el.textContent);
+    const secrets = secretsNear(el);
+    if (!secrets.some((secret) => secret === el || el.contains(secret) || secret.contains(el))) return collapse(el.textContent);
+    let text = '';
+    const visit = (node: Node) => {
+      if (node.nodeType === Node.ELEMENT_NODE && secrets.includes(node as Element)) return;
+      if (node.nodeType === Node.TEXT_NODE) text += node.textContent ?? '';
+      for (const child of [...node.childNodes]) visit(child);
+    };
+    if (!secrets.some((secret) => secret.contains(el))) visit(el);
+    return collapse(text);
   }
 
   function nameOf(el: Element): string {
@@ -374,7 +403,10 @@ export function pageRun(request: PageRequest): PageResponse {
           if (hasArea(el)) push(`${indent}[${refFor(state, el)}] ${INTERACTIVE_ROLES.has(role) ? role : 'textbox'} ${JSON.stringify(clip(nameOf(el), TEXT_LINE_MAX))} value=[redacted]${isDisabled(el) ? ' disabled' : ''}`);
           continue;
         }
-        if (role === 'heading') {
+        // An element with a secret editable inside it is walked, not summed up in one line, so the
+        // field gets its own redacted line.
+        const summed = !holdsSecret(el);
+        if (summed && role === 'heading') {
           const level = /^H[1-6]$/.test(tag) ? tag.slice(1) : attr(el, 'aria-level') ?? '';
           push(`${indent}heading ${JSON.stringify(clip(nameOf(el), TEXT_LINE_MAX))}${level ? ` level=${level}` : ''}`);
           continue;
@@ -384,7 +416,7 @@ export function pageRun(request: PageRequest): PageResponse {
           if (alt) push(`${indent}img ${JSON.stringify(clip(alt, TEXT_LINE_MAX))}`);
           continue;
         }
-        if (INTERACTIVE_ROLES.has(role) && hasArea(el)) {
+        if (summed && INTERACTIVE_ROLES.has(role) && hasArea(el)) {
           const name = clip(nameOf(el), TEXT_LINE_MAX);
           const type = inputType(el) === 'password' ? ' type=password' : '';
           push(`${indent}[${refFor(state, el)}] ${role} ${JSON.stringify(name)}${type}${valueOf(el, role)}${isDisabled(el) ? ' disabled' : ''}`);

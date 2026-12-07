@@ -212,7 +212,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         const dom = await this.describeDom(tabId, target);
         // An element the document no longer lists cannot be checked: it is treated like a secret field.
         const sensitive = dom === undefined || isSensitiveNode(dom, nameOf(ax));
-        return { ok: true, op: 'describe', role: roleOf(ax), name: sensitive ? shownName(ax, dom) : nameOf(ax), sensitive, editable: isEditableNode(dom) };
+        return { ok: true, op: 'describe', role: roleOf(ax), name: shownName(ax, dom), sensitive, editable: isEditableNode(dom) };
       }
       case 'highlight': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
@@ -357,19 +357,17 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   }
 
   /**
-   * The element's DOM record. A form control is judged by its own attributes. Anything else is read
-   * from the whole document: an editable div is sensitive by its label, its group or the editable
-   * it sits in, which the node alone does not show. Undefined when the document does not list it.
+   * The element's DOM record, read from the whole document once the node is known to exist: an
+   * editable div is sensitive by its label, its group or the editable it sits in, and any element
+   * can be named through text that holds a secret, none of which the node alone shows. Undefined
+   * when the document does not list it.
    */
   private async describeDom(tabId: number, target: RefTarget): Promise<DomInfo | undefined> {
-    let own: DomInfo;
     try {
-      const { node } = await this.send<{ node: DomNode }>(tabId, 'DOM.describeNode', { backendNodeId: target.backend });
-      own = indexDom(node, target.frame).get(node.backendNodeId) ?? { tag: node.nodeName.toUpperCase(), attrs: new Map(), frame: target.frame };
+      await this.send<{ node: DomNode }>(tabId, 'DOM.describeNode', { backendNodeId: target.backend });
     } catch (error) {
       throw this.nodeError(error);
     }
-    if (own.tag === 'INPUT' || own.tag === 'TEXTAREA' || own.tag === 'SELECT') return own;
     const frames = await this.frames(tabId);
     return (await this.document(tabId, frames.main)).get(target.backend);
   }

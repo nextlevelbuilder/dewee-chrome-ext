@@ -6,7 +6,7 @@
  * divs has no input type or `autocomplete` to go by.
  */
 import { DATA_HINT_MAX, isTextEntryField } from '../../sensitive';
-import type { DomNode } from './cdp-outline';
+import type { DomInfo, DomNode } from './cdp-outline';
 
 const ELEMENT = 1;
 const TEXT = 3;
@@ -68,6 +68,51 @@ export function collectFieldHints(root: DomNode): Map<number, string[]> {
   const hints = new Map<number, string[]>();
   for (const field of fields) hints.set(field.node.backendNodeId, hintsOf(field));
   return hints;
+}
+
+/**
+ * Marks, in the index, what a secret editable means for the nodes around it:
+ * - the editable and everything inside it (`secretEditable`): the text there is the value;
+ * - every node it sits in (`holdsSecret`): a name or value Chrome computes from that node's text
+ *   would carry the value, so the node is walked instead of summed up in one line;
+ * - every node named through text that holds one (`nameFromSecret`): by `aria-labelledby`, or by
+ *   a `<label>` (wrapping it or by `for`) with the editable inside.
+ * Shadow roots are followed like Chrome's own name computation; frames are separate documents.
+ */
+export function markSecretEditables(root: DomNode, index: Map<number, DomInfo>, isSecret: (info: DomInfo) => boolean): void {
+  const secretIds = new Set<string>();
+  const secretFor = new Set<string>();
+  const mark = (node: DomNode, inside: boolean): boolean => {
+    const info = index.get(node.backendNodeId);
+    const secret = inside || (info?.hints !== undefined && isSecret(info));
+    let holds = false;
+    for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) holds = mark(child, secret) || holds;
+    if (node.contentDocument) mark(node.contentDocument, false);
+    if (info && secret) info.secretEditable = true;
+    else if (info && holds) info.holdsSecret = true;
+    if (info && (secret || holds)) {
+      const id = info.attrs.get('id');
+      if (id) secretIds.add(id);
+      const target = info.tag === 'LABEL' ? info.attrs.get('for') : undefined;
+      if (target) secretFor.add(target);
+    }
+    return secret || holds;
+  };
+  if (!mark(root, false)) return;
+
+  const taint = (node: DomNode, labelled: boolean) => {
+    const info = index.get(node.backendNodeId);
+    if (info) {
+      const id = info.attrs.get('id');
+      const by = (info.attrs.get('aria-labelledby') ?? '').split(/\s+/).some((ref) => secretIds.has(ref));
+      if (labelled || by || (id !== undefined && secretFor.has(id))) info.nameFromSecret = true;
+    }
+    const under = labelled || (info?.tag === 'LABEL' && (info.holdsSecret === true || info.secretEditable === true));
+    for (const child of node.children ?? []) taint(child, under);
+    for (const shadow of node.shadowRoots ?? []) taint(shadow, false);
+    if (node.contentDocument) taint(node.contentDocument, false);
+  };
+  taint(root, false);
 }
 
 function hintsOf(field: Entry): string[] {

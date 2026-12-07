@@ -12,7 +12,7 @@
  * are left out, like cross-origin frames in Standard.
  */
 import { isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from '../../sensitive';
-import { collectFieldHints } from './field-hints';
+import { collectFieldHints, markSecretEditables } from './field-hints';
 
 export interface AXValue {
   type: string;
@@ -61,6 +61,10 @@ export interface DomInfo {
   hints?: string[];
   /** The node is, or is inside, a sensitive editable that is not a form control. */
   secretEditable?: boolean;
+  /** A sensitive editable sits inside the node: a name or value computed from its text would carry the secret. */
+  holdsSecret?: boolean;
+  /** The node is named through text that holds a sensitive editable (`aria-labelledby`, a `<label>`). */
+  nameFromSecret?: boolean;
 }
 
 const TEXT_LINE_MAX = 300;
@@ -119,16 +123,7 @@ export function indexDom(root: DomNode, mainFrame: string): Map<number, DomInfo>
     const info = index.get(backend);
     if (info) info.hints = hints;
   }
-  // Everything inside a sensitive editable is part of its value: focus there takes no keys either.
-  const mark = (node: DomNode, inside: boolean) => {
-    const info = index.get(node.backendNodeId);
-    const secret = inside || (info?.hints !== undefined && isSensitiveField(fieldOf(info)));
-    if (secret && info) info.secretEditable = true;
-    for (const child of node.children ?? []) mark(child, secret);
-    for (const shadow of node.shadowRoots ?? []) mark(shadow, secret);
-    if (node.contentDocument) mark(node.contentDocument, false);
-  };
-  mark(root, false);
+  markSecretEditables(root, index, (info) => isSensitiveField(fieldOf(info)));
   return index;
 }
 
@@ -153,11 +148,15 @@ export const isSensitiveNode = (info: DomInfo | undefined, name = ''): boolean =
 export const isTextEntryNode = (info: DomInfo | undefined): boolean => info !== undefined && isTextEntryField(fieldOf(info));
 
 /**
- * The name written for a sensitive node. For an editable that is not a form control (or a node
- * inside one) it is never a name Chrome may have taken from the element's text, which is the value.
+ * The name written for a node: never one Chrome may have computed from the text of a sensitive
+ * editable that is not a form control (that text is the value). That rules out the name of a node
+ * labelled through such text or holding such an editable, and, for the editable itself, a name
+ * taken from its own text.
  */
 export function shownName(node: Pick<AXNode, 'role' | 'name'>, info: DomInfo | undefined): string {
-  if (info === undefined || !(info.secretEditable || isTextEntryNode(info))) return nameOf(node);
+  if (info === undefined) return nameOf(node);
+  if (info.nameFromSecret || info.holdsSecret) return '';
+  if (!info.secretEditable && !(isTextEntryNode(info) && isSensitiveNode(info, nameOf(node)))) return nameOf(node);
   return NAME_NOT_FROM_TEXT.has(roleOf(node)) ? nameOf(node) : clip(collapse(info.attrs.get('aria-label')), TEXT_LINE_MAX);
 }
 
@@ -228,6 +227,9 @@ export function formatOutline(input: OutlineInput): { text: string; title: strin
       if (FORM_CONTROLS.has(info.tag) && (!shown || !INTERACTIVE_ROLES.has(role))) return;
     }
     if (node.ignored) return children();
+    // A node with a secret editable inside it is walked, not summed up in one line: the name or
+    // value Chrome computed from its text would carry the secret, and the field gets its own line.
+    if (info?.holdsSecret) return children();
     if (role === 'StaticText') {
       const text = collapse(node.name?.value);
       if (text) push(`${indent}text ${JSON.stringify(clip(text, TEXT_LINE_MAX))}`);
@@ -237,18 +239,18 @@ export function formatOutline(input: OutlineInput): { text: string; title: strin
     if (role === 'Iframe' || role === 'IframePresentational') {
       const child = info?.childFrame;
       if (child && input.grantedFrames.has(child) && input.trees.has(child)) {
-        push(`${indent}frame ${JSON.stringify(clip(nameOf(node) || collapse(info?.attrs.get('title')), TEXT_LINE_MAX))}`);
+        push(`${indent}frame ${JSON.stringify(clip(shownName(node, info) || collapse(info?.attrs.get('title')), TEXT_LINE_MAX))}`);
         walkFrame(child, `${indent}  `);
       }
       return;
     }
     if (role === 'heading') {
       const level = property(node, 'level');
-      push(`${indent}heading ${JSON.stringify(nameOf(node))}${level !== undefined ? ` level=${String(level)}` : ''}`);
+      push(`${indent}heading ${JSON.stringify(shownName(node, info))}${level !== undefined ? ` level=${String(level)}` : ''}`);
       return;
     }
     if (role === 'img') {
-      const alt = nameOf(node);
+      const alt = shownName(node, info);
       if (alt) push(`${indent}img ${JSON.stringify(alt)}`);
       return;
     }
@@ -262,7 +264,7 @@ export function formatOutline(input: OutlineInput): { text: string; title: strin
       else if (CHECK_ROLES.has(role)) value = property(node, 'checked') === 'true' || property(node, 'checked') === true ? ' checked' : ' unchecked';
       else if (VALUE_ROLES.has(role)) value = ` value=${JSON.stringify(clip(collapse(node.value?.value), VALUE_MAX))}`;
       const disabled = property(node, 'disabled') === true ? ' disabled' : '';
-      push(`${indent}[${input.refFor(node.backendDOMNodeId, frame)}] ${role} ${JSON.stringify(nameOf(node))}${type}${value}${disabled}`);
+      push(`${indent}[${input.refFor(node.backendDOMNodeId, frame)}] ${role} ${JSON.stringify(shownName(node, info))}${type}${value}${disabled}`);
       return;
     }
     children();
