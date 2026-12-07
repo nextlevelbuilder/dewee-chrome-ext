@@ -31,6 +31,14 @@ describe('shareableUrl', () => {
     expect(shareableUrl('https://ann:pw@example.com/p?q=dewee&token=abc&page=2&code=xyz#section')).toBe('https://example.com/p?q=dewee&page=2');
   });
 
+  it('drops what signs a temporary media address: expiry, HMAC and the CDN hash pair', () => {
+    expect(shareableUrl('https://d1.cloudfront.net/v.mp4?Expires=1735689600&Signature=abc&Key-Pair-Id=K1&w=640')).toBe('https://d1.cloudfront.net/v.mp4?w=640');
+    expect(shareableUrl('https://img.example.com/p.jpg?expiry=1735689600&hmac=abc&size=large')).toBe('https://img.example.com/p.jpg?size=large');
+    expect(shareableUrl('https://scontent.example.net/p.jpg?_nc_cat=1&oh=00_abc&oe=65AB&stp=dst-jpg')).toBe('https://scontent.example.net/p.jpg?_nc_cat=1&stp=dst-jpg');
+    // Only the whole names: an ordinary parameter that merely contains the letters stays.
+    expect(shareableUrl('https://example.com/p?phone=1&shoe=2')).toBe('https://example.com/p?phone=1&shoe=2');
+  });
+
   it('keeps a plain address unchanged', () => {
     expect(shareableUrl('https://example.com/docs/intro')).toBe('https://example.com/docs/intro');
   });

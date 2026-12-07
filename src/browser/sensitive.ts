@@ -33,7 +33,7 @@ const TEXT_ENTRY_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutto
 export const DATA_HINT_MAX = 64;
 
 /** The password, PIN, one-time-code and payment vocabulary, looked for in a field's hints. */
-function hasSecretWord(raw: string): boolean {
+export function hasSecretWord(raw: string): boolean {
   // Split camelCase and separators into words, so "userPin" and "otp_code" match but "shipping" does not.
   const hints = raw.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
   if (hints.split(/[^a-z0-9]+/).some((word) => SECRET_WORDS.has(word) || word.startsWith('password'))) return true;
