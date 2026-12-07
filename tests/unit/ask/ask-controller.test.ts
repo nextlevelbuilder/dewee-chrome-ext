@@ -289,6 +289,13 @@ describe('Ask Dewee page script', () => {
       expect(badge.querySelector('.breakdown')!.textContent).not.toMatch(/\d+%/);
     });
 
+    it('shows an answer that came in words as text, in place of the badge', async () => {
+      const { wire } = await runSlop();
+      wire.receive({ type: 'message.completed', text: '- **is_ad**: 12%' });
+      expect(document.querySelector('dewee-ask-badge')).toBeNull();
+      expect(shadows.root('dewee-ask-result').querySelector('.body')!.textContent).toContain('is_ad: 12%');
+    });
+
     it('cancels the run when the loading badge is dismissed', async () => {
       const { wire, badge } = await runSlop();
       personClick(buttonNamed(badge, 'Cancel'));

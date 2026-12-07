@@ -37,8 +37,8 @@ connections and all other errors never use this compatibility retry.
   | 429 | `rate_limited` | Wait `retry_after_seconds` (or `Retry-After`). |
   | 5xx | `runtime_unavailable` | Backoff and retry reads; never replay a chat send or action respond automatically. |
 
-- The Gateway rate limits every route except `chat/abort` per API key, so a run can always be stopped. Reads (`me`, `workspaces`, `agents`, `sessions`, `sessions/{key}/status`, `chat/history`, `actions`) share one bucket; `chat/stream` and `actions/{id}/respond` each have their own.
-  - A refused write (`chat/stream`, `actions/{id}/respond`) shows the wait time and leaves retry to the person. The client never sends a write again by itself.
+- The Gateway rate limits every route except `chat/abort` per API key, so a run can always be stopped. Reads (`me`, `workspaces`, `agents`, `sessions`, `sessions/{key}/status`, `chat/history`, `actions`) share one bucket; `chat/stream`, `actions/{id}/respond` and `quick/run` each have their own.
+  - A refused write (`chat/stream`, `actions/{id}/respond`, `quick/run`) shows the wait time and leaves retry to the person. The client never sends a write again by itself.
   - A refused read is sent again by the client, because a read changes nothing and opening the panel sends several at once (profile, workspaces, agents, sessions, history, run status, pending actions). Refused reads are retried one at a time, each one hint (`retry_after_seconds` or `Retry-After`, 1 s without one) after the previous, since a drained bucket refills one request per hint. One read is retried at most twice, and never when its turn would come more than 10 s later; the 429 is then surfaced as before (the conversation shows "Could not load this conversation" with "Retry"). Cloud's `browser/status` read follows the same rule.
 - A workspace `viewer` can read (status, agents, sessions, history, actions) but gets 403 `forbidden` on stream, abort and respond, whatever the key's scopes. A run uses the lower of the tenant role and the key's role.
 - Error messages never echo submitted values.
@@ -146,6 +146,85 @@ These are exactly the frames the Gateway already emits for CCP (`internal/http/p
 ### `POST /workspaces/{id}/chat/abort`
 
 Request `{ "session_key": "…", "run_id": "optional", "agent_key": "optional" }` → `{ "aborted": true }`.
+
+### `POST /workspaces/{id}/quick/run`
+
+**Specified, not on Dewee `dev` yet** ([dewee#3769](https://github.com/nextlevelbuilder/dewee/issues/3769) for the Gateway, [dewee#3770](https://github.com/nextlevelbuilder/dewee/issues/3770) for the Cloud BFF; see "Backend status"). One stateless Ask Dewee quick action over content the person chose on a web page. No session is created and nothing is written to chat history. The client is `DeweeClient.quickRun()`; the schemas are in `src/protocol/quick-run.ts` and the golden request bodies and streams in `tests/contract-fixtures/quick-run-v1`.
+
+Request (strict JSON, at most 64 KiB, unknown keys refused with 400 `invalid_request`):
+
+```json
+{ "mode": "quick_generate | decision | memorize",
+  "instruction": "the person's own prompt",
+  "system_hint": "optional",
+  "model_tier": "fast | balanced",
+  "agent_key": "optional",
+  "context": {
+    "selection": "…", "surrounding": "…",
+    "input": { "value": "…", "label": "…", "placeholder": "…" },
+    "element_summary": "…",
+    "media_urls": ["https://…"],
+    "page": { "title": "…", "url": "https://…" } },
+  "decision_questions": { "r1": { "type": "noul", "instructions": "…", "criteria": { "true": "…", "false": "…" } } },
+  "confirmed_injection_override": true }
+```
+
+| Field | Limit | Sent for |
+|---|---|---|
+| `mode` | required | every request |
+| `instruction` | 4000 characters | `quick_generate` (required); `memorize` (the person's note, optional). Never holds page text. |
+| `system_hint` | 1000 characters | `quick_generate`, optional |
+| `model_tier` | `fast` or `balanced` | `quick_generate` only; refused for `decision` |
+| `agent_key` | agent key | `quick_generate` and `memorize`: the agent the person last used in the workspace, or the action's own. Absent: the workspace's Super Agent. Not sent for `decision`. |
+| `context.selection` / `.surrounding` / `.element_summary` | 8000 / 2000 / 8000 characters | whatever the action is set to use; always an object, possibly empty |
+| `context.input.value` / `.label` / `.placeholder` | 8000 / 200 / 200 characters | |
+| `context.media_urls` | 20 http(s) URLs of at most 2048 bytes | passed as text; the server never fetches them |
+| `context.page.title` / `.url` | 300 characters / http(s) URL of at most 2048 bytes | read from the tab by the service worker, never taken from the page script; the address goes without its fragment and credential-like query values |
+| `decision_questions` | 1 to 16 questions, ids `r1`… and `overall` for a policy | `decision` only, and required there |
+| `confirmed_injection_override` | `true` or absent | `memorize` only, and only after the person pressed "Continue anyway" on the guard's warning |
+
+A decision question is `{ "type", "instructions", "criteria" }` with `instructions` of at most 500 characters: `noul` takes `{ "true": "…", "false": "…" }`; `score` takes an ordered list of 2 to 10 level descriptions; `choice` takes a map of option key to description, and the extension sends its options under the keys `o1`, `o2`, … in the order the person wrote them. A plain-language policy (such as the built-in **Slop Detect**) is compiled by `compilePolicyToQuestions()` into one `noul` per condition (at most 15) plus one `score` question `overall`, and all of them go out in **one** request: at most 16 questions per batch.
+
+Response: `text/event-stream` with `Cache-Control: no-store`, terminated by `message.completed`, `quick.decision`, `quick.memorized`, `quick.stopped` or `quick.error`:
+
+| Event | Data | Notes |
+|---|---|---|
+| `quick.started` | `{ "mode", "request_id", "agent_key"?, "trace_id"? }` | `run_id` is read in place of `request_id`, and `model` when present. |
+| `quick.guard` | `{ "status": "clean" \| "suspicious" \| "malicious" \| "skipped", "confidence"?, "enforced"?, "reason"?, "confirmation_required" }` | The System One prompt-injection screen of the page content. `skipped`: the guard is off or could not answer (it fails open). |
+| `message.delta` | `{ "delta" }` | `quick_generate` |
+| `message.completed` | `{ "message": { "role": "assistant", "content", "created_at" }, "usage"? }` | `quick_generate`. A bare `{ "text" }` is read too. |
+| `quick.decision` | `{ "answers": { "<id>": { "type", "value", "confidence"?, "probabilities"?, "legend"? } }, "confidence"?, "model"?, "usage"?, "unanswered"? }` | `decision`. `value` is the probability of yes (0 to 1) for `noul`, the chosen option key for `choice`, and the position on the rubric counted from 0 for `score`. The per-type names `probability`, `option` and `score` are read as well. |
+| `quick.memorized` | `{ "id", "agent_key", "path" }` | `memorize` |
+| `quick.stopped` | `{ "reason"?, "message"? }` | `reason: "injection_confirmation_required"` follows a `quick.guard` with `confirmation_required: true`: nothing was written. |
+| `quick.error` | `{ "code", "message", "reason"?, "cause"?, "retry_after_seconds"? }` | See the codes below. |
+
+How the client reads the stream:
+
+- Frames are checked with Zod: strictly on the fields the extension acts on, leniently on extra keys. An unknown event, a payload that is not JSON, or one outside the documented shape is **dropped**; the run continues with the next frame. A `quick.guard` without a valid `status` and `confirmation_required` is dropped, and a run with no guard result is treated as flagged (no automatic replace).
+- A `quick.decision` with more than 16 answers is dropped. One answer that is malformed or out of range (a probability outside 0 to 1, a score that is not a number) is counted as unanswered; the others are kept. An id missing from `answers` is unanswered.
+- The verdict of a policy is computed in the extension by `evaluatePolicyVerdict()` from the probabilities and the overall score. The model's answers are never shown as a percentage it wrote itself. Hand-written `decision` questions are listed with their answers as text.
+- A terminal frame that does not belong to the mode that was asked (for example `quick.decision` after a `quick_generate`) and a stream that ends without a terminal frame both end the run as a failure.
+- The request is a write: the client never sends it again by itself, except the one retry after a 401 with a renewed credential, before any response was read. Stop aborts the request; there is no session to stop on the server.
+- No frame's `message`, `reason`, `path`, `id`, `trace_id` or `agent_key` is passed to the web page. The page script gets a result (text, a verdict or "saved"), the guard status, or an error code it has its own words for.
+
+Errors:
+
+| Where | Code | What the person sees |
+|---|---|---|
+| HTTP 404, with or without an error envelope | (any) | The server has no quick actions: an older Gateway, or the `extension_quick_actions` feature flag is off for the gateway or the tenant (the flag answers exactly like an unmounted route). `quickRun()` throws `quick_run_unavailable`. See the fallback below. |
+| HTTP 400 | `invalid_request` | "The action could not be completed." |
+| HTTP 401 / 403 / 429 | `unauthenticated`, `forbidden` (a viewer, a suspended member), `rate_limited` | Signed out / not allowed / too many requests. Quick actions have their own rate-limit bucket. |
+| `quick.error` | `decision_unavailable` | "Decisions are not turned on for this workspace." System One is off for the workspace, has no egress consent, or could not answer (`reason`: `mode_off`, `no_egress_consent`, `breaker_open`, `request_failed`, …). No verdict is shown. |
+| `quick.error` | `model_failed` | "The action could not be completed."; with `cause: "provider_rate_limited"` it is shown as a rate limit with `retry_after_seconds`. |
+| `quick.error` | `memory_failed`, `rate_limited`, `forbidden`, any other | A failure, a rate limit or a refusal, by code; an unknown code is a failure. |
+
+**Injection guard.** `quick.guard` is passed to the page as a status. For a text result, anything but `clean` keeps the result in Preview: an action set to replace text automatically does not, and a warning is shown for `suspicious` and `malicious`. For `memorize`, `confirmation_required: true` means the server stopped before writing; the page shows the warning with "Continue anyway", and only a click the person made (`isTrusted`) sends the action again with `confirmed_injection_override: true`.
+
+**Capability and fallback.** There is no capability field: the first request is the probe. On a 404 the client remembers, in memory only and for 60 seconds per profile and workspace, that the server has no quick actions.
+
+- `quick_generate` is then sent as one `chat/stream` message for the agent the person last used (`src/protocol/quick-chat-fallback.ts`: the instruction first, the page content in a marked `<untrusted_page_context>` block). The result says that it was sent as a chat message, because that leaves a conversation in the side panel. While the 404 is remembered, generate actions skip the probe.
+- `decision` (a policy or hand-written questions) and `memorize` have no other route. They report that quick actions are not available on the server, show no verdict and save nothing. They ask the server every time, so they work as soon as the flag is turned on.
+- Only a 404 answered before any stream falls back. A refusal, a rate limit, a network failure or a stream that broke after it started is reported and never retried another way, so one action is never run twice.
 
 ### `GET /workspaces/{id}/sessions/{session_key}/status`
 
@@ -257,6 +336,8 @@ Already on Dewee `dev`: runtime SSE frames including `ui_action`, the UI action 
 The pull requests below, which the extension depends on, are all merged into Dewee `dev`.
 
 Not on Dewee yet: `page_context` on the Extension API `chat/stream` (Gateway and Cloud BFF) and the `page_context_versions` capability, tracked in [dewee#3853](https://github.com/nextlevelbuilder/dewee/issues/3853). The runtime contract itself is merged ([dewee#2228](https://github.com/nextlevelbuilder/dewee/issues/2228)) but is reachable only over the Gateway WebSocket and the public webchat ingress, which this extension does not use for chat. Until #3853 lands, "Attach the page you are viewing" stays dormant: the panel says the server does not accept page content, reads no tab and sends the same request body as before.
+
+Not on Dewee yet: `POST /workspaces/{id}/quick/run`. The Gateway route, the `extension_quick_actions` feature flag and the `extension_quick_guard` / `extension_quick_decision` System One consumers are tracked in [dewee#3769](https://github.com/nextlevelbuilder/dewee/issues/3769); the Cloud BFF route and the signed relay behind it in [dewee#3770](https://github.com/nextlevelbuilder/dewee/issues/3770). Both are open. The extension is written against the contract in those issues and the frames of the Gateway branch recorded in `tests/contract-fixtures/quick-run-v1/SOURCE.json`; the fixtures must be refreshed when the backend merges. Until then every server answers 404 for the route, so text-producing quick actions go out as a chat message and decision and memory actions report that they are unavailable (see the endpoint above). Three points of that branch differ from the issue and from what the extension sends, and are open with the backend: it accepts at most 5 questions per decision where the issue and the built-in Slop Detect policy (8 questions) need up to 16; it accepts only lowercase question ids of at most 48 characters; and it requires at least one `choice` or `score` question in a batch.
 
 | Capability | Pull request (merged) | Notes |
 |---|---|---|

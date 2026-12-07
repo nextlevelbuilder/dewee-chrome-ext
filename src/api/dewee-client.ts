@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { mapRuntimeFrame, type ChatEvent, type RawSseFrame } from '@/protocol/chat-events';
 import type { PageContextEnvelope } from '@/protocol/page-context';
+import { isQuickRunTerminal, mapQuickFrame, type QuickRunEvent, type QuickRunRequest } from '@/protocol/quick-run';
 import { readSseFrames, SseProtocolError } from '@/protocol/sse-reader';
 import { DeweeApiError, errorFromResponse } from './errors';
 import {
@@ -153,7 +154,30 @@ export class DeweeClient {
   }
 
   /** Streams one chat turn. Ends after a terminal event, a stall, or when `signal` aborts. */
-  async *streamChat(workspaceId: string, body: StreamRequest, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
+  streamChat(workspaceId: string, body: StreamRequest, signal?: AbortSignal): AsyncGenerator<ChatEvent> {
+    return this.stream(`${ws(workspaceId)}/chat/stream`, body, signal, mapRuntimeFrame);
+  }
+
+  /**
+   * Runs one stateless quick action (generate, decision or memorize) and streams its frames. No
+   * conversation is created. Ends with the terminal frame, or without one when the server closed
+   * early. A 404 means this server has no quick actions (an older Gateway, or the
+   * `extension_quick_actions` flag is off): it is thrown as `quick_run_unavailable`, before
+   * anything ran. Like a chat turn, the request is never sent again by the client.
+   */
+  async *quickRun(workspaceId: string, body: QuickRunRequest, signal?: AbortSignal): AsyncGenerator<QuickRunEvent> {
+    try {
+      yield* this.stream(`${ws(workspaceId)}/quick/run`, body, signal, mapQuickFrame, isQuickRunTerminal);
+    } catch (error) {
+      if (error instanceof DeweeApiError && error.status === 404) {
+        throw new DeweeApiError(404, 'quick_run_unavailable', 'Quick actions are not available on this server');
+      }
+      throw error;
+    }
+  }
+
+  /** One POST answered with an event stream: the idle timer, the caller's abort and the failure classes shared by every stream. */
+  private async *stream<T>(path: string, body: unknown, signal: AbortSignal | undefined, map: (frame: RawSseFrame) => T | null, isLast?: (event: T) => boolean): AsyncGenerator<T> {
     const controller = new AbortController();
     const onAbort = () => controller.abort(signal?.reason);
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -171,7 +195,7 @@ export class DeweeClient {
     };
     try {
       arm();
-      const response = await this.send('POST', `${ws(workspaceId)}/chat/stream`, body, controller.signal, 'text/event-stream');
+      const response = await this.send('POST', path, body, controller.signal, 'text/event-stream');
       responded = true;
       if (!response.body) throw new DeweeApiError(0, 'invalid_response', 'Empty stream', undefined, true);
       frames = readSseFrames(response.body);
@@ -189,8 +213,10 @@ export class DeweeClient {
         }
         if (next.done) break;
         arm();
-        const event = mapRuntimeFrame(next.value);
-        if (event) yield event;
+        const event = map(next.value);
+        if (event === null) continue;
+        yield event;
+        if (isLast?.(event)) return;
       }
     } catch (error) {
       // An oversized line or event comes only from a body the server already answered, and it stays

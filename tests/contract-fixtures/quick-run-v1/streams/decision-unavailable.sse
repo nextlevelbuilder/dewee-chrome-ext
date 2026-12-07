@@ -1,0 +1,9 @@
+event: quick.started
+data: {"mode":"decision","request_id":"req_01JQUICKRUN","trace_id":"0b6f5c1e-6a57-4a0b-9d1a-1c5b3f0f8e11"}
+
+event: quick.guard
+data: {"status":"skipped","confidence":0,"enforced":false,"confirmation_required":false,"reason":"mode_off"}
+
+event: quick.error
+data: {"code":"decision_unavailable","reason":"no_egress_consent","message":"Decisions are not available for this workspace."}
+

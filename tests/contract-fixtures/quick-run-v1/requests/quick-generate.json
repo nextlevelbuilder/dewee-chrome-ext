@@ -1,0 +1,9 @@
+{
+  "mode": "quick_generate",
+  "instruction": "Translate the content into Vietnamese. Reply with the translation only.",
+  "model_tier": "fast",
+  "agent_key": "writer",
+  "context": {
+    "selection": "Hello"
+  }
+}

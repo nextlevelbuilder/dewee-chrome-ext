@@ -1,0 +1,9 @@
+event: quick.started
+data: {"mode":"memorize","request_id":"req_01JQUICKRUN","agent_key":"writer","trace_id":"0b6f5c1e-6a57-4a0b-9d1a-1c5b3f0f8e11"}
+
+event: quick.guard
+data: {"status":"clean","confidence":0.97,"enforced":true,"confirmation_required":false}
+
+event: quick.memorized
+data: {"id":"5d2c1f0a-7f0e-4a52-9d59-3d3f7c1c2a10","agent_key":"writer","path":"memory/extension/2026-12-07-5d2c1f0a.md"}
+

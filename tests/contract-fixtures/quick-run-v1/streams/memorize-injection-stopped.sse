@@ -1,0 +1,9 @@
+event: quick.started
+data: {"mode":"memorize","request_id":"req_01JQUICKRUN","agent_key":"writer","trace_id":"0b6f5c1e-6a57-4a0b-9d1a-1c5b3f0f8e11"}
+
+event: quick.guard
+data: {"status":"malicious","confidence":0.93,"enforced":true,"confirmation_required":true}
+
+event: quick.stopped
+data: {"reason":"injection_confirmation_required","message":"This content looks like a prompt injection. Confirm to save it anyway."}
+

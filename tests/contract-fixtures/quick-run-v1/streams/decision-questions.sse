@@ -1,0 +1,9 @@
+event: quick.started
+data: {"mode":"decision","request_id":"req_01JQUICKRUN","trace_id":"0b6f5c1e-6a57-4a0b-9d1a-1c5b3f0f8e11"}
+
+event: quick.guard
+data: {"status":"skipped","confidence":0,"enforced":false,"confirmation_required":false,"reason":"mode_off"}
+
+event: quick.decision
+data: {"answers":{"is_ad":{"type":"noul","value":0.12},"tone":{"type":"choice","value":"o2","confidence":0.77,"probabilities":{"o1":0.13,"o2":0.77,"o3":0.1}},"quality":{"type":"score","value":1.8,"confidence":0.64,"probabilities":{"0":0.1,"1":0.2,"2":0.7},"legend":{"0":"Poor","1":"Fair","2":"Good"}}},"confidence":0.64,"model":"system-one","usage":{"input_tokens":300,"output_tokens":9}}
+

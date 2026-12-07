@@ -1,109 +1,12 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { DeweeApiError } from '../../../src/api/errors';
-import { connectQuickPort, forgetQuickTab, QUICK_OUTPUT_MAX, type QuickRunnerDeps } from '../../../src/background/ask-quick-runner';
-import { syncAskScript } from '../../../src/background/ask-selection';
-import type { ChatEvent } from '../../../src/protocol/chat-events';
+import { connectQuickPort, forgetQuickTab, QUICK_OUTPUT_MAX } from '../../../src/background/ask-quick-runner';
 import { PRESET_IDS } from '../../../src/protocol/quick-action-presets';
 import { customActionSchema } from '../../../src/protocol/quick-actions';
-import { QUICK_CONCURRENT_MAX, QUICK_PORT, QUICK_RATE_MAX, QUICK_RATE_WINDOW_MS, quickPortEventSchema, type QuickPortEvent } from '../../../src/protocol/quick-port';
-import { defaultSettings, saveSettings, type Settings } from '../../../src/shared/settings';
+import { QUICK_CONCURRENT_MAX, QUICK_PORT, QUICK_RATE_MAX, QUICK_RATE_WINDOW_MS } from '../../../src/protocol/quick-port';
+import { configure, deps, fakeClient, fakePort, pageSender, resetQuickRunner, run, STREAM, tab, TAB_ID, TOKEN } from './quick-runner-test-helpers';
 
-const TOKEN = 'dw_secret_token_value';
-const registered = new Set<string>();
-const chromeStub = {
-  storage: { local: { setAccessLevel: vi.fn(async () => {}) } },
-  scripting: {
-    getRegisteredContentScripts: vi.fn(async ({ ids }: { ids: string[] }) => ids.filter((id) => registered.has(id)).map((id) => ({ id }))),
-    registerContentScripts: vi.fn(async (scripts: { id: string }[]) => scripts.forEach((s) => registered.add(s.id))),
-    unregisterContentScripts: vi.fn(async ({ ids }: { ids: string[] }) => ids.forEach((id) => registered.delete(id))),
-  },
-};
-
-const TAB_ID = 7;
-const tab = { id: TAB_ID, windowId: 3, url: 'https://news.example.com/story?id=4', title: 'Story' } as chrome.tabs.Tab;
-const pageSender = (patch: Partial<chrome.runtime.MessageSender> = {}): chrome.runtime.MessageSender => ({ id: fakeBrowser.runtime.id, tab, frameId: 0, url: tab.url, ...patch });
-
-function fakePort(name: string = QUICK_PORT, sender: chrome.runtime.MessageSender | null = pageSender()) {
-  const messages: Array<(message: unknown) => void> = [];
-  const disconnects: Array<() => void> = [];
-  const events: QuickPortEvent[] = [];
-  const raw: unknown[] = [];
-  const port = {
-    name,
-    sender: sender ?? undefined,
-    disconnect: vi.fn(),
-    postMessage: vi.fn((event: unknown) => {
-      raw.push(event);
-      events.push(quickPortEventSchema.parse(event));
-    }),
-    onMessage: { addListener: (listener: (message: unknown) => void) => messages.push(listener) },
-    onDisconnect: { addListener: (listener: () => void) => disconnects.push(listener) },
-  };
-  return {
-    port: port as unknown as chrome.runtime.Port,
-    disconnect: port.disconnect,
-    events,
-    raw,
-    send: (message: unknown) => messages.forEach((listener) => listener(message)),
-    close: () => disconnects.forEach((listener) => listener()),
-    ended: (runId: string) => vi.waitFor(() => expect(events.some((event) => event.runId === runId && ['message.completed', 'quick.stopped', 'quick.error'].includes(event.type))).toBe(true)),
-    of: (runId: string) => events.filter((event) => event.runId === runId),
-  };
-}
-
-interface FakeClient {
-  agents: ReturnType<typeof vi.fn>;
-  streamChat: ReturnType<typeof vi.fn>;
-  abort: ReturnType<typeof vi.fn>;
-}
-
-/** A client whose stream yields `events`; with `hold` it then waits until the request is aborted. */
-function fakeClient(events: ChatEvent[], options: { hold?: boolean; fail?: unknown } = {}): FakeClient {
-  return {
-    agents: vi.fn(async () => ({ super_agent_key: 'super', agents: [{ key: 'super', is_super: true }] })),
-    abort: vi.fn(async () => true),
-    streamChat: vi.fn(async function* (_workspace: string, _body: unknown, signal?: AbortSignal) {
-      if (options.fail) throw options.fail;
-      for (const event of events) yield event;
-      if (options.hold) {
-        await new Promise<void>((resolve) => (signal?.aborted ? resolve() : signal?.addEventListener('abort', () => resolve(), { once: true })));
-        throw new DeweeApiError(0, 'aborted', 'aborted');
-      }
-    }),
-  };
-}
-
-const deps = (client: FakeClient, now = () => Date.now()): QuickRunnerDeps & { createClient: ReturnType<typeof vi.fn> } => ({ createClient: vi.fn(() => client as never), now });
-
-const STREAM: ChatEvent[] = [
-  { type: 'chat.started', runId: 'chat_run', sessionKey: 'sess_1' },
-  { type: 'message.delta', delta: 'Xin ' },
-  { type: 'message.delta', delta: 'chào' },
-  { type: 'message.completed', content: 'Xin chào', media: [] },
-];
-
-async function configure(patch: Partial<Settings> = {}, on = true) {
-  vi.spyOn(fakeBrowser.permissions, 'contains').mockResolvedValue(true as never);
-  const settings = defaultSettings();
-  await saveSettings({
-    ...settings,
-    profiles: [{ id: 'p_gw', name: 'Gateway', kind: 'gateway', origin: 'https://gw.example.test', remember: true }],
-    activeProfileId: 'p_gw',
-    selections: { p_gw: { workspaceId: 'ws_1', workspaces: { ws_1: { agentKey: 'writer', sessions: {} } } } },
-    ...patch,
-    prefs: { ...settings.prefs, locale: 'en', ...patch.prefs, askOnSelection: on },
-  });
-  expect(await syncAskScript()).toBe(on);
-}
-
-const run = (runId: string, patch: Record<string, unknown> = {}) => ({ type: 'run', runId, actionId: PRESET_IDS.translate, context: { selection: 'Hello' }, ...patch });
-
-beforeEach(() => {
-  registered.clear();
-  vi.clearAllMocks();
-  vi.stubGlobal('chrome', chromeStub);
-  forgetQuickTab(TAB_ID);
-});
+beforeEach(resetQuickRunner);
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
