@@ -2,7 +2,8 @@
  * The semantic page actions the executor asks for, whatever drives the page. Two adapters
  * implement them:
  *
- * - Standard (`chrome-api.ts`): the bundled `pageRun` function injected with `chrome.scripting`.
+ * - Standard (`chrome-api.ts`): the bundled page scripts (`pageRun`, `webmcpRun`) loaded with
+ *   `chrome.scripting` into the tab's isolated world.
  * - Advanced (`adapters/cdp/`): the Chrome DevTools Protocol through `chrome.debugger`, on the
  *   agent's own tab only, after the person turned it on.
  *

@@ -1,6 +1,7 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { defineConfig } from 'wxt';
 import extensionKey from './extension-public-key.json' with { type: 'json' };
-import { permissionsFor, profileFromEnv } from './src/shared/build-profile';
+import { ADVANCED_DEV_KEY_FILE, devKeyFromEnv, manifestKeyFor, permissionsFor, profileFromEnv } from './src/shared/build-profile';
 
 // End-to-end builds pre-grant loopback hosts so Playwright never meets Chrome's permission prompt,
 // and go to their own folder so they cannot be zipped or shipped by mistake.
@@ -16,6 +17,12 @@ const advanced = profile === 'advanced';
 // The Advanced build has no Web Store listing yet: it ships only as a sideload zip.
 if (advanced && store) throw new Error('The Advanced profile has no Chrome Web Store build yet; use `pnpm zip:advanced` to sideload it.');
 
+// Development only: an unpacked Advanced build with the developer's own key, so it gets its own
+// extension ID and loads next to Standard. Off unless asked for; see docs/development.md.
+const devKeyRequested = devKeyFromEnv(process.env.DEWEE_ADVANCED_DEV_KEY);
+const devKey = devKeyRequested && existsSync(ADVANCED_DEV_KEY_FILE) ? (JSON.parse(readFileSync(ADVANCED_DEV_KEY_FILE, 'utf8')) as { key?: string }).key : undefined;
+const manifestKey = manifestKeyFor({ profile, store, pinnedKey: extensionKey.key, devKeyRequested, devKey });
+
 const outDir = `${e2e ? '.output-e2e' : store ? '.output-store' : '.output'}${advanced ? '-advanced' : ''}`;
 
 // Thin entrypoints live in src/entrypoints; feature code lives in src/{background,sidepanel,options,...}.
@@ -26,6 +33,10 @@ export default defineConfig({
   // Lets the bundler drop the debugger adapter from Standard builds.
   vite: () => ({ define: { __DEWEE_ADVANCED__: JSON.stringify(advanced) } }),
   hooks: {
+    // A zip is something people install: it always carries the pinned key (or none, for the store).
+    'zip:start': () => {
+      if (devKeyRequested) throw new Error('DEWEE_ADVANCED_DEV_KEY is for unpacked builds only; unset it to zip.');
+    },
     // WXT copies a runtime-registered content script's `matches` into required `host_permissions`. The
     // "Ask Dewee" script must stay optional (asked for in Settings), so drop that copy again.
     'build:manifestGenerated': (_wxt, manifest) => {
@@ -37,9 +48,10 @@ export default defineConfig({
   manifest: {
     name: advanced ? 'Dewee (Advanced)' : 'Dewee',
     // Public key only: pins the unpacked/dev extension ID (poicgajeapmbcilfbeobdfedibiffbbm) so OAuth redirect URIs and
-    // Gateway origin allowlists stay stable. Both profiles share it, so only one of them can be installed at a time.
+    // Gateway origin allowlists stay stable. Both profiles share it, so only one of them can be installed at a time
+    // (a developer can opt in to their own key for the unpacked Advanced build, see above).
     // The Chrome Web Store build gets its own store-assigned ID.
-    ...(store ? {} : { key: extensionKey.key }),
+    ...(manifestKey === undefined ? {} : { key: manifestKey }),
     description:
       'Chat with your Dewee agents and Super Agent in a side panel, and answer credential requests without exposing secrets.',
     minimum_chrome_version: '116',

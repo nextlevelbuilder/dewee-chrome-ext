@@ -5,6 +5,9 @@
  * lenient about extra keys so a newer Gateway does not break an older extension.
  */
 import { z } from 'zod';
+import { TYPED_VALUE_MAX } from './limits';
+
+export { TYPED_VALUE_MAX };
 
 export const ERROR_CODES = [
   'permission_denied',
@@ -299,8 +302,6 @@ export type MethodResult<M extends RelayMethod> = z.output<(typeof methodResultS
 // The Gateway withholds a page result without its `url` (it checks it against the grant), so a
 // result without a valid one is reported as `internal` instead, or as `outcome_unknown` after an
 // interaction (the action may have run).
-/** The longest field content a type result reports back. */
-export const TYPED_VALUE_MAX = 2000;
 const pageResult = z.object({ tab, url, title: z.string() }).strict();
 const webmcpAnnotationsResult = z
   .object({

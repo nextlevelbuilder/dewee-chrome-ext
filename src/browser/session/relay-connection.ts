@@ -1,0 +1,220 @@
+/**
+ * The relay connection of the active profile: one `RelayTransport`, the device registered on it,
+ * and attach. A self-hosted profile connects with its personal API key, a Dewee Cloud profile with
+ * a relay ticket. Attach announces what is usable now and negotiates the shared-tab and WebMCP
+ * contracts, falling back for a legacy self-hosted Gateway that rejects the newer fields. Commands
+ * are admitted only from the socket whose attach finished and reconciled the Gateway's grants.
+ */
+import { browser } from 'wxt/browser';
+import { apiKeyFor } from '@/background/token-manager';
+import type { BackgroundResponse } from '@/protocol/messages';
+import { deviceCapabilities } from '@/shared/build-profile';
+import type { Profile } from '@/shared/settings';
+import { deviceNameFor, platformOs } from '../device-name';
+import type { PanelState } from '../panel-state';
+import { commandCancelSchema, deviceRevokedSchema, grantRevokedSchema, isValidDeviceName, RELAY_EVENTS, type EventFrame } from '../protocol';
+import { RelayError, RelayTransport, relayUrl, type TransportState } from '../transport';
+import { controlKey, deviceKey, grantsKey, type SessionContext } from './context';
+
+/** Transport stop codes that a retry cannot fix: wait for a new credential. */
+const REFUSED_CODES = new Set(['permission_denied', 'unauthenticated', 'browser_forbidden', 'admin_required', 'browser_scope_required']);
+/** The Gateway's answer (lowercased) while the workspace has connected browsing turned off. */
+export const FEATURE_DISABLED = 'failed_precondition';
+const LEGACY_ATTACH_REJECTION = 'params must be an object with only the documented fields: json: unknown field "shared_tab_contract"';
+const LEGACY_WEBMCP_ATTACH_REJECTION = 'params must be an object with only the documented fields: json: unknown field "webmcp_contract"';
+
+function connectionOf(state: TransportState): PanelState['connection'] {
+  if (state === 'connected') return 'connected';
+  if (state === 'connecting') return 'connecting';
+  if (state === 'reconnecting') return 'reconnecting';
+  return 'offline';
+}
+
+export class RelayConnection {
+  transport: RelayTransport | null = null;
+  connection: PanelState['connection'] = 'offline';
+  error: string | undefined;
+  /** The Gateway refused the key; retried only after the credential changes. */
+  refused = false;
+  /** The transport whose socket finished `browser.device.attach` (or has no device to attach). */
+  attachedTransport: RelayTransport | null = null;
+  /** False from the start of attach until every active remote shared grant is reconciled. */
+  commandAdmission = false;
+  /** Fences overlapping initial/capability attaches; only the newest attempt may install or admit. */
+  attachGeneration = 0;
+
+  constructor(private readonly s: SessionContext) {}
+
+  /** Opens the socket for a profile whose stored state was just loaded under `epoch`. */
+  open(profile: Profile, epoch: number): void {
+    const profileId = profile.id;
+    const cloud = profile.kind === 'cloud';
+    const transport: RelayTransport = new RelayTransport({
+      url: cloud ? () => this.s.ticket.wsUrl() : relayUrl(profile.origin),
+      token: cloud ? async () => this.s.ticket.takeKey() : () => (this.s.deps.token ?? apiKeyFor)(profileId),
+      prepare: cloud ? () => this.s.ticket.fetch(profileId, epoch) : undefined,
+      version: browser.runtime.getManifest().version,
+      onReady: () => this.attach(transport, epoch),
+      heartbeat: () => {
+        const device = this.s.device;
+        return device ? transport.request('browser.device.heartbeat', { device_id: device.device_id }).then(() => undefined) : undefined;
+      },
+      onEvent: (frame) => {
+        if (this.transport === transport) this.onEvent(frame);
+      },
+      onState: (state, detail) => {
+        if (this.transport !== transport) return;
+        this.connection = connectionOf(state);
+        if (detail?.code) {
+          this.error = detail.code;
+          // `browser_disabled` is not a refusal: the next sync (alarm, or an admin turning it on) tries again.
+          this.refused = REFUSED_CODES.has(detail.code);
+        } else if (state === 'connected') {
+          this.error = undefined;
+          this.s.ticket.scheduleRenew(transport);
+        }
+        // A dropped link stops the commands it carried: their results could not be reported anyway.
+        if (state !== 'connected') {
+          if (this.attachedTransport === transport) this.attachedTransport = null;
+          this.commandAdmission = false;
+          this.s.runner.cancelAll();
+          this.s.approvals.denyAll();
+          void this.s.router.detachAll();
+        }
+        this.s.panel.broadcast();
+      },
+      createSocket: this.s.deps.createSocket,
+      random: this.s.deps.random,
+    });
+    this.transport = transport;
+    transport.start();
+  }
+
+  async attach(transport: RelayTransport, epoch: number, generation = ++this.attachGeneration): Promise<void> {
+    this.commandAdmission = false;
+    const device = this.s.device;
+    if (!device) {
+      this.s.grants.set([]);
+      if (epoch === this.s.epoch && this.transport === transport && generation === this.attachGeneration) {
+        this.attachedTransport = transport;
+        this.commandAdmission = true;
+      }
+      return;
+    }
+    try {
+      const attached = await this.requestDeviceAttach(transport, device.device_id);
+      const reconciled = await this.s.grants.reconcileAttached(transport, epoch, attached.grants);
+      if (epoch !== this.s.epoch || this.transport !== transport || generation !== this.attachGeneration) return;
+      this.s.grants.set(reconciled);
+      this.attachedTransport = transport;
+      this.commandAdmission = true;
+      // Re-send the person's own Pause/Stop/Resume: the Gateway may hold an older state, or none
+      // after its own restart. Without a stored choice nothing is sent, so `active` never
+      // replaces a pause the extension does not know about.
+      if (this.s.control.chosen) void transport.request('browser.control.state', { device_id: device.device_id, state: this.s.control.state }).catch(() => undefined);
+    } catch (error) {
+      // The device was revoked or belongs to someone else: forget it; the person can register again.
+      if (error instanceof RelayError && error.code.toLowerCase() === 'not_found') {
+        await this.forgetDevice();
+        return;
+      }
+      // The workspace has connected browsing turned off: say so. The reconnect backoff keeps
+      // retrying, so the device attaches by itself once an admin turns it on.
+      if (error instanceof RelayError && error.code.toLowerCase() === FEATURE_DISABLED && epoch === this.s.epoch) {
+        this.error = FEATURE_DISABLED;
+        this.s.panel.broadcast();
+      }
+      throw error;
+    }
+  }
+
+  private async requestDeviceAttach(transport: RelayTransport, deviceId: string) {
+    const params = { device_id: deviceId, capabilities: this.liveCapabilities() };
+    try {
+      return await transport.request('browser.device.attach', { ...params, shared_tab_contract: 1, webmcp_contract: 1 });
+    } catch (error) {
+      if (this.s.kind !== 'gateway' || !(error instanceof RelayError) || error.code.toLowerCase() !== 'invalid_request') throw error;
+      if (error.message === LEGACY_WEBMCP_ATTACH_REJECTION) {
+        try {
+          return await transport.request('browser.device.attach', { ...params, shared_tab_contract: 1 });
+        } catch (nested) {
+          if (!(nested instanceof RelayError) || nested.code.toLowerCase() !== 'invalid_request' || nested.message !== LEGACY_ATTACH_REJECTION) throw nested;
+          return transport.request('browser.device.attach', params);
+        }
+      }
+      if (error.message === LEGACY_ATTACH_REJECTION) {
+        return transport.request('browser.device.attach', params);
+      }
+      throw error;
+    }
+  }
+
+  /** What the Gateway may ask of this browser right now: `advanced` only while the person has the debugger on. */
+  private liveCapabilities() {
+    return deviceCapabilities(this.s.router.advancedAvailable, this.s.cdp.prefs.enabled);
+  }
+
+  /** Registers this browser; an empty name becomes the platform default ("Chrome on Windows"). */
+  async enroll(transport: RelayTransport, requestedName: string): Promise<BackgroundResponse> {
+    if (this.attachedTransport !== transport) return { ok: false, code: 'device_offline' };
+    const os = await platformOs();
+    const name = requestedName.trim() || deviceNameFor(os);
+    if (!isValidDeviceName(name)) return { ok: false, code: 'invalid_device_name' };
+    // What this build can do; attach then announces what is turned on right now.
+    const capabilities = deviceCapabilities(this.s.router.advancedAvailable, true);
+    const { device_id } = await transport.request('browser.device.enroll', { name, platform: os, capabilities });
+    const profileId = this.s.profileId;
+    if (!profileId || this.transport !== transport) return { ok: false, code: 'device_offline' };
+    this.s.device = { device_id, name };
+    await browser.storage.local.set({ [deviceKey(profileId)]: this.s.device });
+    // A Pause/Stop the person set before registering applies to the new device too.
+    if (this.s.control.chosen || this.s.control.state !== 'active') {
+      this.s.control.chosen = true;
+      await this.s.control.persist();
+    }
+    await this.attach(transport, this.s.epoch);
+    this.s.panel.broadcast();
+    return { ok: true };
+  }
+
+  async forgetDevice(): Promise<void> {
+    const profileId = this.s.profileId;
+    this.s.device = null;
+    this.s.runner.cancelAll();
+    this.s.approvals.denyAll();
+    void this.s.router.detachAll();
+    this.s.grants.set([]);
+    this.s.tabs.clear();
+    this.s.persistTabs();
+    this.s.grants.own = [];
+    this.commandAdmission = false;
+    // The choice belonged to the removed device; keep it in memory only (a new device is enrolled
+    // from this state and the person still sees it).
+    this.s.control.chosen = false;
+    if (profileId) await browser.storage.local.remove([deviceKey(profileId), grantsKey(profileId), controlKey(profileId)]).catch(() => undefined);
+    this.s.panel.broadcast();
+  }
+
+  private onEvent(frame: EventFrame): void {
+    switch (frame.event) {
+      case RELAY_EVENTS.command:
+        if (this.commandAdmission) void this.s.runner.handle(frame.payload);
+        return;
+      case RELAY_EVENTS.cancel: {
+        const parsed = commandCancelSchema.safeParse(frame.payload);
+        if (parsed.success) this.s.runner.cancel(parsed.data.command_id);
+        return;
+      }
+      case RELAY_EVENTS.grantRevoked: {
+        const parsed = grantRevokedSchema.safeParse(frame.payload);
+        if (parsed.success) this.s.grants.drop(parsed.data.grant_id);
+        return;
+      }
+      case RELAY_EVENTS.deviceRevoked: {
+        const parsed = deviceRevokedSchema.safeParse(frame.payload);
+        if (parsed.success && parsed.data.device_id === this.s.device?.device_id) void this.forgetDevice();
+        return;
+      }
+    }
+  }
+}

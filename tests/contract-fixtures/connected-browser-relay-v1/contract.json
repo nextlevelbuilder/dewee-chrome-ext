@@ -1,0 +1,163 @@
+{
+  "error_codes": [
+    "permission_denied",
+    "device_offline",
+    "device_paused",
+    "device_unresponsive",
+    "no_grant",
+    "grant_expired",
+    "grant_revoked",
+    "origin_not_granted",
+    "capability_not_granted",
+    "unsupported_capability",
+    "restricted_page",
+    "tab_not_owned",
+    "origin_not_allowed",
+    "tab_closed",
+    "stale_ref",
+    "element_not_found",
+    "element_not_interactable",
+    "sensitive_field",
+    "approval_denied",
+    "invalid_params",
+    "timeout",
+    "outcome_unknown",
+    "cancelled",
+    "busy",
+    "debugger_unavailable",
+    "internal"
+  ],
+  "management_codes": [
+    "not_found",
+    "limit_reached",
+    "feature_disabled"
+  ],
+  "actions": {
+    "tabs": {
+      "class": "read",
+      "capability": "browser.read",
+      "advanced": false,
+      "needs_tab": false,
+      "has_url": false
+    },
+    "open": {
+      "class": "interact",
+      "capability": "browser.control",
+      "advanced": false,
+      "needs_tab": false,
+      "has_url": true
+    },
+    "navigate": {
+      "class": "interact",
+      "capability": "browser.control",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": true
+    },
+    "snapshot": {
+      "class": "read",
+      "capability": "browser.read",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "click": {
+      "class": "interact",
+      "capability": "browser.control",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "type": {
+      "class": "interact",
+      "capability": "browser.control",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "press": {
+      "class": "interact",
+      "capability": "browser.control",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "scroll": {
+      "class": "read",
+      "capability": "browser.read",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "wait": {
+      "class": "read",
+      "capability": "browser.read",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "close": {
+      "class": "interact",
+      "capability": "browser.control",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "screenshot": {
+      "class": "read",
+      "capability": "browser.read",
+      "advanced": true,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "webmcp_discover": {
+      "class": "read",
+      "capability": "browser.read",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    },
+    "webmcp_invoke": {
+      "class": "interact",
+      "capability": "browser.control",
+      "advanced": false,
+      "needs_tab": true,
+      "has_url": false
+    }
+  },
+  "press_keys": [
+    "Enter",
+    "Tab",
+    "Escape",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Backspace",
+    "PageUp",
+    "PageDown",
+    "Home",
+    "End"
+  ],
+  "grant_capabilities": [
+    "browser.read",
+    "browser.control"
+  ],
+  "device_capabilities": [
+    "standard",
+    "advanced"
+  ],
+  "limits": {
+    "grant_max_origins": 20,
+    "grant_max_agents": 20,
+    "grant_ttl_min_seconds": 60,
+    "grant_ttl_max_seconds": 28800,
+    "grant_ttl_default_seconds": 3600,
+    "shared_tab_ttl_max_seconds": 3600,
+    "snapshot_default_chars": 20000,
+    "snapshot_max_chars": 60000,
+    "wait_max_ms": 10000,
+    "type_max_chars": 10000,
+    "screenshot_max_bytes": 1572864
+  }
+}

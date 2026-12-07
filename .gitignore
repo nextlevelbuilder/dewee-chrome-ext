@@ -13,3 +13,5 @@ playwright-report/
 .env
 .env.*
 !.env.example
+# A developer's own key for the unpacked Advanced build (docs/development.md).
+extension-advanced-dev-key.json

@@ -51,7 +51,7 @@ const settingsSchema = z.object({
       showToolDetails: z.boolean().default(false),
       /** Show an "Ask Dewee" button on selected page text (needs site access, requested when turned on). */
       askOnSelection: z.boolean().default(false),
-      /** Let granted Dewee agents drive tabs in this browser (self-hosted Gateway only). Off: no relay socket is opened. */
+      /** Let granted Dewee agents drive tabs in this browser (self-hosted Gateway or Dewee Cloud). Off: no relay socket is opened. */
       connectedBrowser: z.boolean().default(false),
       /** Where the "Ask Dewee" button sits around the selection; a fixed side avoids other extensions' popups. */
       askButtonPosition: z.enum(ASK_BUTTON_POSITIONS).catch('auto').default('auto'),

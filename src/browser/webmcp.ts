@@ -2,10 +2,13 @@
  * Isolated-world WebMCP runner for connected browsers (ADR-036, W4 — dewee#3329, dewee-chrome-ext#45).
  *
  * Security invariants:
- * - Runs via `chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: webmcpRun })`
- *   in the default ISOLATED content-script world (Chrome 158+ exposes `document.modelContext`
+ * - `webmcpRun` is bundled as the `webmcp-runtime.js` script (src/entrypoints/webmcp-runtime.ts) and
+ *   loaded with `chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files })` into
+ *   the default ISOLATED content-script world (Chrome 158+ exposes `document.modelContext`
  *   natively in isolated worlds). Never uses `chrome.debugger`, `world: "MAIN"`, or `Runtime.evaluate`.
- * - `webmcpRun` is strictly self-contained because `executeScript` serializes its function source.
+ * - The script is bundled, so `webmcpRun` shares the canonical schema hash and the sensitive-key
+ *   list with the service worker instead of carrying a copy. Keep this module free of the schema
+ *   library and of anything that only works in the service worker.
  * - Re-checks `document.location.origin` against granted `origins` AND re-verifies live canonical
  *   SHA-256 `schema_hash` immediately before calling `document.modelContext.executeTool`.
  * - Never writes tool arguments or outputs to storage or logs; scrubs sensitive keys and bounds
@@ -150,10 +153,7 @@ export async function canonicalSchemaHash(schema: unknown): Promise<string> {
     .join('');
 }
 
-/**
- * Self-contained isolated-world runner injected via `chrome.scripting.executeScript({ func: webmcpRun })`.
- * Do NOT reference module-level symbols inside this function!
- */
+/** Isolated-world runner: one WebMCP discover or invoke on the page it was loaded into. */
 export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDriverResponse> {
   const MAX_TOOLS = 64;
   const MAX_NAME_LEN = 128;
@@ -162,11 +162,6 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
   const MAX_OUTPUT_BYTES = 32 * 1024;
   const MAX_RAW_OUTPUT_BYTES = 1024 * 1024;
   const MAX_DEPTH = 8;
-  const SENSITIVE = [
-    'password', 'passwd', 'secret', 'token', 'cookie', 'authorization',
-    'apikey', 'privatekey', 'sessionid', 'creditcard', 'cardnumber',
-    'cvv', 'cvc', 'ssn', 'otp', 'bearer', 'credential',
-  ];
 
   let acted = false;
 
@@ -203,19 +198,6 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
     return truncateUtf8(s.trim(), maxBytes);
   };
 
-  const sortJson = (val: unknown, depth: number): unknown => {
-    if (depth > MAX_DEPTH || val === null || typeof val !== 'object') return val;
-    if (Array.isArray(val)) return val.map((item) => sortJson(item, depth + 1));
-    const entries = Object.entries(val as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    const sorted: Record<string, unknown> = {};
-    for (const [k, v] of entries) {
-      sorted[k] = sortJson(v, depth + 1);
-    }
-    return sorted;
-  };
-
   const checkDepth = (val: unknown, depth: number): boolean => {
     if (depth > MAX_DEPTH) return false;
     if (val === null || typeof val !== 'object') return true;
@@ -248,21 +230,15 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
         return null;
       }
     }
-    const canonical = (JSON.stringify(sortJson(normalized, 0)) ?? '{"properties":{},"type":"object"}')
-      .replace(/</g, '\\u003c')
-      .replace(/>/g, '\\u003e')
-      .replace(/&/g, '\\u0026');
-    const digest = await crypto.subtle.digest('SHA-256', encoder.encode(canonical));
-    const hash = Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+    // The same canonical form and digest the Gateway computes (`HashAndValidateSchema`).
+    const hash = await canonicalSchemaHash(normalized);
     return { hash, normalized };
   };
 
   const isNumericTokenCounter = (key: string, val: unknown): boolean => {
     if (typeof val !== 'number' || !Number.isFinite(val)) return false;
     const norm = key.trim().toLowerCase().replace(/[-_\s]+/g, '');
-    for (const frag of SENSITIVE) {
+    for (const frag of SENSITIVE_KEY_FRAGMENTS) {
       if (frag !== 'token' && norm.includes(frag)) return false;
     }
     return norm === 'tokens' || norm.endsWith('tokens') || norm.endsWith('tokencount');
@@ -274,9 +250,7 @@ export async function webmcpRun(request: WebMcpDriverRequest): Promise<WebMcpDri
     if (val && typeof val === 'object') {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-        const norm = k.trim().toLowerCase().replace(/[-_\s]+/g, '');
-        const sensitive = SENSITIVE.some((frag) => norm.includes(frag));
-        out[k] = sensitive && !isNumericTokenCounter(k, v) ? '[redacted]' : scrubOutput(v, depth + 1);
+        out[k] = isSensitiveKey(k) && !isNumericTokenCounter(k, v) ? '[redacted]' : scrubOutput(v, depth + 1);
       }
       return out;
     }
