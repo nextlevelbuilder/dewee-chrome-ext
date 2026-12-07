@@ -154,6 +154,33 @@ function AskToggle({ settings, update }: { settings: StoredSettings | null; upda
   );
 }
 
+/** The sites whose pages are always attached, each removable. Removing one stops the attaching; Chrome's own site access is managed in Chrome. */
+function PageContextSites({ settings, update }: { settings: StoredSettings; update: SettingsState['update'] }) {
+  const { t } = useI18n();
+  const sites = settings.prefs.pageContextSites;
+  return (
+    <div className="field" data-testid="page-context-sites">
+      <span>{t('settings.pageContext.sites')}</span>
+      {sites.length === 0 ? <span className="muted small">{t('settings.pageContext.noSites')}</span> : null}
+      <ul className="site-list">
+        {sites.map((site) => (
+          <li key={site} className="site-row">
+            <span className="truncate">{site}</span>
+            <button
+              type="button"
+              className="link small"
+              aria-label={t('settings.pageContext.removeSite', { host: site })}
+              onClick={() => void update((s) => ({ ...s, prefs: { ...s.prefs, pageContextSites: s.prefs.pageContextSites.filter((entry) => entry !== site) } }))}
+            >
+              {t('settings.remove')}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** Where the "Ask Dewee" button appears, so it can stay clear of other extensions' popups. */
 function AskPosition({ settings, update }: { settings: StoredSettings; update: SettingsState['update'] }) {
   const { t } = useI18n();
@@ -247,6 +274,8 @@ export function Settings() {
             <PrefToggle pref="showToolDetails" label={t('settings.showToolDetails')} hint={t('settings.showToolDetails.hint')} settings={settings} update={update} />
             <AskToggle settings={settings} update={update} />
             {settings?.prefs.askOnSelection ? <AskPosition settings={settings} update={update} /> : null}
+            <PrefToggle pref="pageContext" label={t('settings.pageContext')} hint={t('settings.pageContext.hint')} settings={settings} update={update} />
+            {settings?.prefs.pageContext ? <PageContextSites settings={settings} update={update} /> : null}
             <PrefToggle pref="connectedBrowser" label={t('settings.connectedBrowser')} hint={t('settings.connectedBrowser.hint')} settings={settings} update={update} />
           </div>
           <p className="privacy muted small">

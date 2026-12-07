@@ -77,6 +77,8 @@ All paths below are under `/workspaces/{workspace_id}`. A workspace the caller c
 
 Only active agents the caller may chat with. `is_super` is true for `agent_key == "super-agent"` or the workspace's onboarding Super Agent id. The client pins it first.
 
+**Proposed, not served yet ([dewee#3853](https://github.com/nextlevelbuilder/dewee/issues/3853)):** a top-level `page_context_versions: [1]` lists the Page Context Attachment envelope versions this workspace accepts on `chat/stream`. The client reads it leniently: absent, empty or malformed means none, and then it reads no page and sends no `page_context`.
+
 ### `GET /workspaces/{id}/sessions?agent_key=&limit=20&offset=0`
 
 ```json
@@ -115,6 +117,14 @@ Request:
 - `session_key` absent starts a new server-generated session; the key is returned in `chat.started`.
 - `setup_action_id` sends the Gateway-composed continuation of a resolved card instead of `message` (which must then be empty). The client never writes the continuation text itself.
 - A `message` starting with `[[dewee:` is rejected (400).
+- **Proposed, not served yet ([dewee#3853](https://github.com/nextlevelbuilder/dewee/issues/3853)):** `page_context`, optional, is the Page Context Attachment v1 envelope (`docs/page-context-contract.md` in Dewee; vendored in `tests/contract-fixtures/page-context-v1`): what the panel captured from the page the person is viewing, for this one run. Valid only with `message`, never with `setup_action_id`. The client sends it only when the agents response listed version 1, so today's servers, which refuse unknown body fields, never see it. An envelope the server refuses returns 400 with `error.details.reason` `page_context_invalid` or `page_context_unsupported` before any run starts; the client shows the error and offers "Send without the page", and never resends by itself. Limits: 64 KiB encoded; `url` 2048 bytes; `title` 300, `description` 1000, `selection` 2000 and `content.text` 12000 code points; unknown fields are refused. The client sets `source: "browser_active_tab"` and `trust_level: "untrusted"`; the runtime assigns both itself. See [page-context-threat-model.md](page-context-threat-model.md).
+
+```json
+{ "agent_key": "super-agent", "message": "What does this cost?", "session_key": "optional",
+  "page_context": { "version": 1, "url": "https://shop.example/products/blue-mug", "title": "Blue mug", "captured_at": "2026-11-08T07:00:00.000Z",
+    "content": { "format": "markdown", "text": "# Blue mug\n\nPrice: 12 USD", "truncated": false },
+    "source": "browser_active_tab", "trust_level": "untrusted" } }
+```
 
 Response: `text/event-stream`, one frame per event, terminated by `message.completed`, `chat.error` or `chat.stopped`:
 
@@ -245,6 +255,8 @@ Ticket rules in the extension (`src/browser/session/cloud-ticket.ts`, `src/brows
 Already on Dewee `dev`: runtime SSE frames including `ui_action`, the UI action store with respond, appliers, human-actor gate and continuation, `GET /v1/auth/token/status`, and owner-bound API keys.
 
 The pull requests below, which the extension depends on, are all merged into Dewee `dev`.
+
+Not on Dewee yet: `page_context` on the Extension API `chat/stream` (Gateway and Cloud BFF) and the `page_context_versions` capability, tracked in [dewee#3853](https://github.com/nextlevelbuilder/dewee/issues/3853). The runtime contract itself is merged ([dewee#2228](https://github.com/nextlevelbuilder/dewee/issues/2228)) but is reachable only over the Gateway WebSocket and the public webchat ingress, which this extension does not use for chat. Until #3853 lands, "Attach the page you are viewing" stays dormant: the panel says the server does not accept page content, reads no tab and sends the same request body as before.
 
 | Capability | Pull request (merged) | Notes |
 |---|---|---|

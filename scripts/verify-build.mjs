@@ -13,7 +13,7 @@ const builds = {
 const pinned = JSON.parse(readFileSync('extension-public-key.json', 'utf8')).key;
 // What only the debugger adapter contains: the API itself and two methods of its fixed CDP list.
 const DEBUGGER_MARKERS = ['chrome.debugger', 'Accessibility.getFullAXTree', 'Page.captureScreenshot'];
-const PAGE_SCRIPTS = ['page-runtime.js', 'webmcp-runtime.js'];
+const PAGE_SCRIPTS = ['page-runtime.js', 'webmcp-runtime.js', 'page-context-runtime.js'];
 // The page scripts run in every page an agent uses: no schema library, no extension-page code.
 const PAGE_SCRIPT_MAX_BYTES = 64 * 1024;
 

@@ -32,6 +32,7 @@ The extension is a thin Chrome MV3 client. Dewee (Gateway, or the CCP app for De
 | `src/shared/settings.ts` | Non-secret settings: profiles, selections (profile → workspace → agent → session), theme, language, opt-in features. |
 | `src/protocol/quick-action*.ts`, `policy-compiler.ts`, `ask-actions.ts` | Ask Dewee quick actions as strict declarative data: the action schema and its limits, the built-in presets (English and Vietnamese), the local registry, the ranker, the prompt renderer, import and export, and the plain-language policy compiler. No network call and no model call happens here. See [Quick actions](#quick-actions). |
 | `src/options/QuickActionsEditor.tsx` and its form parts | The Quick Actions manager in Settings: list, turn on or off, reorder, edit, add, reset a preset, import and export. |
+| `src/page-context/*`, `src/protocol/page-context.ts`, `src/sidepanel/use-page-context.ts` | "Attach the page you are viewing" (off by default): the read-only page script, the scrub pass, the v1 envelope, and the hook that decides which tab may be read and holds one capture in memory. See [Page context](#page-context). |
 | `src/browser/*` | Connected browser (off by default; self-hosted and Dewee Cloud): relay transport, local policy guard, owned-tab registry, executor and the bundled page runtime. See [Connected browser](#connected-browser). |
 | `src/sidepanel/browser/*` | "Browser control" drawer, approval cards and the live activity strip with Pause / Resume / Stop. |
 
@@ -63,6 +64,14 @@ A quick action is data, not code: a name, an icon, the triggers it applies to (s
 - **Ranker.** `rankQuickActions` orders the enabled actions for a context locally and synchronously: the most specific matching trigger first (editable, element, media, selection, page), then pinned, then the person's order.
 - **Page projection.** The page script may ask the service worker for `ask.actions.list`. The answer is a read-only menu projection for that page's host: id, name, icon, pinned, order, triggers, the context parts, execution kind, output, `autoReplace` and the parameter choices. Prompt templates, policy conditions, questions and site filters stay in the extension. The worker answers with an empty list when the feature is off.
 - **Not here.** Running an action (the Gateway `quick.*` calls, the in-page menu and result surfaces) is separate work; this layer only stores, validates, ranks and compiles.
+
+## Page context
+
+Off by default, and dormant until the server lists an envelope version on the agents response (`page_context_versions`); see [api-contract.md](api-contract.md#post-workspacesidchatstream) and [page-context-threat-model.md](page-context-threat-model.md).
+
+`use-page-context` runs in the side panel. It reads the tab in front only when the preference is on, the server supports it, the person chose that page (opened Dewee on the tab, *Use this page*, or *Always on \<site\>*) and Chrome allows it. `capture.ts` closes `storage.local` to content-script worlds, loads the bundled `page-context-runtime.js` into the top frame's isolated world, checks the answer field by field, scrubs it (`redact.ts`) and builds the envelope (`protocol/page-context.ts`). The capture is one value in the hook's memory, guarded by an epoch counter: a tab switch, navigation, tab close, permission removal, preference or site change, or the panel closing drops it at once, and a read that finishes after any of those writes nothing. It never goes through the service worker, `chrome.runtime` messaging or `chrome.storage`.
+
+`PageContextChip` above the composer shows the state, a plain-text preview of every field, *Remove*, and the per-site choice. At Send, `ChatShell` passes `take()` to `use-chat`, which puts the envelope in that one `chat/stream` body. A turn that offers "Send again" keeps the frozen envelope in memory and re-attaches it only while that page is still allowed; a send refused with `page_context_invalid` or `page_context_unsupported` is offered again without the page; card continuations never carry one.
 
 ## Connected browser
 
@@ -110,7 +119,7 @@ side panel ◄─port "browser-control"─ state, approval cards, agent tabs, ti
 - The panel calls the API directly. Moving every call through the service worker would add a message hop per SSE frame and a second place where tokens live. Only OAuth refresh, which must be single flight across pages, runs in the background.
 - Secrets never cross `chrome.runtime` messaging. The background message schema has no secret fields.
 - Card field labels and target names come from the extension's own copy. Agent text is shown as plain text, so an agent cannot dress up a phishing form.
-- Host permissions are optional and requested per origin at connect time. There is no `<all_urls>`. The only page script is the opt-in "Ask Dewee" button: turning it on in Settings requests `https://*/*` and registers the script at runtime; turning it off unregisters it. A click sends the selected text, title and address to the service worker, which opens the side panel and leaves a quoted draft in `storage.session` for the composer of that window. Nothing is sent to Dewee until the person submits. The connected browser adds no install-time permission: it uses the per-origin host access the person grants when they allow an agent a site.
+- Host permissions are optional and requested per origin at connect time. There is no `<all_urls>`. The only registered content script is the opt-in "Ask Dewee" button (the page-context and connected-browser scripts are bundled files injected on demand into a tab the person chose): turning it on in Settings requests `https://*/*` and registers the script at runtime; turning it off unregisters it. A click sends the selected text, title and address to the service worker, which opens the side panel and leaves a quoted draft in `storage.session` for the composer of that window. Nothing is sent to Dewee until the person submits. The connected browser adds no install-time permission: it uses the per-origin host access the person grants when they allow an agent a site.
 - One workspace per view. A load error in one workspace never falls back to another workspace or profile.
 
 See [api-contract.md](api-contract.md) for the wire contract and the two threat models for security reasoning.

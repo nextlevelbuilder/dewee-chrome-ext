@@ -112,12 +112,13 @@ CI (`.github/workflows/ci.yml`) runs the same gates for both profiles (unit test
 | Contract | Fixture | From Dewee | Test |
 |---|---|---|---|
 | `ui-action` (`dewee.ui-action.v1`) | `ui-action-v1/` (golden JSON Schema, examples) | `internal/setup/uiaction/testdata`, copied as it is | `tests/unit/protocol/ui-action.contract.test.ts` |
+| `page-context` (Page Context Attachment v1) | `page-context-v1/contract.json` (versions, limits, content formats, refusal reasons, the example envelope) | `internal/pagecontext/pagecontext.go` and the example in `docs/page-context-contract.md`; the script stops when it cannot resolve one | `tests/unit/protocol/page-context.test.ts` |
 | `relay` (Connected Browser Relay v1) | `connected-browser-relay-v1/contract.json` (error codes, actions with class, capability and Advanced flag, press keys, capabilities, limits) | `internal/browserrelay/errors.go` and `policy.go`. Dewee has no fixture file for the relay, so the script reads the Go declarations and stops when it cannot resolve one | `tests/unit/browser/relay.contract.test.ts` |
 
 ```bash
 node scripts/sync-dewee-contract.mjs ../dewee --check              # report drift, write nothing (exit 1 on drift)
 node scripts/sync-dewee-contract.mjs ../dewee --contract relay     # vendor one contract
-node scripts/sync-dewee-contract.mjs ../dewee                      # vendor both
+node scripts/sync-dewee-contract.mjs ../dewee                      # vendor all
 ```
 
 Sync one contract at a time when the other would bring changes the extension does not implement yet. CI does not run `--check`: it needs a Dewee checkout.

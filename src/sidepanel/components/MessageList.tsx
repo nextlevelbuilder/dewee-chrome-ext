@@ -1,4 +1,5 @@
 /** Conversation transcript: sanitized Markdown, tool activity, inline cards and error recovery. */
+import { isPageContextReason } from '@/protocol/page-context';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatMessage, ChatState, ToolActivity } from '@/chat/chat-state';
 import { looseCards } from '@/chat/chat-state';
@@ -82,7 +83,7 @@ function MessageError({ message, onRetry, onReload, onShowSessions }: { message:
       <span>{text}</span>
       {message.retryText || message.retryContinuation ? (
         <button type="button" className="btn small" onClick={() => onRetry(message)}>
-          {t(message.retryContinuation ? 'chat.continue' : 'chat.retryMessage')}
+          {t(message.retryContinuation ? 'chat.continue' : isPageContextReason(error.code) ? 'pageContext.sendWithout' : 'chat.retryMessage')}
         </button>
       ) : message.recover === 'reload' ? (
         <button type="button" className="btn small" onClick={onReload}>
@@ -179,6 +180,11 @@ function MessageItem({
       ) : (
         <p className="plain">{message.content}</p>
       )}
+      {message.page ? (
+        <p className="muted small page-attached" title={message.page.title}>
+          {t('pageContext.sentWith', { host: message.page.host })}
+        </p>
+      ) : null}
       {own.map((card) => (
         <ActionCard key={card.id} card={card} respond={respond} deweeUrl={deweeUrl} />
       ))}

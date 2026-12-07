@@ -27,9 +27,11 @@ export const Composer = forwardRef<
     onStop(): void;
     /** Quick actions shown above the box (for example sharing the front tab). */
     tools?: React.ReactNode;
+    /** The message box got focus (the person is about to write). */
+    onFocus?(): void;
   }
 >(
-  function Composer({ agentName, busy, disabled, draft, onDraftTaken, draftKey, draftContinuesFrom, onSend, onStop, tools }, ref) {
+  function Composer({ agentName, busy, disabled, draft, onDraftTaken, draftKey, draftContinuesFrom, onSend, onStop, tools, onFocus }, ref) {
     const { t } = useI18n();
     const { text, setText, clear } = useComposerDraft(draftKey, draftContinuesFrom);
     // A new draft goes above whatever is already typed, so nothing the person wrote is lost.
@@ -101,6 +103,7 @@ export const Composer = forwardRef<
             aria-label={t('chat.placeholder', { agent: agentName })}
             aria-describedby="composer-hint"
             onChange={(event) => setText(event.target.value)}
+            onFocus={onFocus}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();

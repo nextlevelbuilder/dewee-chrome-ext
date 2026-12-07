@@ -19,13 +19,18 @@
  *   `chat.error`, an early close, a drop, Stop) holds the item: it is stored as held and waits for
  *   "Continue", because the Gateway releases the lease when a run fails before the result is saved.
  *   A conversation switch or unmount is not a failure: the item stays unheld and is sent again.
+ * - A page attachment is frozen when the person presses Send and belongs to that one user message.
+ *   It is kept in memory with a turn that offers "Send again" and nowhere else: never with a card
+ *   continuation, never in `storage`, and a send refused because of the attachment is offered
+ *   again without it.
  */
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { DeweeClient } from '@/api/dewee-client';
 import { DeweeApiError, isApiError } from '@/api/errors';
 import type { Continuation, HistoryMessage } from '@/api/schemas';
+import { isPageContextReason, type PageContextEnvelope } from '@/protocol/page-context';
 import type { UiActionCard } from '@/protocol/ui-action';
-import { chatReducer, initialChatState, localId, type ChatMessage, type ChatState } from './chat-state';
+import { attachedPage, chatReducer, initialChatState, localId, type ChatMessage, type ChatState } from './chat-state';
 import { fetchSessionHistory } from './history';
 import {
   addPendingContinuation,
@@ -46,8 +51,11 @@ export interface ChatContext {
 
 export interface ChatControls {
   state: ChatState;
-  /** Starts sending `text`. False when it was refused locally (another stream started), so nothing left. */
-  send(text: string): boolean;
+  /**
+   * Starts sending `text`, with the page the person attached to it if any. False when it was
+   * refused locally (another stream started), so nothing left.
+   */
+  send(text: string, pageContext?: PageContextEnvelope): boolean;
   /**
    * Queues a card continuation; it is sent once its session is shown and idle. `scope` is the
    * profile and workspace the card was answered in (default: the current ones).
@@ -188,7 +196,14 @@ function holdsTurn(history: HistoryMessage[], text: string, baseline: Baseline |
 
 const turnIdOf = (message: ChatMessage) => message.id.replace(/-reply$/, '');
 
-export function useChat(ctx: ChatContext | null, hooks: { onSessionKey(key: string): void; onAuthError(error: DeweeApiError): void }): ChatControls {
+export interface ChatHooks {
+  onSessionKey(key: string): void;
+  onAuthError(error: DeweeApiError): void;
+  /** Whether a page attachment frozen with an earlier send may go out again; absent means never. */
+  mayReattach?(envelope: PageContextEnvelope): boolean;
+}
+
+export function useChat(ctx: ChatContext | null, hooks: ChatHooks): ChatControls {
   const [state, dispatch] = useReducer(chatReducer, ctx?.sessionKey, initialChatState);
   const stateRef = useRef(state);
   const ctxRef = useRef(ctx);
@@ -481,7 +496,7 @@ export function useChat(ctx: ChatContext | null, hooks: { onSessionKey(key: stri
    * sent then. `streamRef` is set synchronously, so two calls in the same tick cannot both send.
    */
   const runStream = useCallback(
-    (text?: string, item?: PendingContinuation): boolean => {
+    (text?: string, item?: PendingContinuation, pageContext?: PageContextEnvelope): boolean => {
       const current = ctxRef.current;
       if (!current || streamRef.current || ownerRef.current || stateRef.current.phase === 'streaming' || stateRef.current.phase === 'reconciling') return false;
       const epoch = epochRef.current;
@@ -496,8 +511,10 @@ export function useChat(ctx: ChatContext | null, hooks: { onSessionKey(key: stri
       const baseline = baselineRef.current;
       const turnId = localId();
       const continuation: Continuation | undefined = item ? { setup_action_id: item.setup_action_id, session_key: item.session_key, agent_key: item.agent_key } : undefined;
-      const body = continuation ?? { message: text };
-      dispatch({ type: 'send', text, localId: turnId });
+      // Only a message the person typed carries a page; a card continuation never does.
+      const attachment = continuation ? undefined : pageContext;
+      const body = continuation ?? { message: text, ...(attachment ? { page_context: attachment } : {}) };
+      dispatch({ type: 'send', text, localId: turnId, ...(attachment ? { page: attachedPage(attachment) } : {}) });
       void (async () => {
         let accepted = false;
         // Any frame means the server answered 200, so the turn was taken.
@@ -632,6 +649,8 @@ export function useChat(ctx: ChatContext | null, hooks: { onSessionKey(key: stri
               message,
               reconcile: false,
               retryText: text,
+              // Refused because of the attachment: the only way on is without it, if the person wants that.
+              retryPageContext: isPageContextReason(code) ? undefined : attachment,
               retryContinuation: continuation,
               retryAfterSeconds: apiError?.retryAfterSeconds,
               local: Boolean(continuation),
@@ -661,9 +680,9 @@ export function useChat(ctx: ChatContext | null, hooks: { onSessionKey(key: stri
   );
 
   const send = useCallback(
-    (text: string): boolean => {
+    (text: string, pageContext?: PageContextEnvelope): boolean => {
       const trimmed = text.trim();
-      return trimmed ? runStream(trimmed) : false;
+      return trimmed ? runStream(trimmed, undefined, pageContext) : false;
     },
     [runStream],
   );
@@ -764,7 +783,8 @@ export function useChat(ctx: ChatContext | null, hooks: { onSessionKey(key: stri
         await continueWith(message.retryContinuation);
       } else if (message.retryText) {
         dispatch({ type: 'dropTurn', localId: turnIdOf(message) });
-        send(message.retryText);
+        const frozen = message.retryPageContext;
+        send(message.retryText, frozen && hooksRef.current.mayReattach?.(frozen) ? frozen : undefined);
       }
     },
     [send, continueWith],

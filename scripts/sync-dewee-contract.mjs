@@ -5,9 +5,11 @@
 //   relay      Connected Browser Relay v1: error codes, actions, press keys, capabilities and
 //              limits. Dewee keeps these as Go declarations, not as a fixture file, so they are
 //              read out of the Go source; anything the reader cannot resolve stops the sync.
+//   page-context  Page Context Attachment v1: the envelope versions, limits, formats and refusal
+//              reasons from the Go source, and the example envelope from the contract document.
 //
-// Usage: node scripts/sync-dewee-contract.mjs [<path-to-dewee-checkout>] [--contract ui-action|relay] [--check]
-//   --contract  only that contract (default: both)
+// Usage: node scripts/sync-dewee-contract.mjs [<path-to-dewee-checkout>] [--contract ui-action|relay|page-context] [--check]
+//   --contract  only that contract (default: all)
 //   --check     write nothing; exit 1 when a vendored fixture differs from the checkout
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -113,6 +115,39 @@ function relayContract() {
   };
 }
 
+// ---- page-context --------------------------------------------------------------------------
+
+const PAGE_CONTEXT_SOURCES = ['internal/pagecontext/pagecontext.go', 'docs/page-context-contract.md'];
+
+function pageContextContract() {
+  const go = read(join(dewee, PAGE_CONTEXT_SOURCES[0]));
+  const doc = read(join(dewee, PAGE_CONTEXT_SOURCES[1]));
+  const constants = goConstants(go);
+  const constant = (name) => {
+    if (!constants.has(name)) throw new Error(`page-context contract: cannot resolve the Go constant ${name}`);
+    return constants.get(name);
+  };
+  const version = /^const Version1 = (\d+)$/m.exec(go);
+  const supported = /^var SupportedVersions = \[\]int\{Version1\}$/m.test(go);
+  if (!version || !supported) throw new Error('page-context contract: cannot read the supported versions');
+  const example = /^## 2\. Envelope \(version 1\)\n\n```json\n([\s\S]*?)\n```$/m.exec(doc);
+  if (!example) throw new Error('page-context contract: cannot find the example envelope in the contract document');
+  return {
+    versions: [Number(version[1])],
+    limits: {
+      encoded_bytes: constant('MaxEncodedBytes'),
+      url_bytes: constant('MaxURLBytes'),
+      title_chars: constant('MaxTitleChars'),
+      description_chars: constant('MaxDescriptionChar'),
+      selection_chars: constant('MaxSelectionChars'),
+      content_chars: constant('MaxContentChars'),
+    },
+    content_formats: [constant('FormatText'), constant('FormatMarkdown')],
+    reasons: [constant('ReasonInvalid'), constant('ReasonUnsupported')],
+    example: JSON.parse(example[1]),
+  };
+}
+
 // ---- sync or check -------------------------------------------------------------------------
 
 const contracts = {
@@ -121,6 +156,11 @@ const contracts = {
     target: 'tests/contract-fixtures/connected-browser-relay-v1',
     files: () => ({ 'contract.json': `${JSON.stringify(relayContract(), null, 2)}\n` }),
     source: { files: RELAY_SOURCES },
+  },
+  'page-context': {
+    target: 'tests/contract-fixtures/page-context-v1',
+    files: () => ({ 'contract.json': `${JSON.stringify(pageContextContract(), null, 2)}\n` }),
+    source: { files: PAGE_CONTEXT_SOURCES },
   },
 };
 if (only !== null && !contracts[only]) {

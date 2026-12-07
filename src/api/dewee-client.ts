@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { mapRuntimeFrame, type ChatEvent, type RawSseFrame } from '@/protocol/chat-events';
+import type { PageContextEnvelope } from '@/protocol/page-context';
 import { readSseFrames, SseProtocolError } from '@/protocol/sse-reader';
 import { DeweeApiError, errorFromResponse } from './errors';
 import {
@@ -50,6 +51,11 @@ export interface StreamRequest {
   message?: string;
   session_key?: string;
   setup_action_id?: string;
+  /**
+   * What the panel captured from the page the person is looking at, for this one message. Sent only
+   * when the workspace listed the envelope's version, and never with `setup_action_id`.
+   */
+  page_context?: PageContextEnvelope;
 }
 
 export interface RespondBody {

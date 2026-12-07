@@ -3,6 +3,7 @@
  * keys (forward compatible) but strict about the fields the client reads.
  */
 import { z } from 'zod';
+import { pageContextVersions } from '@/protocol/page-context';
 import { parseUiActionView, type UiActionCard } from '@/protocol/ui-action';
 
 const nullableString = z.string().nullish().transform((v) => v ?? undefined);
@@ -36,7 +37,12 @@ export const agent = z.object({
   is_super: z.boolean().default(false),
 });
 export type Agent = z.infer<typeof agent>;
-export const agentsResponse = z.object({ agents: z.array(agent), super_agent_key: nullableString });
+export const agentsResponse = z.object({
+  agents: z.array(agent),
+  super_agent_key: nullableString,
+  /** Page-context envelope versions the workspace's runtime accepts on `chat/stream`; absent on servers that accept none. */
+  page_context_versions: pageContextVersions,
+});
 
 export const session = z.object({
   key: z.string().min(1),

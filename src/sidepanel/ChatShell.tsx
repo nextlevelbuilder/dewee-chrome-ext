@@ -11,6 +11,7 @@ import { draftKey } from '@/chat/composer-drafts';
 import { useChat } from '@/chat/use-chat';
 import type { RespondFn } from '@/credentials/respond-types';
 import { callBackground } from '@/protocol/messages';
+import { supportsPageContext } from '@/protocol/page-context';
 import { errorText, useI18n } from '@/shared/i18n';
 import { BrandMark, IconBrowser, IconCompose, IconSettings, IconSidebar } from '@/shared/icons';
 import { withSelectedWorkspace, withWorkspaceSelection, workspaceSelectionOf, type Profile, type Settings } from '@/shared/settings';
@@ -21,8 +22,10 @@ import { useBrowserControl } from './browser/use-browser-control';
 import { AgentPicker } from './components/AgentPicker';
 import { Composer } from './components/Composer';
 import { MessageList } from './components/MessageList';
+import { PageContextChip } from './components/PageContextChip';
 import { SessionList } from './components/SessionList';
 import { useAskDraft } from './use-ask-draft';
+import { usePageContext } from './use-page-context';
 import { useAgents, useSessions, useWorkspaces } from './use-directory';
 
 function useOnline(): boolean {
@@ -108,7 +111,16 @@ export function ChatShell({
 
   const agents = useAgents(client, workspace?.status === 'active' ? workspaceId : undefined, onAuthError);
   const selection = workspaceId ? workspaceSelectionOf(settings, profile.id, workspaceId) : { sessions: {} as Record<string, string> };
-  const agentList = agents.data ?? [];
+  const agentList = agents.data?.agents ?? [];
+  // Never assumed: a workspace that does not list the envelope version gets no page attached, and no tab is read for it.
+  const pageContextSupported = supportsPageContext(agents.data?.pageContextVersions);
+  const pageContext = usePageContext({
+    enabled: settings.prefs.pageContext,
+    supported: pageContextSupported,
+    sites: settings.prefs.pageContextSites,
+    setSites: useCallback((change) => void update((s) => ({ ...s, prefs: { ...s.prefs, pageContextSites: change(s.prefs.pageContextSites) } })), [update]),
+  });
+  const turnOnPageContext = useCallback(() => void update((s) => ({ ...s, prefs: { ...s.prefs, pageContext: true } })), [update]);
   const agent = agentList.find((a) => a.key === selection.agentKey) ?? agentList[0];
   const agentKey = agent?.key;
   const sessionKey = agentKey ? selection.sessions[agentKey] : undefined;
@@ -136,6 +148,7 @@ export function ChatShell({
     // A new chat that received its key is the same conversation; any other change is a switch.
     onSessionKey: (key) => setSession(key, !sessionKey),
     onAuthError,
+    mayReattach: pageContext.mayReattach,
   });
 
   const respond: RespondFn = useCallback(
@@ -369,6 +382,7 @@ export function ChatShell({
         ) : null}
       </main>
 
+      {agentKey && workspaceId && (settings.prefs.pageContext || pageContextSupported) ? <PageContextChip controls={pageContext} onTurnOn={turnOnPageContext} /> : null}
       {agentKey && workspaceId ? (
         <Composer
           ref={composerRef}
@@ -386,7 +400,9 @@ export function ChatShell({
             ) : null
           }
           disabled={chat.state.phase === 'reconciling' || chat.state.phase === 'loading'}
-          onSend={(text) => chat.send(text)}
+          onFocus={pageContext.refresh}
+          // Frozen here, at Send: what the chip showed is what goes, and only with this message.
+          onSend={(text) => chat.send(text, pageContext.take())}
           onStop={() => void chat.stop()}
         />
       ) : null}
