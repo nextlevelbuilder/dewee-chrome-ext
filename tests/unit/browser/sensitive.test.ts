@@ -1,4 +1,4 @@
-import { isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from '@/browser/sensitive';
+import { hasSecretWord, isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from '@/browser/sensitive';
 import { pageRun } from '@/browser/snapshot';
 
 /** Fields covering every rule: type, autocomplete, name/id words, payment patterns, and look-alikes that are not secrets. */
@@ -54,6 +54,29 @@ describe('sensitive field rule', () => {
     }
     // The rule really splits both ways in this list.
     expect(FIELDS.filter((f) => isSensitiveField(f)).length).toBe(11);
+  });
+
+  it('knows the Vietnamese words for passwords, codes, cards and identity numbers, with and without accents', () => {
+    const secret = ['mat_khau', 'matkhau', 'matKhau', 'mat-khau', 'nhap_mat_khau_moi', 'Mật khẩu', 'MẬT KHẨU', 'mật khẩu', 'cccd', 'so_cccd', 'soCccd', 'cmnd', 'Số CMND', 'so_the', 'soThe', 'sothe', 'Số thẻ', 'ma_otp', 'maOtp', 'Mã OTP', 'ma_xac_thuc', 'Mã xác thực', 'ma_xac_nhan', 'Mã xác nhận', 'ma_pin', 'Mã PIN', 'ma_bao_mat', 'Mã bảo mật', 'can_cuoc', 'Căn cước công dân'];
+    for (const word of secret) expect(hasSecretWord(word), word).toBe(true);
+    // The decomposed spelling of an accented word reads the same.
+    expect(hasSecretWord('Mật khẩu'.normalize('NFD'))).toBe(true);
+    const plain = ['so the next step', 'theme', 'matka', 'format_khau', 'ho_ten', 'dia_chi', 'so_dien_thoai', 'Họ và tên', 'Ghi chú', 'summary', 'macro', 'cmndx', 'accccd'];
+    for (const word of plain) expect(hasSecretWord(word), word).toBe(false);
+  });
+
+  it('redacts Vietnamese secret fields in the page script like any other', () => {
+    document.body.innerHTML = `
+      <input name="mat_khau" type="text" aria-label="f1" value="bi-mat-1">
+      <input id="soCccd" aria-label="f2" value="079123456789">
+      <input name="ma_otp" aria-label="f3" value="492817">
+      <div contenteditable="true" aria-label="Số thẻ">4111 1111 1111 1111</div>
+      <input name="ho_ten" aria-label="f4" value="Nguyen Van A">`;
+    const response = pageRun({ op: 'snapshot', origins: [location.origin], generation: 1, maxChars: 20_000 });
+    if (!response.ok || response.op !== 'snapshot') throw new Error('snapshot failed');
+    for (const secret of ['bi-mat-1', '079123456789', '492817', '4111']) expect(response.text).not.toContain(secret);
+    expect(response.text.split('value=[redacted]')).toHaveLength(5);
+    expect(response.text).toContain('value="Nguyen Van A"');
   });
 
   it('reads what names a field only for an editable element that is not a form control', () => {

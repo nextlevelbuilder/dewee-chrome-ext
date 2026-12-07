@@ -32,12 +32,32 @@ const TEXT_ENTRY_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutto
 /** A `data-*` value longer than this is content, not a hint about the field. */
 export const DATA_HINT_MAX = 64;
 
+/**
+ * Vietnamese for password, card number, one-time code, verification code, PIN and the national ID
+ * numbers (CCCD, CMND), written with their accents. Only Vietnamese spells these, so a space
+ * between the words is enough.
+ */
+const VIETNAMESE_ACCENTED = /mật\s*khẩu|số\s*thẻ|mã\s*(otp|pin|xác\s*(thực|nhận)|bảo\s*mật)|căn\s*cước/;
+
+/**
+ * The same vocabulary without accents, as field names and ids are written (`mat_khau`, `matKhau`,
+ * `so_the`, `ma_xac_thuc`). "so the" with a space is ordinary English, so that one counts only
+ * when it is joined.
+ */
+const VIETNAMESE_PLAIN = /(^|[^a-z0-9])(mat[ _-]?khau|so[_-]?the|ma[ _-]?(otp|pin|xac[ _-]?(thuc|nhan)|bao[ _-]?mat)|can[ _-]?cuoc|cccd|cmnd)([^a-z0-9]|$)/;
+
+/** Accents folded away (`mật khẩu` reads `mat khau`), so one pattern covers both spellings. */
+const unaccented = (text: string) => text.normalize('NFD').replace(/\p{Mn}/gu, '').replace(/[đĐ]/g, 'd');
+
 /** The password, PIN, one-time-code and payment vocabulary, looked for in a field's hints. */
 export function hasSecretWord(raw: string): boolean {
   // Split camelCase and separators into words, so "userPin" and "otp_code" match but "shipping" does not.
   const hints = raw.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
   if (hints.split(/[^a-z0-9]+/).some((word) => SECRET_WORDS.has(word) || word.startsWith('password'))) return true;
-  return /card.?num|cc.?num|cc.?number|cvc|cvv|csc|security.?code|card.?code|expiry|exp.?date|iban|verification.?code|auth.?code|one.?time/.test(hints);
+  if (/card.?num|cc.?num|cc.?number|cvc|cvv|csc|security.?code|card.?code|expiry|exp.?date|iban|verification.?code|auth.?code|one.?time/.test(hints)) return true;
+  if (VIETNAMESE_ACCENTED.test(raw.normalize('NFC').toLowerCase())) return true;
+  // A camelCase boundary becomes "_", so "soThe" joins like "so_the" while the words "so the" stay apart.
+  return VIETNAMESE_PLAIN.test(unaccented(raw).replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase());
 }
 
 /** An editable element that is not a form control: content-editable, or given a text-entry role. */
