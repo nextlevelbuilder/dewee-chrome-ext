@@ -397,7 +397,8 @@ export function useChat(ctx: ChatContext | null, hooks: { onSessionKey(key: stri
             if (!status.running) break;
             failures = 0;
           } catch (error) {
-            if (isApiError(error) && error.status !== 0) break;
+            // A refused poll (429) says nothing about the run: it counts as a failed poll, not as the end.
+            if (isApiError(error) && error.status !== 0 && error.status !== 429) break;
             if (isOffline()) continue;
             if (++failures >= RECONCILE_MAX_FAILURES) break;
           }

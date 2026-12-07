@@ -37,7 +37,9 @@ connections and all other errors never use this compatibility retry.
   | 429 | `rate_limited` | Wait `retry_after_seconds` (or `Retry-After`). |
   | 5xx | `runtime_unavailable` | Backoff and retry reads; never replay a chat send or action respond automatically. |
 
-- The Gateway rate limits writes (`chat/stream`, `actions/{id}/respond`) per API key; `chat/abort` is never limited, so a run can always be stopped. A 429 shows the wait time and leaves retry to the person.
+- The Gateway rate limits every route except `chat/abort` per API key, so a run can always be stopped. Reads (`me`, `workspaces`, `agents`, `sessions`, `sessions/{key}/status`, `chat/history`, `actions`) share one bucket; `chat/stream` and `actions/{id}/respond` each have their own.
+  - A refused write (`chat/stream`, `actions/{id}/respond`) shows the wait time and leaves retry to the person. The client never sends a write again by itself.
+  - A refused read is sent again by the client, because a read changes nothing and opening the panel sends several at once (profile, workspaces, agents, sessions, history, run status, pending actions). Refused reads are retried one at a time, each one hint (`retry_after_seconds` or `Retry-After`, 1 s without one) after the previous, since a drained bucket refills one request per hint. One read is retried at most twice, and never when its turn would come more than 10 s later; the 429 is then surfaced as before (the conversation shows "Could not load this conversation" with "Retry"). Cloud's `browser/status` read follows the same rule.
 - A workspace `viewer` can read (status, agents, sessions, history, actions) but gets 403 `forbidden` on stream, abort and respond, whatever the key's scopes. A run uses the lower of the tenant role and the key's role.
 - Error messages never echo submitted values.
 - `Cache-Control: no-store` on every response.
