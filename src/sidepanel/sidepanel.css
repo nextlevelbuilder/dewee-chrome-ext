@@ -386,6 +386,14 @@
   gap: var(--space-1);
   min-width: 0;
 }
+.browser-origin-rewrites {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
 .browser-list {
   list-style: none;
   margin: 0;
