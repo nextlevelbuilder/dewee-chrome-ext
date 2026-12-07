@@ -60,6 +60,8 @@ export interface SessionDeps {
   action?: ActionApi | null;
   /** Tab group and in-page frame for agent-controlled tabs; null shows neither. */
   presence?: PresenceApi | null;
+  /** Brings a controlled tab to the front when the person asks for it in the panel. */
+  focusTab?(tabId: number): Promise<void>;
   createSocket?: SocketFactory;
   token?(profileId: string): Promise<string>;
   /** Dewee Cloud: the id of the person signed in to the profile. */

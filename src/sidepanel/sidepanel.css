@@ -287,6 +287,10 @@
   justify-content: flex-start;
   width: 100%;
 }
+.session-filter {
+  display: flex;
+  min-width: 0;
+}
 .session-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -485,6 +489,45 @@
 }
 .browser-activity-scope {
   margin: 0;
+}
+/* Several agents can work at once: one line each, never a wall of text. */
+.browser-activity-lines {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.browser-activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+.browser-activity-item {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+/* A line that brings the agent's tab to the front. Looks like text, behaves like a button. */
+.browser-tab-link {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-1, 4px);
+}
+.browser-tab-link:hover {
+  text-decoration: underline;
+}
+.browser-tab-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.browser-add-current {
+  justify-self: start;
 }
 .browser-check {
   display: flex;
@@ -1016,7 +1059,80 @@
   font-weight: 500;
 }
 
+/* Shown only when new text arrived while the person was reading further up. */
+.new-messages {
+  position: sticky;
+  bottom: var(--space-2);
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-2, var(--shadow-1));
+  z-index: 1;
+}
+.media-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+}
+.media-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-2, 6px);
+  font-size: 13px;
+}
+.media-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.media-meta {
+  flex: none;
+}
+
 /* ---------- Composer ---------- */
+.share-chip-row {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+  min-width: 0;
+}
+.share-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.share-chip:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+.share-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.share-chip:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .composer {
   flex: none;
   display: grid;

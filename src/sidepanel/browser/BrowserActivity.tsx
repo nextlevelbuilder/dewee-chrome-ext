@@ -1,13 +1,14 @@
 /**
- * What an agent is doing in this browser right now, with Pause/Resume/Stop always one click away,
- * and the approval cards for risky actions. Nothing is approved unless the person clicks "Allow
+ * What agents are doing in this browser right now (one line per running command), with
+ * Pause/Resume/Stop always one click away, the approval cards for risky actions and the hand-off
+ * cards for steps only the person can do. Nothing is approved unless the person clicks "Allow
  * once"; closing the panel denies (the service worker does that when the port goes away).
  */
 import type { PanelState } from '@/browser/panel-state';
 import type { BackgroundResponse, BrowserRequest } from '@/protocol/messages';
 import { hasMessage, useI18n, type Translate } from '@/shared/i18n';
 import { IconPause, IconPlay, IconStop } from '@/shared/icons';
-import { SharedTabs } from './CloudBrowser';
+import { SharedTabs, TabLink } from './CloudBrowser';
 
 type Call = (request: BrowserRequest) => Promise<BackgroundResponse>;
 
@@ -83,29 +84,61 @@ export function ApprovalCards({ approvals, call }: { approvals: PanelState['appr
   );
 }
 
-/** The strip under the header: shown only while something is running, waiting for approval, paused or stopped. */
-export function BrowserActivity({ state, call }: { state: PanelState; call: Call }) {
-  const { t, locale } = useI18n();
-  if (state.mode !== 'ready') return null;
-  const { activity, control, approvals } = state;
-  if (!activity && !approvals.length && !state.shares.length && control === 'active') return null;
-  const actionKey = activity ? `browser.action.${activity.action}` : '';
+/**
+ * A step the agent could not do (a sign-in, a CAPTCHA, a code, a password or payment field): the
+ * person opens the tab, does it, and says so. "Continue" hands control back to the agent; nothing
+ * the person typed in the page is read by the panel.
+ */
+export function HandoffCards({ handoffs, call, onDone }: { handoffs: PanelState['handoffs']; call: Call; onDone?(): void }) {
+  const { t } = useI18n();
+  if (!handoffs.length) return null;
+  const done = async (id: string) => {
+    const response = await call({ type: 'browser.handoff.done', id });
+    if (response.ok) onDone?.();
+  };
   return (
-    <section className="browser-activity" aria-label={t('browser.title')} data-testid="browser-activity">
-      <div className="browser-activity-row">
-        <p className="browser-activity-text small" role="status" aria-live="polite">
-          {activity
-            ? t('browser.activity', {
-                agent: activity.agentName,
-                channel: activity.channel ? t('browser.activity.via', { channel: activity.channel }) : '',
-                action: hasMessage(actionKey) ? t(actionKey) : activity.action,
-                domain: activity.domain,
-              })
-            : controlNotice(t, state)}
-        </p>
-        <ControlButtons control={control} call={call} />
-      </div>
-      {activity && activity.origins.length ? (
+    <ul className="browser-approvals" aria-label={t('browser.handoff.title')}>
+      {handoffs.map((handoff) => (
+        <li key={handoff.id} className="action-card status-pending browser-approval" role="alert" data-testid="browser-handoff">
+          <div className="action-card-head">
+            <h3>{t('browser.handoff.title')}</h3>
+          </div>
+          <p className="action-card-body">{t(`browser.handoff.${handoff.reason}`, { agent: handoff.agentName || t('browser.tabs.agent'), domain: handoff.domain })}</p>
+          <p className="muted small">{t('browser.handoff.hint')}</p>
+          <div className="card-actions">
+            <button type="button" className="btn small" onClick={() => void call({ type: 'browser.tab.focus', tabId: handoff.tabId })}>
+              {t('browser.handoff.open')}
+            </button>
+            <button type="button" className="btn btn-primary small" onClick={() => void done(handoff.id)}>
+              {t('browser.handoff.done')}
+            </button>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** One running command: who, what and where, and the sites and time limit of its grant. */
+function ActivityLine({ activity, call }: { activity: PanelState['activities'][number]; call: Call }) {
+  const { t, locale } = useI18n();
+  const actionKey = `browser.action.${activity.action}`;
+  const text = t('browser.activity', {
+    agent: activity.agentName,
+    channel: activity.channel ? t('browser.activity.via', { channel: activity.channel }) : '',
+    action: hasMessage(actionKey) ? t(actionKey) : activity.action,
+    domain: activity.domain,
+  });
+  return (
+    <li className="browser-activity-item">
+      {activity.tabId !== null ? (
+        <TabLink tabId={activity.tabId} label={t('browser.tabs.open', { domain: activity.domain })} call={call}>
+          <span className="browser-activity-text small">{text}</span>
+        </TabLink>
+      ) : (
+        <span className="browser-activity-text small">{text}</span>
+      )}
+      {activity.origins.length ? (
         <p className="browser-activity-scope muted small mono truncate" data-testid="browser-activity-scope">
           {t('browser.activity.scope', {
             origins: activity.origins.join(' '),
@@ -113,6 +146,33 @@ export function BrowserActivity({ state, call }: { state: PanelState; call: Call
           })}
         </p>
       ) : null}
+    </li>
+  );
+}
+
+/** The strip under the header: shown only while something is running, waiting for the person, paused or stopped. */
+export function BrowserActivity({ state, call, onHandoffDone }: { state: PanelState; call: Call; onHandoffDone?(): void }) {
+  const { t } = useI18n();
+  if (state.mode !== 'ready') return null;
+  const { activities, control, approvals, handoffs } = state;
+  if (!activities.length && !approvals.length && !handoffs.length && !state.shares.length && control === 'active') return null;
+  return (
+    <section className="browser-activity" aria-label={t('browser.title')} data-testid="browser-activity">
+      <div className="browser-activity-row">
+        <div className="browser-activity-lines" role="status" aria-live="polite">
+          {activities.length ? (
+            <ul className="browser-activity-list" data-testid="browser-activities">
+              {activities.map((activity) => (
+                <ActivityLine key={activity.id} activity={activity} call={call} />
+              ))}
+            </ul>
+          ) : (
+            <p className="browser-activity-text small">{controlNotice(t, state)}</p>
+          )}
+        </div>
+        <ControlButtons control={control} call={call} />
+      </div>
+      <HandoffCards handoffs={handoffs} call={call} onDone={onHandoffDone} />
       <SharedTabs shares={state.shares} call={call} />
       <ApprovalCards approvals={approvals} call={call} />
     </section>

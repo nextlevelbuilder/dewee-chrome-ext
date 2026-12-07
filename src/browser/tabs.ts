@@ -106,6 +106,11 @@ export class TabRegistry {
     return released;
   }
 
+  /** Open tabs of one grant continue under the grant that replaced it (an extension the person asked for). */
+  moveGrant(from: string, to: string): void {
+    for (const tab of this.tabs.values()) if (tab.grantId === from && !tab.closed) tab.grantId = to;
+  }
+
   /** Forgets every owned tab. Handles are never reused, so an old handle cannot point at a new tab. */
   clear(): void {
     this.tabs.clear();

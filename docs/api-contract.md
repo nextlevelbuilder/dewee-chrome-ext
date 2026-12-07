@@ -84,7 +84,7 @@ Only active agents the caller may chat with. `is_super` is true for `agent_key =
   "total": 1, "limit": 20, "offset": 0 }
 ```
 
-Only the caller's own `app` channel sessions. `limit` is 1–50.
+Only the caller's own `app` channel sessions. `limit` is 1–50. The panel reads 50 at a time and asks for the next page with `offset` ("Show more") while `total` says there are more; an empty page ends the list. The title filter in the panel narrows what is already loaded and sends nothing.
 
 ### `POST /workspaces/{id}/chat/history`
 
@@ -101,6 +101,8 @@ History is a follow log. `cursor` is a message position (`0` = oldest, default `
 Roles are `user`, `assistant` or `tool`; ids are `m<position>`. System messages and Gateway setup-turn markers are never returned, and tool output is redacted. Turns the server wrote itself are returned only with `injected: true` (below). A session that does not belong to the caller returns 404.
 
 A message carries `injected: true` when the server, not the model or the person, wrote it. Since [dewee#1045](https://github.com/nextlevelbuilder/dewee/pull/1045) a run stopped before replying stores an injected assistant turn with the marker content `[Stopped before replying]`. The panel shows an injected assistant turn as an empty reply labelled "Stopped", like a live Stop, and never shows the marker text; it drops any other injected message, and never counts an injected user turn as one the person sent.
+
+`injected_kind` (optional string) names what an injected message stands for. The panel matches on it and never on `content`: `"stopped_turn"` on an assistant message renders the translated note "Stopped before replying". An injected message with a kind the panel does not know is dropped. A message without `injected` renders as before whatever its text says, so until the history route sends `injected: true` with `injected_kind: "stopped_turn"` for that turn, a marker that arrives as plain assistant text is shown as text.
 
 ### `POST /workspaces/{id}/chat/stream`
 
@@ -126,6 +128,8 @@ Response: `text/event-stream`, one frame per event, terminated by `message.compl
 | `message.completed` | `{ "message": { "role": "assistant", "content", "created_at" }, "usage"?, "media"? }` |
 | `chat.error` | `{ "code", "message", "recovery_action", "retry_after_seconds"? }` |
 | `chat.stopped` | `{}` |
+
+`reasoning.activity` drives a one-line status under the streaming reply. The panel shows its own translated text for the phases it knows (`tool_slow`, `injected_message`) and a generic "Working" for any other; `phase` and `details` are never rendered. `media` items are `{ "path", "content_type"?, "size"? }`. The panel lists at most 20 per reply as plain text (file name, type, size) and never loads or previews one. A download link is offered only for a self-hosted profile when `path` resolves to the Gateway's own origin under `/v1/files/` (the signed, short-lived file route); on Dewee Cloud, and for any other path, the entry stays text.
 
 These are exactly the frames the Gateway already emits for CCP (`internal/http/provisioning_chat_stream.go`). `ui_action` is present only after the Gateway re-validated the card; the client validates again (`src/protocol/ui-action.ts`).
 
@@ -198,7 +202,7 @@ Tool-issued cards expire after one hour. The Gateway re-checks the agent's curre
 
 ## Connected browser relay (WebSocket)
 
-Only while the person turns on "Connected browser" (Settings, or *Turn on browser use* in the panel on Dewee Cloud). Self-hosted: the service worker opens `wss://<gateway-origin>/ws` (`ws://` for loopback) and authenticates with the profile's personal API key in the `connect` frame; the gateway master token is never used. Dewee Cloud: see [Cloud browser routes](#cloud-browser-routes) for the relay ticket the worker connects with. The full frame, method, action and error contract is [connected-browser-relay-contract.md](connected-browser-relay-contract.md); the Zod schemas that enforce it are in `src/browser/protocol.ts`.
+Only while the person turns on "Connected browser" (Settings, or *Turn on browser use* in the panel). Self-hosted: the service worker opens `wss://<gateway-origin>/ws` (`ws://` for loopback) and authenticates with the profile's personal API key in the `connect` frame; the gateway master token is never used. Dewee Cloud: see [Cloud browser routes](#cloud-browser-routes) for the relay ticket the worker connects with. The full frame, method, action and error contract is [connected-browser-relay-contract.md](connected-browser-relay-contract.md); the Zod schemas that enforce it are in `src/browser/protocol.ts`.
 
 What the extension adds on its side of the contract:
 

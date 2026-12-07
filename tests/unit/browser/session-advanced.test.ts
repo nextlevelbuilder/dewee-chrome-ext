@@ -327,7 +327,7 @@ describe('BrowserSession: Advanced build', () => {
     await t.command('screenshot', { tab: 't1' });
     const state = t.session.state();
     expect(t.badges).toContain('40:AI');
-    expect(state.tabs).toEqual([{ handle: 't1', agentName: 'Researcher', domain: 'shop.example.test', expiresAt: grant().expires_at }]);
+    expect(state.tabs).toEqual([{ handle: 't1', tabId: 40, agentName: 'Researcher', domain: 'shop.example.test', expiresAt: grant().expires_at }]);
     expect(state.timeline.map(({ action, ok, code }) => ({ action, ok, code }))).toEqual([
       { action: 'screenshot', ok: false, code: 'unsupported_capability' },
       { action: 'open', ok: true, code: undefined },

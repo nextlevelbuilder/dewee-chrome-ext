@@ -11,11 +11,25 @@ First MVP of the Dewee Chrome extension.
 - Pending-card badge, English and Vietnamese, light/dark/system theme, keyboard shortcuts (Alt+Shift+D, Alt+N, /, Esc).
 - Credentials kept in `storage.session` by default; opt-in "remember".
 
+### Added
+
+- Chat: the transcript follows a reply only while you are at its end (within 80px). Scroll up to read and it stays put; a "New messages" button brings you back.
+- Chat: unsent text is kept per profile, workspace, agent and conversation in `storage.session`, restored when the panel reopens, and removed when the message is sent or the profile is signed out. The credential form is never part of it.
+- Chat: a streaming reply is rendered at most every 50 ms; a status line shows what the agent is busy with (`reasoning.activity`); files a reply produced are listed by name, type and size (a download link only for a self-hosted Gateway's own signed file route, never an inline preview).
+- Chat: a turn stopped before the agent replied shows a translated note. It is recognized by `injected_kind: "stopped_turn"` in history, never by the message text.
+- Conversations: filter the list by title and load older conversations beyond the first 50.
+- Browser control: the header icon is there for self-hosted profiles too, and the drawer turns browser control on (and off) in one click for both kinds of profile.
+- Browser control: "Add current page" in the allow form; "+1 hour" for a grant; the line of a tab an agent uses brings that tab to the front; a "Share with the agent" chip next to the composer; one status line per agent when several work at once.
+- Browser control: when an agent reaches a step only you can do (a password, payment or code field today; a sign-in or CAPTCHA once the relay reports `human_step_required`), a "Your turn" card offers "Open tab" and "I'm done — Continue".
+- Dewee Cloud: the drawer shows the device, the access you gave and, in the Advanced build, the Advanced mode section.
+
 ### Changed
 
 - Connected browser: actions return sooner. Clicks no longer wait a fixed 250 ms before and 300 ms after, `type` without `submit` no longer waits 300 ms, and navigation waits on the tab's load status instead of polling. A click is one page call instead of four, the person-input watcher is installed once per document, and Advanced mode reads the DOM and the accessibility tree together. On the local benchmark (`pnpm bench:browser`) the median click went from 575 ms to 73 ms on Standard and from 617 ms to 96 ms on Advanced.
 - Connected browser: `type` in Advanced mode now returns `value` and `submitted` like the Standard path.
 - Connected browser: plain navigation links such as "Blog posts" no longer ask for a confirmation; buttons, and links that name deleting, paying or removing access, still do.
+- The side panel asks the service worker for the request credential once for requests made together instead of once per request. The value stays in panel memory for 300 ms and is dropped on any failure and before a renewal after a 401.
+- The front tab is re-read only when it navigates, finishes loading or another tab comes forward, not on every title or icon change of any tab.
 
 ### Fixed
 

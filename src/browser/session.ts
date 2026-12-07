@@ -35,7 +35,7 @@ import { ADVANCED_BUILD } from '@/shared/build-profile';
 import { activeProfile, loadSettings, type Profile } from '@/shared/settings';
 import { createCdpAdapter } from './adapters/cdp';
 import { ApprovalBroker } from './approvals';
-import { chromeBrowserApi } from './chrome-api';
+import { chromeBrowserApi, focusChromeTab } from './chrome-api';
 import { cloudRelayApi } from './cloud-relay';
 import { CommandRunner } from './command-runner';
 import { EngineRouter } from './engine-router';
@@ -318,7 +318,7 @@ export class BrowserSession {
     const tab = s.tabs.markClosed(tabId);
     if (!tab) return;
     s.runner.cancelWhere((command) => tabOf(command.params) === tab.handle, 'tab_closed');
-    s.panel.tabMeta.delete(tab.handle);
+    s.panel.forgetTab(tab.handle);
     void s.router.forget(tabId);
     s.persistTabs();
     if (tab.shared) void s.shares.end(tab.grantId);
@@ -420,6 +420,18 @@ export class BrowserSession {
           if (!s.grants.live.get(request.grantId)?.tab) return { ok: false, code: 'not_found' };
           await s.shares.end(request.grantId);
           return { ok: true };
+        case 'browser.tab.focus': {
+          // Only a tab an agent controls right now; the panel cannot use this to reach any other tab.
+          const tab = s.tabs.byTabId(request.tabId);
+          if (!tab) return { ok: false, code: 'not_found' };
+          await (s.deps.focusTab ?? focusChromeTab)(tab.tabId);
+          return { ok: true };
+        }
+        case 'browser.handoff.done':
+          if (!s.panel.finishHandoff(request.id)) return { ok: false, code: 'not_found' };
+          // Doing the step in the agent's tab paused control (takeover); "done" hands it back.
+          if (s.control.state === 'paused' && s.control.pauseReason === 'takeover') await s.control.set('active');
+          return { ok: true };
         case 'browser.advanced':
           if (!s.router.advancedAvailable) return { ok: false, code: 'unsupported_capability' };
           await s.cdp.set({ enabled: request.enabled, fallback: request.fallback });
@@ -450,6 +462,8 @@ export class BrowserSession {
           return { ok: true };
         case 'browser.grant.create':
           return await s.grants.create(transport, request);
+        case 'browser.grant.extend':
+          return await s.grants.extend(transport, request.grantId);
         case 'browser.grant.revoke':
           await transport.request('browser.grant.revoke', { grant_id: request.grantId });
           s.grants.drop(request.grantId);

@@ -4,9 +4,9 @@
  * page content: the current action, the tabs, a short timeline of finished actions.
  */
 import type { Activity } from '../executor';
-import { BROWSER_PORT, type PanelState } from '../panel-state';
+import { BROWSER_PORT, HANDOFF_REASONS, type HandoffReason, type PanelState } from '../panel-state';
 import { grantExpired } from '../policy';
-import type { BrowserCommand, BrowserErrorCode } from '../protocol';
+import { ACTION_CLASS, type BrowserCommand, type BrowserErrorCode } from '../protocol';
 import { prefersVietnamese, TabMarker, type ActionApi } from '../tab-marker';
 import { chromePresenceApi, type PresenceTab, TabPresence } from '../tab-presence';
 import { hostOf, type PanelPort, type SessionContext } from './context';
@@ -32,6 +32,8 @@ export class PanelProjector {
   /** Per owned tab: the agent and site of its last command, for the panel's tab list. */
   readonly tabMeta = new Map<string, { agentName: string; domain: string }>();
   private timeline: PanelState['timeline'] = [];
+  /** Per owned tab: the step its agent could not do and left to the person. */
+  private readonly handoffs = new Map<string, { id: string; agentName: string; domain: string; reason: HandoffReason }>();
   private readonly marker: TabMarker | null;
   private readonly presence: TabPresence | null;
 
@@ -70,6 +72,13 @@ export class PanelProjector {
   onFinished(command: BrowserCommand, outcome: { ok: true } | { ok: false; code: BrowserErrorCode }): void {
     const activity = this.ended.get(command.command_id);
     this.ended.delete(command.command_id);
+    const handle = activity?.tab;
+    if (handle) {
+      const reason = outcome.ok ? undefined : HANDOFF_REASONS.find((code) => code === (outcome.code as string));
+      if (reason) this.handoffs.set(handle, { id: command.command_id, agentName: activity.agentName, domain: activity.domain, reason });
+      // The agent acted in the tab again: the step is behind it.
+      else if (outcome.ok && ACTION_CLASS[command.action] === 'interact') this.handoffs.delete(handle);
+    }
     this.timeline = [
       {
         id: command.command_id,
@@ -85,14 +94,29 @@ export class PanelProjector {
     this.broadcast();
   }
 
+  /** The agent no longer has this tab: nothing about it stays on screen. */
+  forgetTab(handle: string): void {
+    this.tabMeta.delete(handle);
+    this.handoffs.delete(handle);
+  }
+
+  /** The person finished the step. */
+  finishHandoff(id: string): boolean {
+    for (const [handle, handoff] of this.handoffs) {
+      if (handoff.id !== id) continue;
+      this.handoffs.delete(handle);
+      this.broadcast();
+      return true;
+    }
+    return false;
+  }
+
   onPageLoaded(tabId: number): void {
     this.presence?.onPageLoaded(tabId);
   }
 
   state(): PanelState {
     const { relay, grants, control, cdp, router, tabs } = this.s;
-    const activity = [...this.activities.values()].at(-1);
-    const activityGrant = activity ? grants.live.get(activity.grantId) : undefined;
     return {
       mode: this.s.mode,
       kind: this.s.kind,
@@ -102,16 +126,20 @@ export class PanelProjector {
       grants: [...grants.live.values()],
       control: control.state,
       ...(control.state === 'paused' && control.pauseReason ? { pauseReason: control.pauseReason } : {}),
-      activity: activity
-        ? {
-            agentName: activity.agentName,
-            channel: activity.channel,
-            domain: activity.domain,
-            action: activity.action,
-            origins: activityGrant ? [...activityGrant.origins] : [],
-            expiresAt: activityGrant?.expires_at ?? null,
-          }
-        : null,
+      activities: [...this.activities.values()].map((activity) => {
+        const grant = grants.live.get(activity.grantId);
+        const tab = activity.tab ? tabs.get(activity.tab) : undefined;
+        return {
+          id: activity.commandId,
+          agentName: activity.agentName,
+          channel: activity.channel,
+          domain: activity.domain,
+          action: activity.action,
+          tabId: tab && !tab.closed ? tab.tabId : null,
+          origins: grant ? [...grant.origins] : [],
+          expiresAt: grant?.expires_at ?? null,
+        };
+      }),
       advanced: {
         available: router.advancedAvailable,
         enabled: cdp.prefs.enabled,
@@ -124,6 +152,7 @@ export class PanelProjector {
         .filter((tab) => !tab.shared)
         .map((tab) => ({
           handle: tab.handle,
+          tabId: tab.tabId,
           agentName: this.tabMeta.get(tab.handle)?.agentName ?? '',
           domain: this.tabMeta.get(tab.handle)?.domain ?? '',
           expiresAt: grants.live.get(tab.grantId)?.expires_at ?? null,
@@ -139,6 +168,10 @@ export class PanelProjector {
           expiresAt: grants.live.get(tab.grantId)?.expires_at ?? null,
         })),
       timeline: this.timeline.map((entry) => ({ ...entry })),
+      handoffs: [...this.handoffs].flatMap(([handle, handoff]) => {
+        const tab = tabs.get(handle);
+        return tab && !tab.closed ? [{ ...handoff, tabId: tab.tabId }] : [];
+      }),
       approvals: this.s.approvals.pending,
     };
   }
@@ -176,6 +209,7 @@ export class PanelProjector {
     this.activities.clear();
     this.ended.clear();
     this.tabMeta.clear();
+    this.handoffs.clear();
     this.timeline = [];
   }
 }

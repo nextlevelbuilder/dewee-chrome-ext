@@ -4,10 +4,12 @@
  * Default: `storage.session` (memory-backed, cleared when the browser closes, readable only by
  * extension pages and the service worker). With the profile's opt-in "remember on this device",
  * the record goes to `storage.local` instead; the UI discloses that trade-off. Never `sync`.
- * Clearing always removes the record from both areas so a logout cannot leave a copy behind.
+ * Clearing always removes the record from both areas so a logout cannot leave a copy behind, and
+ * takes the profile's unsent chat drafts with it.
  */
 import { browser } from 'wxt/browser';
 import { z } from 'zod';
+import { clearProfileDrafts } from '@/chat/composer-drafts';
 
 const apiKeyCredential = z.object({ kind: z.literal('api_key'), apiKey: z.string().min(1) });
 const oauthCredential = z.object({
@@ -48,5 +50,5 @@ export async function writeCredential(profileId: string, credential: Credential,
 
 export async function clearCredential(profileId: string): Promise<void> {
   const key = credentialKey(profileId);
-  await Promise.all([browser.storage.session.remove(key), browser.storage.local.remove(key)]);
+  await Promise.all([browser.storage.session.remove(key), browser.storage.local.remove(key), clearProfileDrafts(profileId)]);
 }

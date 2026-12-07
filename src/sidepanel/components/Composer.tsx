@@ -1,7 +1,9 @@
 /** Message composer. Enter sends, Shift+Enter adds a line, Escape stops a running reply. */
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { DRAFT_MAX_CHARS } from '@/chat/composer-drafts';
 import { useI18n } from '@/shared/i18n';
 import { IconArrowUp, IconStop } from '@/shared/icons';
+import { useComposerDraft } from '../use-composer-draft';
 
 /** Tallest the box grows before it scrolls, in pixels. */
 const MAX_HEIGHT = 200;
@@ -16,14 +18,20 @@ export const Composer = forwardRef<
     draft?: { id: string; text: string } | null;
     /** Called once the draft is in the box, so a remounted composer does not add it again. */
     onDraftTaken?(id: string): void;
+    /** Where the unsent text is kept for this conversation; absent keeps it in memory only. */
+    draftKey?: string;
+    /** The key this conversation had as a new chat: text typed under it stays in the box when the session key arrives. */
+    draftContinuesFrom?: string;
     /** False when the send was refused locally and nothing left; the text is then kept. */
     onSend(text: string): boolean | void;
     onStop(): void;
+    /** Quick actions shown above the box (for example sharing the front tab). */
+    tools?: React.ReactNode;
   }
 >(
-  function Composer({ agentName, busy, disabled, draft, onDraftTaken, onSend, onStop }, ref) {
+  function Composer({ agentName, busy, disabled, draft, onDraftTaken, draftKey, draftContinuesFrom, onSend, onStop, tools }, ref) {
     const { t } = useI18n();
-    const [text, setText] = useState('');
+    const { text, setText, clear } = useComposerDraft(draftKey, draftContinuesFrom);
     // A new draft goes above whatever is already typed, so nothing the person wrote is lost.
     const [draftId, setDraftId] = useState<string>();
     if (draft && draft.id !== draftId) {
@@ -69,7 +77,7 @@ export const Composer = forwardRef<
       const value = text.trim();
       if (!value || busy || disabled) return;
       if (onSend(value) === false) return;
-      setText('');
+      clear();
     }
 
     return (
@@ -80,12 +88,13 @@ export const Composer = forwardRef<
           submit();
         }}
       >
+        {tools}
         <div className="composer-box">
           <textarea
             ref={inputRef}
             className="composer-input"
             rows={1}
-            maxLength={32_000}
+            maxLength={DRAFT_MAX_CHARS}
             value={text}
             disabled={disabled}
             placeholder={t('chat.placeholder', { agent: agentName })}
