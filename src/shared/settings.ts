@@ -5,6 +5,7 @@
  */
 import { browser } from 'wxt/browser';
 import { z } from 'zod';
+import { HIGHLIGHT_MS_DEFAULT, HIGHLIGHT_MS_MAX, HIGHLIGHT_MS_MIN, INDICATOR_MODES } from '@/browser/indicator/overlay-view';
 import { ASK_BUTTON_POSITIONS } from '@/protocol/ask-selection';
 import { QUICK_ACTION_LIMITS } from '@/protocol/quick-action-limits';
 import { customActionSchema, type CustomAction } from '@/protocol/quick-actions';
@@ -84,8 +85,32 @@ const settingsSchema = z.object({
       pageContext: z.boolean().default(false),
       /** Origins whose pages may always be attached while `pageContext` is on; any other page is asked about. */
       pageContextSites: z.array(z.string().max(300)).max(200).catch([]).default([]),
+      /**
+       * The indicator inside a tab an agent controls. `minimal`: the frame, the state and the kind of
+       * action, with no added delay. `watch`: also names the target, holds its highlight for
+       * `browserHighlightMs` before the agent acts, and shows the agent pointer.
+       */
+      browserIndicator: z.enum(INDICATOR_MODES).catch('minimal').default('minimal'),
+      /** Watch mode: show the illustrative agent pointer moving to the target. */
+      browserAgentCursor: z.boolean().catch(true).default(true),
+      /** Watch mode: how long the target stays highlighted before a click or typing, in milliseconds. */
+      browserHighlightMs: z.number().int().min(HIGHLIGHT_MS_MIN).max(HIGHLIGHT_MS_MAX).catch(HIGHLIGHT_MS_DEFAULT).default(HIGHLIGHT_MS_DEFAULT),
     })
-    .default({ theme: 'system', locale: 'auto', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false, pageContext: false, pageContextSites: [] }),
+    .default({
+      theme: 'system',
+      locale: 'auto',
+      showReasoning: false,
+      showToolDetails: false,
+      askOnSelection: false,
+      connectedBrowser: false,
+      askButtonPosition: 'auto',
+      askInEditable: false,
+      pageContext: false,
+      pageContextSites: [],
+      browserIndicator: 'minimal',
+      browserAgentCursor: true,
+      browserHighlightMs: HIGHLIGHT_MS_DEFAULT,
+    }),
   quickActions: storedQuickActions,
 });
 export type Settings = z.infer<typeof settingsSchema>;

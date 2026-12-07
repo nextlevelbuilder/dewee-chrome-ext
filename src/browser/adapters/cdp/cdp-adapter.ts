@@ -25,6 +25,7 @@
  *   driven, and only counts as part of the granted page when a key has no visible focus to go to
  *   (see `holdsNoUnseenFocus`).
  */
+import type { Box } from '../../indicator/overlay-view';
 import { TYPED_VALUE_MAX } from '../../limits';
 import type { PressKey } from '../../protocol';
 import { urlOrigin } from '../../policy';
@@ -311,7 +312,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       case 'highlight': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         await this.highlight(tabId, target);
-        return { ok: true, op: 'highlight' };
+        const box = await this.box(tabId, target);
+        return { ok: true, op: 'highlight', ...(box ? { box } : {}) };
       }
       case 'click': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
@@ -482,6 +484,24 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       backendNodeId: target.backend,
       highlightConfig: { showInfo: false, contentColor: { r: 124, g: 58, b: 237, a: 0.15 }, borderColor: { r: 124, g: 58, b: 237, a: 0.9 } },
     });
+  }
+
+  /** Where the element is in the viewport, for the indicator's pointer; undefined when it has no box. */
+  private async box(tabId: number, target: RefTarget): Promise<Box | undefined> {
+    let quads: number[][];
+    try {
+      ({ quads } = await this.send<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: target.backend }));
+    } catch (error) {
+      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
+      return undefined;
+    }
+    const quad = quads.find((q) => q.length >= 8);
+    if (!quad) return undefined;
+    const xs = [quad[0], quad[2], quad[4], quad[6]] as number[];
+    const ys = [quad[1], quad[3], quad[5], quad[7]] as number[];
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
   }
 
   /** A trusted click at the element's centre, after the hit test there. */

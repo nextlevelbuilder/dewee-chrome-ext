@@ -11,6 +11,7 @@
  * is in the grant and Chrome could read its tree here (in-process frames). Out-of-process frames
  * are left out, like cross-origin frames in Standard.
  */
+import { OVERLAY_HOST_ID } from '../../indicator/overlay-view';
 import { isEditableField, isSensitiveField, isTextEntryField, type FieldAttributes } from '../../sensitive';
 import { collectFieldHints, markSecretEditables } from './field-hints';
 
@@ -235,6 +236,9 @@ export function formatOutline(input: OutlineInput): { text: string; title: strin
     };
     const role = roleOf(node);
     const info = node.backendDOMNodeId === undefined ? undefined : input.dom.get(node.backendDOMNodeId);
+    // The extension's own indicator (its status, Pause and Stop) is for the person: the accessibility
+    // tree sees into its closed shadow root, so it is left out here.
+    if (info?.attrs.get('id') === OVERLAY_HOST_ID && info.frame === input.mainFrame) return;
     // Before anything else, ignored or not: nothing below a secret field is read, whatever role Chrome
     // gives it (the accessibility tree lists a field's text as its children).
     if (info !== undefined && isSensitiveNode(info, collapse(node.name?.value))) {

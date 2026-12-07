@@ -500,3 +500,43 @@ describe('findText', () => {
     expect(pageRun({ op: 'findText', origins: origins(), text: 'Order placed' })).toEqual({ ok: true, op: 'findText', found: false });
   });
 });
+
+describe('highlight', () => {
+  const OUTLINE = 'div[aria-hidden="true"][style*="pointer-events"]';
+  const highlight = (ref: string, ms?: number) => pageRun({ op: 'highlight', origins: origins(), generation: 1, ref, ...(ms === undefined ? {} : { ms }) });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('answers with the box of the element in the viewport, and reads nothing else', () => {
+    const ref = refOf(snapshot(), 'Sign in');
+    expect(highlight(ref)).toEqual({ ok: true, op: 'highlight', box: { x: 0, y: 0, width: 100, height: 20 } });
+    expect(document.querySelectorAll(OUTLINE)).toHaveLength(1);
+  });
+
+  it('keeps the outline for the time asked, within the limit for an outline that waits for the person', () => {
+    vi.useFakeTimers();
+    const ref = refOf(snapshot(), 'Sign in');
+    highlight(ref, 1200);
+    vi.advanceTimersByTime(1100);
+    expect(document.querySelectorAll(OUTLINE)).toHaveLength(1);
+    vi.advanceTimersByTime(400);
+    expect(document.querySelectorAll(OUTLINE)).toHaveLength(0);
+
+    // Without a time it is the short flash of a click.
+    highlight(ref);
+    vi.advanceTimersByTime(1000);
+    expect(document.querySelectorAll(OUTLINE)).toHaveLength(0);
+
+    // A time from the caller can never pin an outline to the page.
+    highlight(ref, 10 * 60_000);
+    vi.advanceTimersByTime(15_500);
+    expect(document.querySelectorAll(OUTLINE)).toHaveLength(0);
+  });
+
+  it('refuses a ref of an older snapshot', () => {
+    const ref = refOf(snapshot(), 'Sign in');
+    expect(pageRun({ op: 'highlight', origins: origins(), generation: 2, ref, ms: 600 })).toMatchObject({ ok: false, code: 'stale_ref' });
+  });
+});

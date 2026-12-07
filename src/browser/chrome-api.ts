@@ -41,13 +41,14 @@ const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'clickOrDe
 /**
  * Calls a bundled page script in the tab's top frame, in Chrome's default ISOLATED world (never
  * `world: "MAIN"`, never `chrome.debugger`). The script file is loaded the first time a document
- * is asked for it; a document that already has it answers in one call.
+ * is asked for it; a document that already has it answers in one call. With `load` false a document
+ * without the script is left without it, and the answer is the "missing" one.
  */
-async function callRuntime(tabId: number, name: RuntimeName, request: DriverRequest): Promise<unknown> {
+export async function callRuntime(tabId: number, name: RuntimeName, request: unknown, load = true): Promise<unknown> {
   const target = { tabId, frameIds: [0] };
   const call = async () => (await chrome.scripting.executeScript({ target, func: dispatchRuntime, args: [RUNTIME_SLOT, name, request] }))[0]?.result;
   const first = await call();
-  if (!isRuntimeMissing(first)) return first;
+  if (!isRuntimeMissing(first) || !load) return first;
   await chrome.scripting.executeScript({ target, files: [RUNTIME_FILES[name]] });
   return call();
 }

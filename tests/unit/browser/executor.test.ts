@@ -1,6 +1,6 @@
 import { ApprovalBroker } from '@/browser/approvals';
 import type { BrowserApi, TabInfo } from '@/browser/chrome-api';
-import { Executor, type ExecutionContext } from '@/browser/executor';
+import { Executor, type ExecutionContext, type IndicatorHooks } from '@/browser/executor';
 import { isHighRiskTarget, LocalGuard, type ControlState } from '@/browser/policy';
 import type { DriverRequest, DriverResponse } from '@/browser/adapters/page-driver';
 import { actionParamsSchemas, actionResultSchemas, type BrowserCommand, type Grant } from '@/browser/protocol';
@@ -22,7 +22,7 @@ function pendingId(approvals: ApprovalBroker): string {
   return first.id;
 }
 
-function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean; fence?: () => Promise<void> } = {}) {
+function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean; fence?: () => Promise<void>; indicator?: IndicatorHooks } = {}) {
   const browserTabs = new Map<number, FakeTab>();
   let nextTabId = 100;
   const pageCalls: DriverRequest[] = [];
@@ -109,6 +109,8 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     now: () => NOW,
   });
   const activities: string[] = [];
+  /** What the indicator was given to name, in order. */
+  const targets: (string | undefined)[] = [];
   const executor = new Executor({
     api,
     tabs,
@@ -120,7 +122,11 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     screenshots: () => options.screenshots ?? false,
     relayContract: () => options.relayContract ?? 1,
     webmcp: () => options.webmcp ?? false,
-    onActivity: (activity, running) => activities.push(`${running ? 'start' : 'end'}:${activity.action}`),
+    indicator: options.indicator,
+    onActivity: (activity, running) => {
+      activities.push(`${running ? 'start' : 'end'}:${activity.action}`);
+      if (running) targets.push(activity.target);
+    },
     onTabsChanged: () => undefined,
     now: () => NOW,
     sleep: async (ms, signal) => {
@@ -158,6 +164,7 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     tabStatus,
     listening: (tabId: number) => statusListeners.get(tabId)?.size ?? 0,
     activities,
+    targets,
     ownTab,
     run,
     setControl: (state: ControlState) => (control = state),
@@ -1058,5 +1065,119 @@ describe('Executor: relay contract 2', () => {
       const result = await t.run(cmd).promise;
       expect(actionResultSchemas[cmd.action].safeParse(result), cmd.action).toMatchObject({ success: true });
     }
+  });
+});
+
+describe('Executor and the in-page indicator', () => {
+  const BOX = { x: 10, y: 20, width: 80, height: 24 };
+  function watching(highlightMs: number | null = 600) {
+    const points: unknown[] = [];
+    const conceals: string[] = [];
+    const hooks: IndicatorHooks = {
+      watch: () => (highlightMs === null ? null : { highlightMs }),
+      point: (tabId, box, ms, cursor) => void points.push({ tabId, box, ms, cursor }),
+      conceal: async (tabId, on) => void conceals.push(`${tabId}:${on}`),
+    };
+    return { hooks, points, conceals };
+  }
+  const page = (request: DriverRequest): DriverResponse => {
+    if (request.op === 'describe') return { ok: true, op: 'describe', role: 'button', name: 'Next', sensitive: false, editable: false };
+    if (request.op === 'highlight') return { ok: true, op: 'highlight', box: BOX };
+    return { ok: true, op: request.op } as DriverResponse;
+  };
+
+  it('adds no page call, no wait and no target name in Minimal mode', async () => {
+    const w = watching(null);
+    const t = setup({ indicator: w.hooks });
+    t.ownTab();
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).resolves.toMatchObject({ tab: 't1' });
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'clickOrDescribe']);
+    expect(t.sleeps).toEqual([60]);
+    expect(w.points).toEqual([]);
+    expect(t.targets.every((target) => target === undefined)).toBe(true);
+  });
+
+  it('names, outlines and points at the target, then waits, before a click in Watch mode', async () => {
+    const w = watching(800);
+    const t = setup({ indicator: w.hooks, page });
+    t.ownTab();
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart' });
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'describe', 'highlight', 'clickOrDescribe']);
+    // The outline outlasts the wait, so it is still there when the click lands.
+    expect(t.pageCalls.find((call) => call.op === 'highlight')).toMatchObject({ ref: 'e1', generation: 1, ms: 1200 });
+    expect(w.points).toEqual([{ tabId: 7, box: BOX, ms: 800, cursor: true }]);
+    expect(t.sleeps).toEqual([800, 60]);
+    expect(t.targets).toContain('Next');
+    expect(t.clicks()).toBe(1);
+  });
+
+  it('shows the field, never the text, before typing in Watch mode', async () => {
+    const w = watching();
+    const t = setup({ indicator: w.hooks, page: (request) => (request.op === 'describe' ? { ok: true, op: 'describe', role: 'textbox', name: 'Search', sensitive: false, editable: true } : page(request)) });
+    t.ownTab();
+    await expect(t.run(command('type', { tab: 't1', ref: 'e1', generation: 1, text: 'my secret words' })).promise).resolves.toMatchObject({ tab: 't1' });
+    // The field was already looked up for the type checks: it is not looked up again.
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'describe', 'highlight', 'type']);
+    expect(t.targets).toContain('Search');
+    expect(JSON.stringify(t.targets)).not.toContain('secret');
+    expect(JSON.stringify(w.points)).not.toContain('secret');
+    expect(t.sleeps).toEqual([600]);
+  });
+
+  it('never names a sensitive field and draws no pointer over it', async () => {
+    const w = watching();
+    const t = setup({ indicator: w.hooks, page: (request) => (request.op === 'describe' ? { ok: true, op: 'describe', role: 'textbox', name: 'Card number', sensitive: true, editable: true } : page(request)) });
+    t.ownTab();
+    await t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise.catch(() => undefined);
+    expect(t.targets.every((target) => target === undefined)).toBe(true);
+    // The status still moves out of the field's way.
+    expect(w.points).toEqual([{ tabId: 7, box: BOX, ms: 600, cursor: false }]);
+  });
+
+  it('lets the click run and report its own result when the illustration fails', async () => {
+    const w = watching();
+    const failing = setup({ indicator: w.hooks, page: (request) => (request.op === 'highlight' ? { ok: false, code: 'stale_ref' } : page(request)) });
+    failing.ownTab();
+    await expect(failing.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).resolves.toMatchObject({ tab: 't1' });
+    expect(failing.clicks()).toBe(1);
+    expect(w.points).toEqual([]);
+    // Nothing to look at: no wait either.
+    expect(failing.sleeps).toEqual([60]);
+
+    const gone = setup({ indicator: w.hooks, page: (request) => (request.op === 'describe' || request.op === 'click' ? { ok: false, code: 'stale_ref' } : page(request)) });
+    gone.ownTab();
+    await expect(gone.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(opsOf(gone.pageCalls)).toEqual(['watch', 'describe', 'clickOrDescribe']);
+  });
+
+  it('does not click when the person pauses during the wait', async () => {
+    const w = watching();
+    const t = setup({ indicator: w.hooks, page, sleep: async (ms) => void (ms === 600 && t.setControl('paused')) });
+    t.ownTab();
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).rejects.toMatchObject({ code: 'device_paused' });
+    expect(t.clicks()).toBe(0);
+    expect(opsOf(t.pageCalls)).not.toContain('clickOrDescribe');
+  });
+
+  it('takes the indicator off the page for a screenshot and puts it back, also when the screenshot fails', async () => {
+    const w = watching();
+    const order: string[] = [];
+    const t = setup({ screenshots: true, indicator: { ...w.hooks, conceal: async (tabId, on) => void order.push(`conceal:${tabId}:${on}`) }, page: (request) => {
+      order.push(request.op);
+      return request.op === 'screenshot' ? { ok: true, op: 'screenshot', data: '/9j/AAAA' } : page(request);
+    } });
+    t.ownTab();
+    await expect(t.run(command('screenshot', { tab: 't1' })).promise).resolves.toMatchObject({ data_base64: '/9j/AAAA' });
+    expect(order).toEqual(['conceal:7:true', 'screenshot', 'conceal:7:false']);
+
+    const failing = setup({ screenshots: true, indicator: w.hooks, page: () => ({ ok: false, code: 'debugger_unavailable' }) });
+    failing.ownTab();
+    await expect(failing.run(command('screenshot', { tab: 't1' })).promise).rejects.toMatchObject({ code: 'debugger_unavailable' });
+    expect(w.conceals).toEqual(['7:true', '7:false']);
+
+    // An indicator that cannot be reached does not stop the screenshot.
+    const broken = setup({ screenshots: true, indicator: { ...w.hooks, conceal: async () => Promise.reject(new Error('no tab')) } });
+    broken.ownTab();
+    await expect(broken.run(command('screenshot', { tab: 't1' })).promise).resolves.toMatchObject({ mime: 'image/jpeg' });
   });
 });

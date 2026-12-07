@@ -1,9 +1,9 @@
 /**
  * What the person sees of the session: the `PanelState` pushed to every open side panel, and the
- * toolbar badge, tab group and in-page frame on tabs an agent controls. It holds no secret and no
+ * toolbar badge, tab group and in-page indicator on tabs an agent controls. It holds no secret and no
  * page content: the current action, the tabs, a short timeline of finished actions.
  */
-import type { Activity } from '../executor';
+import type { Activity, IndicatorHooks } from '../executor';
 import { BROWSER_PORT, HANDOFF_REASONS, type HandoffReason, type PanelState } from '../panel-state';
 import { grantExpired } from '../policy';
 import { ACTION_CLASS, type BrowserCommand, type BrowserErrorCode } from '../protocol';
@@ -115,6 +115,13 @@ export class PanelProjector {
     this.presence?.onPageLoaded(tabId);
   }
 
+  /** What running a command needs of the in-page indicator (Watch mode, hiding it for a screenshot). */
+  readonly indicator: IndicatorHooks = {
+    watch: () => (this.presence && this.s.indicator.mode === 'watch' ? { highlightMs: this.s.indicator.highlightMs } : null),
+    point: (tabId, box, ms, cursor) => this.presence?.point(tabId, box, ms, cursor),
+    conceal: (tabId, on) => this.presence?.conceal(tabId, on) ?? Promise.resolve(),
+  };
+
   state(): PanelState {
     const { relay, grants, control, cdp, router, tabs } = this.s;
     return {
@@ -176,7 +183,9 @@ export class PanelProjector {
     };
   }
 
+  /** Something the person sees changed: every open side panel and every in-page indicator follows. */
   broadcast(): void {
+    this.markTabs();
     for (const port of this.ports) this.post(port);
   }
 
@@ -188,20 +197,24 @@ export class PanelProjector {
     }
   }
 
-  /** The toolbar badge on every tab an agent controls under a live grant. */
+  /** The toolbar badge, the tab group and the in-page indicator on every tab an agent controls under a live grant. */
   markTabs(): void {
     const now = this.s.now();
     const marked = new Map<number, string>();
     const present = new Map<number, PresenceTab>();
+    const running = new Map<string, Activity>();
+    for (const activity of this.activities.values()) if (activity.tab) running.set(activity.tab, activity);
     for (const tab of this.s.tabs.all()) {
       const grant = this.s.grants.live.get(tab.grantId);
       if (!grant || grantExpired(grant, now)) continue;
       const agentName = this.tabMeta.get(tab.handle)?.agentName ?? '';
+      const activity = running.get(tab.handle);
       marked.set(tab.tabId, agentName);
-      present.set(tab.tabId, { agentName, shared: Boolean(tab.shared) });
+      present.set(tab.tabId, { agentName, shared: Boolean(tab.shared), origins: [...grant.origins], ...(activity ? { action: { name: activity.action, target: activity.target } } : {}) });
     }
     this.marker?.sync(marked);
-    this.presence?.sync(present);
+    const { control } = this.s;
+    this.presence?.sync(present, { control: control.state, takeover: control.state === 'paused' && control.pauseReason === 'takeover', prefs: this.s.indicator });
   }
 
   /** Nothing of the stopped profile stays on screen. */

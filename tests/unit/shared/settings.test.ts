@@ -47,15 +47,26 @@ describe('loadSettings and saveSettings', () => {
   it('round-trips a saved value', async () => {
     const settings: Settings = {
       ...withProfiles([cloud, gateway], 'p_gw'),
-      prefs: { theme: 'dark', locale: 'vi', showReasoning: true, showToolDetails: false, askOnSelection: true, connectedBrowser: true, askButtonPosition: 'auto', askInEditable: true, pageContext: true, pageContextSites: ['https://docs.example'] },
+      prefs: { theme: 'dark', locale: 'vi', showReasoning: true, showToolDetails: false, askOnSelection: true, connectedBrowser: true, askButtonPosition: 'auto', askInEditable: true, pageContext: true, pageContextSites: ['https://docs.example'], browserIndicator: 'watch', browserAgentCursor: false, browserHighlightMs: 800 },
     };
     await saveSettings(settings);
     expect(await loadSettings()).toEqual(settings);
   });
 
+  it('falls back to the Minimal indicator and the default highlight time for a stored value it does not know', async () => {
+    await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { prefs: { theme: 'dark', browserIndicator: 'cinema', browserAgentCursor: 'yes', browserHighlightMs: 60_000 } } });
+    expect((await loadSettings()).prefs).toMatchObject({ theme: 'dark', browserIndicator: 'minimal', browserAgentCursor: true, browserHighlightMs: 600 });
+    for (const browserHighlightMs of [0, 299, 1501, 650.5, '800']) {
+      await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { prefs: { browserIndicator: 'watch', browserHighlightMs } } });
+      expect((await loadSettings()).prefs).toMatchObject({ browserIndicator: 'watch', browserHighlightMs: 600 });
+    }
+    await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { prefs: { browserIndicator: 'watch', browserAgentCursor: false, browserHighlightMs: 1500 } } });
+    expect((await loadSettings()).prefs).toMatchObject({ browserIndicator: 'watch', browserAgentCursor: false, browserHighlightMs: 1500 });
+  });
+
   it('keeps stored theme and language and turns the display options off when an older value lacks them', async () => {
     await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { prefs: { theme: 'dark', locale: 'vi' } } });
-    expect((await loadSettings()).prefs).toEqual({ theme: 'dark', locale: 'vi', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false, pageContext: false, pageContextSites: [] });
+    expect((await loadSettings()).prefs).toEqual({ theme: 'dark', locale: 'vi', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false, pageContext: false, pageContextSites: [], browserIndicator: 'minimal', browserAgentCursor: true, browserHighlightMs: 600 });
   });
 
   it('defaults a profile without the remember flag to false', async () => {
