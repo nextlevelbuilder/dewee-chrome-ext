@@ -166,7 +166,7 @@ test('selected text gets a split pill; an action streams into an in-page popover
   expect(pill.text).toContain('Ask Dewee');
   // Nothing was sent anywhere for showing the pill or opening the menu.
   await shadow.press('dewee-ask', 'More actions');
-  await expect.poll(() => shadow.count('dewee-ask-menu')).toBe(1);
+  await expect.poll(async () => (await shadow.view('dewee-ask-menu')).text).toContain('Memorize');
   const menu = await shadow.view('dewee-ask-menu');
   expect(menu.mode).toBe('closed');
   for (const name of ['Slop Detect', 'Translate', 'Explain', 'Memorize']) expect(menu.text).toContain(name);
@@ -266,7 +266,7 @@ test('right-clicking a post opens the menu on it; Slop Detect pins a badge that 
   await page.locator('#post h2').click({ button: 'right' });
   await page.keyboard.press('Escape');
   await toPageTab(serviceWorker, { type: 'ask.openAtContextTarget' });
-  await expect.poll(() => shadow.count('dewee-ask-menu')).toBe(1);
+  await expect.poll(async () => (await shadow.view('dewee-ask-menu')).text).toContain('Media (1)');
   const menu = await shadow.view('dewee-ask-menu');
   // The whole post is the target, shown in words and framed on the page, with a way to widen or narrow it.
   expect(menu.text).toMatch(/article · \d+ characters/);
@@ -293,12 +293,18 @@ test('right-clicking a post opens the menu on it; Slop Detect pins a badge that 
   expect(await page.evaluate(() => document.getElementById('post')!.outerHTML)).toBe(before);
 
   // The badge follows its post when the page scrolls, and leaves when asked.
-  await page.evaluate(() => {
-    document.body.style.minHeight = '3000px';
-    window.scrollTo(0, 30);
-  });
-  await page.waitForTimeout(200);
-  expect(await shadow.count('dewee-ask-badge')).toBe(1);
+  const gap = async () => {
+    const chip = await shadow.box('dewee-ask-badge', 'chip');
+    const postBox = (await page.locator('#post').boundingBox())!;
+    return { chipY: Math.round(chip.y), dx: Math.round(chip.x - postBox.x), dy: Math.round(chip.y - postBox.y) };
+  };
+  await page.evaluate(() => (document.body.style.minHeight = '3000px'));
+  const at = await gap();
+  await page.mouse.wheel(0, 30);
+  await expect.poll(async () => (await gap()).chipY).toBe(at.chipY - 30);
+  const moved = await gap();
+  expect({ dx: moved.dx, dy: moved.dy }).toEqual({ dx: at.dx, dy: at.dy });
+  expect(await page.evaluate(() => document.getElementById('post')!.outerHTML)).toBe(before);
   await shadow.press('dewee-ask-badge', 'Remove');
   await expect.poll(() => shadow.count('dewee-ask-badge')).toBe(0);
 });

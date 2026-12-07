@@ -92,6 +92,16 @@ export class ClosedShadow {
     };
   }
 
+  /** Where the first element with this class inside `tag` is drawn, in viewport pixels. */
+  async box(tag: string, className: string, index = 0): Promise<{ x: number; y: number }> {
+    const root = (await this.hosts(tag))[index]?.shadowRoots?.[0];
+    let match: DomNode | undefined;
+    if (root) walk(root, (node) => (match ??= hasClass(node, className) ? node : undefined));
+    if (!match) throw new Error(`no .${className} in <${tag}>`);
+    const { model } = await this.cdp.send('DOM.getBoxModel', { nodeId: match.nodeId });
+    return { x: model.border[0]!, y: model.border[1]! };
+  }
+
   /** Presses, with the real mouse, the first visible button in `tag` whose label or text is `name`. */
   async press(tag: string, name: string, index = 0): Promise<void> {
     const root = (await this.hosts(tag))[index]?.shadowRoots?.[0];

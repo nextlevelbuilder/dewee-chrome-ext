@@ -131,6 +131,13 @@ describe('verdict badge', () => {
     expect([...card(root).querySelectorAll('li span')].map((el) => el.textContent)).toEqual(['high', 'mid', 'low', 'unanswered']);
   });
 
+  it('keeps a matched condition above an unmatched one whatever their percentages', () => {
+    const { badge, root } = attach(post('a', new DOMRect(0, 0, 400, 200)));
+    const rule = (id: string, probabilityPercent: number | null, matched: boolean) => ({ id, text: id, weight: 'medium' as const, probabilityPercent, matched });
+    badge.verdict(verdict({ breakdown: [rule('unmatched-80', 80, false), rule('unanswered', null, false), rule('matched-60', 60, true), rule('matched-90', 90, true)] }));
+    expect([...card(root).querySelectorAll('li span')].map((el) => el.textContent)).toEqual(['matched-90', 'matched-60', 'unmatched-80', 'unanswered']);
+  });
+
   it('continues in the side panel or runs again from the breakdown, and is removed on a press', () => {
     const { badge, root } = attach(post('a', new DOMRect(0, 0, 400, 200)));
     badge.verdict(verdict());

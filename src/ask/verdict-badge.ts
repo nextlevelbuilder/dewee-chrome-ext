@@ -183,7 +183,7 @@ export function attachBadge(doc: Document, anchor: Element | Rect, options: Badg
       card.append(h(doc, 'div', 'muted', `${strings.confidence}: ${Math.round(result.confidence * 100)}% · ${fill(strings.rules, { a: result.answeredRules, b: result.totalRules })}`));
       const rules = h(doc, 'ul');
       // The conditions that matched most strongly come first; one the model did not answer goes last.
-      const ordered = [...result.breakdown].sort((x, y) => (y.probabilityPercent ?? -1) - (x.probabilityPercent ?? -1));
+      const ordered = [...result.breakdown].sort((x, y) => Number(y.matched) - Number(x.matched) || (y.probabilityPercent ?? -1) - (x.probabilityPercent ?? -1));
       for (const rule of ordered) {
         const item = h(doc, 'li');
         const line = h(doc, 'div', 'row rule');
