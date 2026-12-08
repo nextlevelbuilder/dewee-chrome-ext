@@ -3,6 +3,7 @@ import { CDP_METHODS, CdpClient, type DebuggerApi } from '@/browser/adapters/cdp
 import type { AXNode, DomNode } from '@/browser/adapters/cdp/cdp-outline';
 import type { ImageCodec } from '@/browser/adapters/cdp/screenshot';
 import type { DriverRequest } from '@/browser/adapters/page-driver';
+import { OVERLAY_HOST_ID } from '@/browser/indicator/overlay-view';
 import { ORIGIN } from './fixtures';
 
 const SECRET = 'hunter2-cdp-secret';
@@ -33,7 +34,12 @@ interface PageState {
   offscreen: Set<number>;
   /** Backend ids that are not rendered: Chrome cannot compute their quads. */
   unrendered: Set<number>;
+  /** The id of an element under <html> shaped like the extension's indicator (nodes 90 to 94), or null for none. */
+  indicator: string | null;
 }
+
+/** The indicator's status line and buttons, as its closed shadow root shows them to Chrome. */
+const INDICATOR_TEXT = ['Dewee · AI is controlling this tab', 'Researcher · Active', 'Pause', 'Stop'];
 
 /** A page as Chrome describes it: navigation, main content with look-alike row buttons and a form, a footer and a dialog. */
 function describe_(state: PageState) {
@@ -61,6 +67,8 @@ function describe_(state: PageState) {
           el(60, 'FOOTER', [], [el(61, 'A', ['href', 'https://legal.example.test/terms'])]),
           ...(state.dialog ? [el(70, 'DIV', ['role', 'dialog', 'aria-label', 'Remove invoice?'], [el(71, 'BUTTON'), el(72, 'BUTTON')])] : []),
         ]),
+        // The indicator mounts its host on <html>, with everything else in a closed shadow root.
+        ...(state.indicator === null ? [] : [{ ...el(90, 'DIV', ['id', state.indicator]), shadowRoots: [{ nodeId: 91, backendNodeId: 91, nodeType: 11, nodeName: '#document-fragment', children: [el(92, 'DIV'), el(93, 'BUTTON'), el(94, 'BUTTON')] }] }]),
       ]),
     ],
   };
@@ -73,7 +81,7 @@ function describe_(state: PageState) {
     ax(`${id + 3}`, 'button', '', id + 3),
   ];
   const nodes: AXNode[] = [
-    ax('1', 'RootWebArea', 'Invoices', 1, ['10', '20', '60', ...(state.dialog ? ['70'] : [])]),
+    ax('1', 'RootWebArea', 'Invoices', 1, ['10', '20', '60', ...(state.dialog ? ['70'] : []), ...(state.indicator === null ? [] : ['90'])]),
     ax('10', 'navigation', 'Primary', 10, ['11', '12']),
     ax('11', 'link', 'Home', 11),
     ax('12', 'link', 'Reset password', 12),
@@ -90,6 +98,9 @@ function describe_(state: PageState) {
     ax('60', 'contentinfo', '', 60, ['61']),
     ax('61', 'link', 'Terms', 61),
     ...(state.dialog ? [ax('70', 'dialog', 'Remove invoice?', 70, ['71', '72'], { properties: [prop('modal', true)] }), ax('71', 'button', 'Remove', 71), ax('72', 'button', 'Cancel', 72, [], { properties: [prop('disabled', true)] })] : []),
+    ...(state.indicator === null
+      ? []
+      : [ax('90', 'generic', '', 90, ['92', '93', '94']), ax('92', 'status', `${INDICATOR_TEXT[0]} ${INDICATOR_TEXT[1]}`, 92), ax('93', 'button', 'Pause', 93), ax('94', 'button', 'Stop', 94)]),
   ];
   const parents = new Map<string, string>();
   for (const node of nodes) for (const child of node.childIds ?? []) parents.set(child, node.nodeId);
@@ -97,7 +108,7 @@ function describe_(state: PageState) {
 }
 
 function setup(initial: Partial<PageState> = {}) {
-  const state: PageState = { dialog: true, email: 'ada@example.test', menu: false, paragraphs: 30, offscreen: new Set([60, 61]), unrendered: new Set(), ...initial };
+  const state: PageState = { dialog: true, email: 'ada@example.test', menu: false, paragraphs: 30, offscreen: new Set([60, 61]), unrendered: new Set(), indicator: null, ...initial };
   let url = `${ORIGIN}/invoices`;
   const sent: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const reply = (method: string, params: Record<string, unknown> = {}): unknown => {
@@ -363,5 +374,57 @@ describe('CdpAdapter: locate (recipe steps)', () => {
     expect(t.methods()).not.toContain('Accessibility.getFullAXTree');
     await locate(t, { role: 'link', name: 'Home' });
     for (const method of t.methods()) expect(CDP_METHODS).toContain(method);
+  });
+});
+
+describe('CdpAdapter: the in-page indicator under relay contract 2', () => {
+  const MODES = ['interactive', 'full', 'read', 'outline', 'delta'] as const;
+  const locate = (t: ReturnType<typeof setup>, locator: Extract<DriverRequest, { op: 'locateControl' }>['locator']) => t.adapter.run(1, { op: 'locateControl', origins: [ORIGIN], generation: 1, locator });
+  const leaksNone = (wire: string) => {
+    for (const own of INDICATOR_TEXT) expect(wire).not.toContain(own);
+  };
+
+  it('leaves the indicator out of every snapshot mode, so the agent can neither read nor press it', async () => {
+    for (const mode of MODES) {
+      const plain = await setup().snap({ mode });
+      const shown = await setup({ indicator: OVERLAY_HOST_ID }).snap({ mode });
+      expect(shown.text, mode).toBe(plain.text);
+      leaksNone(shown.text);
+    }
+  });
+
+  it('does not report the indicator appearing as a change of the page', async () => {
+    const t = setup();
+    await t.snap({ mode: 'delta' });
+    t.state.indicator = OVERLAY_HOST_ID;
+    await expect(t.snap({ mode: 'delta' })).resolves.toMatchObject({ mode: 'delta', text: '(no changes)' });
+  });
+
+  it('gives a recipe locator no ref for the indicator, and no candidate from it', async () => {
+    const t = setup({ indicator: OVERLAY_HOST_ID });
+    for (const name of ['Stop', 'Pause']) {
+      const result = await locate(t, { role: 'button', name, exact: true });
+      expect(result).toMatchObject({ ok: true, op: 'locateControl', found: false, drift: 'not_found' });
+      leaksNone(JSON.stringify(result));
+    }
+    const status = await locate(t, { role: 'status', name: 'Dewee' });
+    expect(status).toMatchObject({ ok: true, found: false });
+    leaksNone(JSON.stringify(status));
+  });
+
+  it('leaves the indicator out of a structured observation', async () => {
+    const t = setup({ indicator: OVERLAY_HOST_ID });
+    const observed = await t.adapter.run(1, { op: 'observe', origins: [ORIGIN], generation: 1, maxElements: 100 });
+    expect(observed).toMatchObject({ ok: true });
+    leaksNone(JSON.stringify(observed));
+  });
+
+  it('still reads and locates a page element that only looks like it', async () => {
+    // Same shape, another id: this is the page's own content.
+    const t = setup({ indicator: 'presence' });
+    const { text } = await t.snap();
+    expect(text).toMatch(/\[e\d+\] button "Pause"/);
+    expect(text).toMatch(/\[e\d+\] button "Stop"/);
+    await expect(locate(t, { role: 'button', name: 'Stop', exact: true })).resolves.toMatchObject({ ok: true, found: true, ref: refOf(text, 'button "Stop"') });
   });
 });

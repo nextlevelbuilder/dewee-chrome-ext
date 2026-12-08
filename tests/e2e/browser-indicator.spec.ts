@@ -303,4 +303,37 @@ test.describe('Advanced build', () => {
     expect(await click.outcome).toMatchObject({ ok: true });
     await expect(page.locator('#status')).toHaveText('Clicked next');
   });
+
+  test('relay contract 2 snapshots and recipe locators never reach the indicator either', async ({ serviceWorker, openPanel }) => {
+    // This test needs a Gateway that negotiates relay contract 2 and recipes.
+    await relay.stop();
+    relay = new BrowserRelay({ relayContract: 2, recipeContract: true });
+    await relay.start();
+    ({ connectBrowser, run, openSite } = connectedBrowser(relay, () => siteOrigin));
+
+    const panel = await connectBrowser(serviceWorker, openPanel);
+    const enable = panel.getByRole('dialog', { name: 'Browser control' }).getByRole('checkbox', { name: /Let agents use Chrome’s debugger/ });
+    await enable.click();
+    await expect(enable).toBeChecked();
+    await expect.poll(() => relay.capabilities.at(-1)).toEqual(['standard', 'advanced']);
+    expect(relay.attaches.at(-1)).toMatchObject({ relay_contract: 2, recipe_contract: 1 });
+
+    await openSite();
+    await expect.poll(async () => (await inspect(serviceWorker))?.state).toBe('active');
+    const own = ['AI is controlling', 'Pause', 'Stop', 'Dewee ·', AGENT.name];
+    for (const mode of ['interactive', 'full']) {
+      const snap = await run('snapshot', { tab: 't1', mode, max_chars: 60_000 });
+      expect(snap, mode).toMatchObject({ ok: true, result: { mode } });
+      const { text } = snap.result as { text: string };
+      expect(text).toMatch(/\[e\d+\] button "Next"/);
+      for (const word of own) expect(text, mode).not.toContain(word);
+    }
+
+    // A read-only recipe that names the indicator's Stop finds nothing to press, and control stays on.
+    const located = await run('recipe_run', { tab: 't1', recipe_id: 'rcp_e2e', recipe_version: 1, origin: siteOrigin, name: 'Press Stop', steps: [{ action: 'extract', locator: { role: 'button', name: 'Stop', exact: true } }], params: {} });
+    expect(located).toMatchObject({ ok: true, result: { status: 'drift', completed_count: 0, drift: { step_index: 0, reason: 'not_found', role: 'button' } } });
+    // The report may repeat the locator it was given ("Stop"), but nothing the indicator itself shows.
+    for (const word of own.filter((word) => word !== 'Stop')) expect(JSON.stringify(located)).not.toContain(word);
+    expect((await inspect(serviceWorker))?.state).toBe('active');
+  });
 });
