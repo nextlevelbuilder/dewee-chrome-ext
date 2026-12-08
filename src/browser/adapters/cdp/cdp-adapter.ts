@@ -397,7 +397,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         const { described, dom, index } = await this.describe(tabId, target);
         // Refused before the person is asked: approving it would not make the new tab the agent's.
-        if (clickOpensNewContext(indexActivationView(index), target.backend)) return fail('origin_not_granted');
+        if (clickOpensNewContext(await this.activation(tabId, request.origins, index), target.backend)) return fail('origin_not_granted');
         // An element the document no longer lists cannot be judged: the person is asked.
         if (dom === undefined || isHighRiskTarget(riskRole(dom.tag, dom.attrs.get('href'), described.role), described.name)) {
           // Not clicked: outlined while the person decides (a page the outline fails on is still described).
@@ -406,7 +406,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
           });
           return { ok: true, op: 'clickOrDescribe', needApproval: true, ...described };
         }
-        await this.click(tabId, target);
+        await this.click(tabId, target, request.origins);
         return { ok: true, op: 'clickOrDescribe', needApproval: false, ...described };
       }
       case 'highlight': {
@@ -418,7 +418,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       case 'click': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         await this.axNode(tabId, target);
-        await this.click(tabId, target);
+        await this.click(tabId, target, request.origins);
         return { ok: true, op: 'click' };
       }
       case 'hover': {
@@ -445,7 +445,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         if (dom === undefined || isSensitiveNode(dom, nameOf(ax))) return fail('sensitive_field');
         if (!isEditableNode(dom)) return fail('element_not_interactable');
         // Enter would submit into a new tab or window: refused before anything is typed.
-        if (request.submit && submitOpensNewContext(indexActivationView(index), target.backend)) return fail('origin_not_granted');
+        if (request.submit && submitOpensNewContext(await this.activation(tabId, request.origins, index), target.backend)) return fail('origin_not_granted');
         await this.reachable(tabId, target);
         // Focusing a field in a same-site frame moves focus out of the top document; the input
         // watcher must not take that for the person stepping into the frame.
@@ -472,7 +472,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         if (request.key === 'Enter' && focused !== undefined) {
           // Enter activates a focused link or button and submits the form of any focused control but
           // a text area; with Shift it does so into a new window.
-          if (enterOpensNewContext(indexActivationView(await this.document(tabId, frames.main)), focused, modifiers.includes('Shift'))) return fail('origin_not_granted');
+          const view = indexActivationView(await this.document(tabId, frames.main), { origins: request.origins, frameOrigins: frames.origins });
+          if (enterOpensNewContext(view, focused, modifiers.includes('Shift'))) return fail('origin_not_granted');
         }
         if (isSelectAll(request.key, modifiers)) {
           // Select all only in a field the agent may type into, through the editing command (the
@@ -661,15 +662,15 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    * pointer arrives and again after, since a hover style can put something else under it. Every
    * event goes to the exact point that was hit-tested.
    */
-  private async click(tabId: number, target: RefTarget): Promise<void> {
+  private async click(tabId: number, target: RefTarget, origins: readonly string[]): Promise<void> {
     const point = await this.reachable(tabId, target);
-    if (await this.pressOpens(tabId, point.hit, target.backend)) throw new CdpFailure('origin_not_granted', false);
+    if (await this.pressOpens(tabId, point.hit, target.backend, origins)) throw new CdpFailure('origin_not_granted', false);
     await this.hideHighlight(tabId);
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
     const hit = await this.hitAt(tabId, point.at);
     if (hit === undefined) throw new CdpFailure('element_not_visible', false);
     if (hit !== point.hit) {
-      if (await this.pressOpens(tabId, hit, target.backend)) throw new CdpFailure('origin_not_granted', false);
+      if (await this.pressOpens(tabId, hit, target.backend, origins)) throw new CdpFailure('origin_not_granted', false);
       const dom = await this.document(tabId, (await this.frames(tabId)).main);
       if (hit !== target.backend && !this.covers(dom, hit, target.backend)) throw await this.blocked(tabId, dom, hit, target.backend);
     }
@@ -680,13 +681,19 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
 
   /**
    * A press on `hit` (for the ref `ref`), wherever its release lands, would open a new tab or window,
-   * which the navigation fence cannot hold (new-context.ts), or would go into a frame whose document
-   * was never read, so nothing could tell.
+   * which the navigation fence cannot hold, or follow a link that pings outside the grant
+   * (new-context.ts), or would go into a frame whose document was never read, so nothing could tell.
    */
-  private async pressOpens(tabId: number, hit: number, ref: number): Promise<boolean> {
+  private async pressOpens(tabId: number, hit: number, ref: number, origins: readonly string[]): Promise<boolean> {
     const frames = await this.frames(tabId);
     const index = await this.document(tabId, frames.main);
-    return pressEntersUnreadDocument(index, hit, ref) || pressOpensNewContext(indexActivationView(index), hit);
+    return pressEntersUnreadDocument(index, hit, ref) || pressOpensNewContext(indexActivationView(index, { origins, frameOrigins: frames.origins }), hit);
+  }
+
+  /** The activation decision's view of a document index, with the grant and the origin of each frame now. */
+  private async activation(tabId: number, origins: readonly string[], index: Map<number, DomInfo>) {
+    const frames = await this.frames(tabId);
+    return indexActivationView(index, { origins, frameOrigins: frames.origins });
   }
 
   /**
@@ -695,7 +702,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    */
   private inForm(index: Map<number, DomInfo>, backend: number): boolean {
     if (index.get(backend)?.attrs.has('form')) return true;
-    if (indexActivationView(index).parserFormOwners(backend).length > 0) return true;
+    if (indexActivationView(index, { origins: [], frameOrigins: new Map() }).parserFormOwners(backend).length > 0) return true;
     for (let node = index.get(backend)?.parent, depth = 0; node !== undefined && depth < 512; node = index.get(node)?.parent, depth += 1) {
       if (index.get(node)?.tag === 'FORM') return true;
     }
@@ -1188,7 +1195,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       // Opening is a click on the dropdown: where every choice here waits for the person, so does that.
       if (request.confirm === true && request.approved === undefined) return { ok: true, op: 'select', needApproval: true };
       // Closed: open it the way a person does, then give its options a moment to appear.
-      await this.click(tabId, target);
+      await this.click(tabId, target, request.origins);
       for (const until = this.now() + OPTIONS_WAIT_MS; ; ) {
         options = await look();
         if (pickOption(options, request) || this.now() >= until) break;
@@ -1201,7 +1208,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     const value = cut(option.label, SELECT_VALUE_MAX);
     // Not pressed: the person is asked about the label the option really carries.
     if (choiceNeedsApproval(option.label, value, request)) return { ok: true, op: 'select', needApproval: true, label: value, ...(opened ? { opened } : {}) };
-    await this.click(tabId, { backend: option.backend, frame: target.frame });
+    await this.click(tabId, { backend: option.backend, frame: target.frame }, request.origins);
     return { ok: true, op: 'select', value };
   }
 
@@ -1234,7 +1241,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     const waits = choiceNeedsApproval(option.label, value, request);
     if (dom.attrs.has('multiple') || Number(dom.attrs.get('size') ?? 0) > 1) {
       if (waits) return { ok: true, op: 'select', needApproval: true, label: value };
-      await this.click(tabId, { backend: option.backend, frame: target.frame });
+      await this.click(tabId, { backend: option.backend, frame: target.frame }, request.origins);
       return { ok: true, op: 'select', value };
     }
     const chosen = async (): Promise<string | undefined> => {

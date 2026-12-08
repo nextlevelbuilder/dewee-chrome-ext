@@ -65,7 +65,7 @@ export async function expectOffGrantNavigationBlocked({ run, relay, site, siteOr
 
   // The rules name only the agent's tabs and let them load the granted origin and nothing else.
   const rules = await sessionRules();
-  expect(rules.find((rule) => rule.action.type === 'block')?.condition).toMatchObject({ resourceTypes: ['main_frame', 'sub_frame'] });
+  expect(rules.find((rule) => rule.action.type === 'block')?.condition).toMatchObject({ resourceTypes: ['main_frame', 'sub_frame', 'ping'] });
   expect(rules.find((rule) => rule.action.type === 'block')?.condition.tabIds).toHaveLength(4);
   expect(rules.filter((rule) => rule.action.type === 'allow').map((rule) => rule.condition.urlFilter)).toEqual([`|${siteOrigin}/`]);
 

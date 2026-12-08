@@ -2169,6 +2169,46 @@ describe('CdpAdapter: activations that would open a new tab or window', () => {
     expect(framed.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
   });
 
+  it('refuses a link aimed at a frame by a name it cannot prove: another origin, or a frame Chrome returned no document for', async () => {
+    // A frame of another origin (in process, as a same-site frame is) can rename itself behind its attribute.
+    const cross = setup({ hit: (target) => (target === 7 ? 41 : target), extra: [{ url: 'https://partner.example.test/offer', attrs: ['name', 'partner'] }] });
+    linkInside(cross, ['href', '/coupons', 'target', 'partner']);
+    await snapshot(cross);
+    await expect(cross.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(cross.inputs()).toEqual([]);
+
+    const remote = setup({ hit: (target) => (target === 7 ? 41 : target), innerOutOfProcess: true });
+    linkInside(remote, ['href', '/coupons', 'target', 'coupons']);
+    const dom = remote.page.dom;
+    remote.page.dom = () => {
+      const root = dom();
+      const frame = root.children?.[0]?.children?.[0]?.children?.find((n) => n.backendNodeId === 8);
+      if (frame) frame.attributes = [...(frame.attributes ?? []), 'name', 'coupons'];
+      return root;
+    };
+    await snapshot(remote);
+    await expect(remote.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(remote.inputs()).toEqual([]);
+  });
+
+  it('refuses a link whose ping names a URL outside the grant, before any input; a ping on the grant clicks', async () => {
+    const out = setup({ hit: (target) => (target === 7 ? 41 : target) });
+    linkInside(out, ['href', '/next', 'ping', `${ORIGIN}/track ${ADS}/collect?d=1`]);
+    await snapshot(out);
+    await expect(out.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    await expect(out.adapter.run(1, { op: 'clickOrDescribe', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(out.inputs()).toEqual([]);
+
+    // A relative ping is resolved against the base URL Chrome reports for the document.
+    const own = setup({ hit: (target) => (target === 7 ? 41 : target) });
+    linkInside(own, ['href', '/next', 'ping', '/track']);
+    const dom = own.page.dom;
+    own.page.dom = () => ({ ...dom(), baseURL: `${ORIGIN}/cart` });
+    await snapshot(own);
+    await expect(own.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+    expect(own.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+  });
+
   it('refuses typing with submit into a form that opens a new tab, before anything is typed; typing alone goes on', async () => {
     const t = setup();
     inForm(t, ['target', '_blank']);

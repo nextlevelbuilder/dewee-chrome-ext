@@ -4,13 +4,25 @@
  * Like the page script's view it is fail-closed: every `<base target>` and every submitter of a
  * form in the frame's document, shadow trees included, is offered to the decision.
  *
- * Frames are known here by their `name` attribute only (nothing is evaluated in the page), so a
- * target names a frame of this tab when an `<iframe>`/`<frame>` of the acting document, or of a
- * document below it that the index holds, carries it. A target naming anything else (a sibling or
- * parent frame, an out-of-process frame) counts as a new window and is refused.
+ * Frames are known here by their `name` attribute only (nothing is evaluated in the page), and a
+ * frame of another origin can rename itself (`window.name`) whatever its attribute says. So a target
+ * names a frame of this tab only when an `<iframe>`/`<frame>` carries it whose document the index
+ * holds (an in-process frame) and whose origin is the acting document's, in the acting document or
+ * in a same-origin document below it: what the page script, which can only ask a same-origin frame
+ * its name, would also see. A target naming anything else (a sibling or parent frame, a frame of
+ * another origin, an out-of-process frame, a blank or `srcdoc` frame with no origin of its own in the
+ * frame tree) counts as a new window and is refused.
  */
-import type { ActivationView } from '../../new-context';
+import { pingOutside, type ActivationView } from '../../new-context';
 import type { DomInfo } from './cdp-outline';
+
+/** What the decision needs beyond the document: the grant and where each frame is. */
+export interface ActivationScope {
+  /** The origins of the grant, for the URLs of a link's `ping`. */
+  origins: readonly string[];
+  /** The origin of each frame of the tab's frame tree, by frame id; null when it has none of its own. */
+  frameOrigins: ReadonlyMap<string, string | null>;
+}
 
 const FORM_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OUTPUT', 'FIELDSET', 'OBJECT']);
 const LABELABLE = new Set(['BUTTON', 'INPUT', 'METER', 'OUTPUT', 'PROGRESS', 'SELECT', 'TEXTAREA']);
@@ -29,7 +41,7 @@ function labelable(node: DomInfo | undefined): boolean {
   return node.tag !== 'INPUT' || (node.attrs.get('type') ?? '').toLowerCase() !== 'hidden';
 }
 
-export function indexActivationView(index: ReadonlyMap<number, DomInfo>): ActivationView<number> {
+export function indexActivationView(index: ReadonlyMap<number, DomInfo>, scope: ActivationScope): ActivationView<number> {
   const info = (node: number) => index.get(node);
   /** The root of the node's tree: the shadow root it is in, or the document of its frame. */
   const rootOf = (node: number): number => {
@@ -109,20 +121,34 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
     }
     return forms;
   };
-  /** The frame of the node's document and every frame below it whose document the index holds. */
-  const framesFrom = (node: number): Set<string> => {
+  /** A frame owner whose document the index holds and whose frame shows exactly this origin. */
+  const sameOriginOwner = (owner: DomInfo, origin: string): boolean =>
+    (owner.tag === 'IFRAME' || owner.tag === 'FRAME') && owner.contentIndexed === true && owner.childFrame !== undefined && scope.frameOrigins.get(owner.childFrame) === origin;
+  /**
+   * The frame of the node's document and every frame below it, through same-origin frames only,
+   * with that origin. Empty when the node's frame has no origin of its own in the frame tree.
+   */
+  const framesFrom = (node: number): { frames: Set<string>; origin: string | null } => {
     const start = info(node)?.frame;
-    const frames = new Set<string>(start === undefined ? [] : [start]);
-    for (let grew = frames.size > 0; grew; ) {
+    const origin = start === undefined ? null : (scope.frameOrigins.get(start) ?? null);
+    if (start === undefined || origin === null) return { frames: new Set(), origin: null };
+    const frames = new Set<string>([start]);
+    for (let grew = true; grew; ) {
       grew = false;
       for (const candidate of index.values()) {
-        if (candidate.childFrame !== undefined && frames.has(candidate.frame) && !frames.has(candidate.childFrame)) {
-          frames.add(candidate.childFrame);
+        if (frames.has(candidate.frame) && sameOriginOwner(candidate, origin) && !frames.has(candidate.childFrame as string)) {
+          frames.add(candidate.childFrame as string);
           grew = true;
         }
       }
     }
-    return frames;
+    return { frames, origin };
+  };
+  /** The base URL of the document of the node's frame (shadow trees resolve against it too). */
+  const baseOf = (node: number): string | undefined => {
+    const frame = info(node)?.frame;
+    for (const candidate of index.values()) if (candidate.tag === DOCUMENT && candidate.frame === frame) return candidate.baseUrl;
+    return undefined;
   };
   const view: ActivationView<number> = {
     tag: (node) => info(node)?.tag ?? '',
@@ -180,10 +206,14 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
     },
     // Only an element that holds a frame (an SVG-namespaced `iframe`, say, holds none), in the
     // acting node's document or below it: a sibling frame a sandboxed document names is a new window.
+    // The frame must be same-origin with the acting document, so its `name` attribute is that origin's
+    // own markup and no other origin's script can have renamed the frame behind it.
     hasFrame: (node, name) => {
-      const frames = framesFrom(node);
-      return [...index.values()].some((owner) => (owner.tag === 'IFRAME' || owner.tag === 'FRAME') && owner.childFrame !== undefined && frames.has(owner.frame) && owner.attrs.get('name') === name);
+      const { frames, origin } = framesFrom(node);
+      if (origin === null) return false;
+      return [...index.values()].some((owner) => frames.has(owner.frame) && sameOriginOwner(owner, origin) && owner.attrs.get('name') === name);
     },
+    pingLeavesGrant: (link) => pingOutside(info(link)?.attrs.get('ping') ?? null, baseOf(link), scope.origins),
     documentElements: (node) => {
       const frame = info(node)?.frame;
       if (frame === undefined) return [];
