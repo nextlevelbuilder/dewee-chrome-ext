@@ -7,7 +7,8 @@
  * By default it behaves like a Gateway in service today: relay contract 1, which refuses an
  * attach that carries the `relay_contract` field in the Gateway's own words. With
  * `{ relayContract: 2 }` it accepts the field, as a Gateway with relay contract 2 will. The same
- * for `visual_contract`: refused unless `{ visualContract: true }`.
+ * for `visual_contract`: refused unless `{ visualContract: true }`. Action checks (`qgp_contract`)
+ * are refused the same way unless `{ qgpContract: 1 }` is given.
  *
  * The WebSocket side is a minimal RFC 6455 server (text frames, ping/pong, close), written here so
  * the test needs no extra dependency. It is not a general-purpose implementation.
@@ -46,6 +47,8 @@ export interface CommandOutcome {
   ok: boolean;
   result?: Record<string, unknown>;
   error?: { code: string; message: string };
+  /** The action-check report, when the command asked for checks. */
+  qgp?: Record<string, unknown>;
 }
 
 interface Connection {
@@ -130,7 +133,7 @@ export class BrowserRelay {
   private server: Server | null = null;
   origin = '';
 
-  constructor(private readonly options: { relayContract?: 1 | 2; visualContract?: boolean } = {}) {}
+  constructor(private readonly options: { relayContract?: 1 | 2; visualContract?: boolean; qgpContract?: 1 } = {}) {}
 
   async start(): Promise<void> {
     const server = createServer((req, res) => this.http(req, res));
@@ -148,9 +151,9 @@ export class BrowserRelay {
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
-  /** The attached device connection, once the extension enrolled or attached. */
+  /** The attached device connection, once the extension enrolled or attached: the newest one, since a renewed socket can attach before the old one is seen closing. */
   get attached(): Connection | undefined {
-    return [...this.connections].find((c) => c.ready && c.deviceId);
+    return [...this.connections].findLast((c) => c.ready && c.deviceId);
   }
 
   activeGrant(): Grant | undefined {
@@ -158,7 +161,7 @@ export class BrowserRelay {
   }
 
   /** Sends a `browser.command` like the Gateway would after its own grant check. */
-  command(action: string, params: Record<string, unknown>, options: { deadlineMs?: number; agentId?: string; grantId?: string } = {}): { commandId: string; outcome: Promise<CommandOutcome> } {
+  command(action: string, params: Record<string, unknown>, options: { deadlineMs?: number; agentId?: string; grantId?: string; qgp?: unknown } = {}): { commandId: string; outcome: Promise<CommandOutcome> } {
     const connection = this.attached;
     const grantId = options.grantId ?? this.activeGrant()?.grant_id;
     if (!connection?.deviceId || !grantId) throw new Error('no attached device or grant');
@@ -181,6 +184,7 @@ export class BrowserRelay {
         params,
         class: interact ? 'interact' : 'read',
         deadline: new Date(Date.now() + (options.deadlineMs ?? 30_000)).toISOString(),
+        ...(options.qgp !== undefined ? { qgp: options.qgp } : {}),
       },
     });
     return { commandId, outcome };
@@ -298,6 +302,7 @@ export class BrowserRelay {
       this.attaches.push(params);
       if ('relay_contract' in params && (this.options.relayContract ?? 1) < 2) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "relay_contract"');
       if ('visual_contract' in params && !this.options.visualContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "visual_contract"');
+      if ('qgp_contract' in params && !this.options.qgpContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "qgp_contract"');
     }
     if ((method === 'browser.device.enroll' || method === 'browser.device.attach') && Array.isArray(params.capabilities)) this.capabilities.push(params.capabilities.map(String));
     switch (method) {
@@ -312,7 +317,7 @@ export class BrowserRelay {
         if (!device || device.revoked_at) return fail('NOT_FOUND', 'unknown device');
         device.online = true;
         connection.deviceId = deviceId;
-        return ok({ device_id: deviceId, grants: this.grantsFor(deviceId), ...('relay_contract' in params ? { relay_contract: 2 } : {}) });
+        return ok({ device_id: deviceId, grants: this.grantsFor(deviceId), ...('relay_contract' in params ? { relay_contract: 2 } : {}), ...('qgp_contract' in params ? { qgp_contract: 1 } : {}) });
       }
       case 'browser.device.heartbeat':
         return this.devices.has(deviceId) ? ok({}) : fail('NOT_FOUND', 'unknown device');
@@ -517,6 +522,36 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   </form>
   <iframe title="Preview frame" name="sink" width="400" height="120"></iframe>
 </body></html>`;
+  // `/checks` is a page whose buttons end in different ways, for action checks: one saves at once,
+  // one saves after a moment like a single-page app, one fails to save and says so, one only prints
+  // "Saved" and changes nothing, one does nothing at all, one removes an element, and a link goes
+  // to another page.
+  const checks = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E Checks</title></head>
+<body>
+  <h1>Order 4821</h1>
+  <form aria-label="Order" onsubmit="return false">
+    <label for="memo">Memo</label> <input id="memo" autocomplete="off">
+    <label for="pin">Password</label> <input id="pin" type="password" value="pin-e2e-secret">
+    <button type="button" onclick="markSaved(this)">Save order</button>
+    <button type="button" onclick="setTimeout(() => markSaved(this), 700)">Save order slowly</button>
+    <button type="button" onclick="document.getElementById('status').textContent = 'Could not save'">Save draft</button>
+    <button type="button" onclick="document.getElementById('status').textContent = 'Saved'">Pretend to save</button>
+    <button type="button">Do nothing</button>
+    <button type="button" onclick="document.getElementById('notice').remove()">Hide notice</button>
+    <button type="button" id="notice">Dismissable notice</button>
+  </form>
+  <a href="/checks/done">Finish order</a>
+  <p id="status">Ready</p>
+  <script>
+    // A real save: the button it came from is used up and the page says so.
+    function markSaved(button) {
+      button.disabled = true;
+      document.getElementById('status').textContent = 'Saved';
+    }
+  </script>
+</body></html>`;
+  const checksDone = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>E2E Done</title></head><body><h1>Order sent</h1></body></html>`;
   let port = 0;
   const collected: string[] = [];
   const server = createServer((req, res) => {
@@ -538,6 +573,8 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
     if (req.url === '/blank-editor') return void html(blankEditor);
     if (req.url === '/slow') return void html(slow);
     if (req.url === '/app') return void html(app(port));
+    if (req.url === '/checks' || req.url?.startsWith('/checks?')) return void html(checks);
+    if (req.url === '/checks/done') return void html(checksDone);
     html(page);
   });
   // Loopback only; Chrome tries 127.0.0.1 for `localhost` when ::1 refuses, so the cross-site frame loads too.

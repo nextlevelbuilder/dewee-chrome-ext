@@ -18,6 +18,9 @@
 import { CommandError, type ExecutionContext } from './executor';
 import { RelayError } from './transport';
 import { ACTION_CLASS, actionResultSchemas, parseCommand, type BrowserCommand, type BrowserErrorCode, type MethodParams } from './protocol';
+import { explainQgp, parseQgp, qgpReportSchema, splitQgp, type QgpReport } from './qgp/contract';
+import { narrowForCommand, type QgpPolicy } from './qgp/policy';
+import { failureReport } from './qgp/verifier';
 
 export const MAX_IN_FLIGHT = 8;
 /** Longest a single command may run here, whatever deadline it carries (also keeps `setTimeout` in range). */
@@ -34,7 +37,12 @@ export interface RunnerDeps {
    * A command that ran here ended (for the side panel's timeline): its outcome only, no page data.
    * A command refused or cancelled before it ran (including while its ack was pending) is not shown.
    */
-  onFinished?(command: BrowserCommand, outcome: { ok: true } | { ok: false; code: BrowserErrorCode }): void;
+  onFinished?(command: BrowserCommand, outcome: { ok: true } | { ok: false; code: BrowserErrorCode }, report?: QgpReport): void;
+  /**
+   * The person's action-check policy, when this connection negotiated QGP and they have it on;
+   * null otherwise. A command that carries `qgp` is then refused whole, before its ack.
+   */
+  qgp?(): QgpPolicy | null;
   now?(): number;
 }
 
@@ -56,6 +64,7 @@ const MESSAGES: Partial<Record<BrowserErrorCode, string>> = {
   busy: 'Too many commands are running on this device',
   permission_denied: 'The command is for another device',
   internal: 'The command failed in the extension',
+  unsupported_capability: 'This connection did not negotiate action checks (qgp_contract)',
 };
 
 export class CommandRunner {
@@ -73,7 +82,9 @@ export class CommandRunner {
 
   /** Handles one `browser.command` payload; resolves when its result was sent (or could not be). */
   async handle(payload: unknown): Promise<void> {
-    const parsed = parseCommand(payload);
+    // The `qgp` field rides beside the relay envelope, which is validated exactly as before.
+    const split = splitQgp(payload);
+    const parsed = parseCommand(split.payload);
     if (!parsed.ok) {
       if (parsed.commandId && this.remember(parsed.commandId)) await this.fail(parsed.commandId, 'invalid_params');
       return;
@@ -87,6 +98,15 @@ export class CommandRunner {
 
     const controller = new AbortController();
     const context: ExecutionContext = { sideEffect: false };
+    if (split.qgp !== undefined) {
+      // Never half-served: without the negotiated contract, or with a check this extension does
+      // not know, the command does not run at all (no ack, no input).
+      const policy = this.deps.qgp?.() ?? null;
+      if (!policy) return this.fail(command.command_id, 'unsupported_capability');
+      const asked = parseQgp(command.action, split.qgp);
+      if (!asked.ok) return this.fail(command.command_id, 'invalid_params', new CommandError('invalid_params', explainQgp(asked.rejection, asked.issues)));
+      context.qgp = { request: asked.request, policy: asked.request.use === 'visual' ? policy : narrowForCommand(policy, asked.request.verify) };
+    }
     this.running.set(command.command_id, { command, controller, context });
     const timer = setTimeout(() => controller.abort(new CommandError('timeout')), Math.min(deadline - this.now(), MAX_COMMAND_MS));
     try {
@@ -105,12 +125,15 @@ export class CommandRunner {
       // A result that cannot be reported (say, a page url over the limit) after an interaction does
       // not undo it: the action may have run, so the agent must not simply repeat it.
       if (!checked.success) throw new CommandError(ACTION_CLASS[command.action] === 'interact' || context.sideEffect ? 'outcome_unknown' : 'internal');
-      this.deps.onFinished?.(command, { ok: true });
-      await this.deps.result({ command_id: command.command_id, ok: true, result: checked.data as Record<string, unknown> }).catch(() => undefined);
+      // The report goes beside the result: the action ran, and what the checks found is said apart from that.
+      const report = this.checked(context.qgp?.report);
+      this.deps.onFinished?.(command, { ok: true }, report);
+      await this.deps.result({ command_id: command.command_id, ok: true, result: checked.data as Record<string, unknown>, ...(report ? { qgp: report } : {}) }).catch(() => undefined);
     } catch (error) {
       const code = this.codeFor(error, controller.signal, context);
-      this.deps.onFinished?.(command, { ok: false, code });
-      await this.fail(command.command_id, code, error);
+      const report = this.checked(context.qgp ? failureReport(command, context.qgp, code, this.now()) : undefined);
+      this.deps.onFinished?.(command, { ok: false, code }, report);
+      await this.fail(command.command_id, code, error, report);
     } finally {
       clearTimeout(timer);
       this.running.delete(command.command_id);
@@ -162,11 +185,16 @@ export class CommandRunner {
     return error instanceof CommandError ? error.code : 'internal';
   }
 
-  private async fail(commandId: string, code: BrowserErrorCode, error?: unknown): Promise<void> {
+  /** A report is sent only in the contract's own shape; it holds reason codes, never page content. */
+  private checked(report: QgpReport | undefined): QgpReport | undefined {
+    return report && qgpReportSchema.safeParse(report).success ? report : undefined;
+  }
+
+  private async fail(commandId: string, code: BrowserErrorCode, error?: unknown, report?: QgpReport): Promise<void> {
     // Messages are fixed text per code: page content, typed text and element names never go in them.
     const own = error instanceof CommandError && error.code === code && error.message !== code ? error.message : undefined;
     const message = own ?? MESSAGES[code] ?? code;
-    await this.deps.result({ command_id: commandId, ok: false, error: { code, message: message.slice(0, 500) } }).catch(() => undefined);
+    await this.deps.result({ command_id: commandId, ok: false, error: { code, message: message.slice(0, 500) }, ...(report ? { qgp: report } : {}) }).catch(() => undefined);
   }
 
   private remember(commandId: string): boolean {

@@ -7,6 +7,8 @@
  */
 import { z } from 'zod';
 import { grantSchema } from './protocol';
+import { QGP_ENFORCEMENTS, QGP_EXECUTIONS, QGP_STRATEGIES, QGP_VERDICTS } from './qgp/contract';
+import { QGP_MODES, QGP_POLICY_NOTES, QGP_VISUAL_PREFS } from './qgp/policy';
 
 export const BROWSER_PORT = 'browser-control';
 
@@ -17,6 +19,9 @@ export const BROWSER_PORT = 'browser-control';
  */
 export const HANDOFF_REASONS = ['sensitive_field', 'human_step_required'] as const;
 export type HandoffReason = (typeof HANDOFF_REASONS)[number];
+
+const qgpLevel = z.object({ mode: z.enum(QGP_MODES), visual: z.enum(QGP_VISUAL_PREFS) });
+const qgpSource = z.enum(['default', 'connection', 'workspace', 'workflow']);
 
 export const panelStateSchema = z.object({
   /**
@@ -56,8 +61,33 @@ export const panelStateSchema = z.object({
   shares: z.array(z.object({ grantId: z.string(), tabId: z.number().int(), agentName: z.string(), domain: z.string(), expiresAt: z.string().nullable() })),
   /** The last commands that ended here, newest first: what, where and how it ended. No page content. */
   timeline: z.array(
-    z.object({ id: z.string(), at: z.number(), agentName: z.string(), action: z.string(), domain: z.string(), ok: z.boolean(), code: z.string().optional() }),
+    z.object({
+      id: z.string(),
+      at: z.number(),
+      agentName: z.string(),
+      action: z.string(),
+      domain: z.string(),
+      ok: z.boolean(),
+      code: z.string().optional(),
+      /**
+       * Only for a command whose effect was checked (QGP): how the action ended and, apart from
+       * that, what the checks found. `ok` never stands for "verified".
+       */
+      check: z.object({ execution: z.enum(QGP_EXECUTIONS), verdict: z.enum(QGP_VERDICTS) }).optional(),
+    }),
   ),
+  /** Action checks (QGP): what each level says, what that comes to, and whether this connection negotiated them. */
+  qgp: z.object({
+    connection: qgpLevel,
+    /** Null without a selected workspace. */
+    workspace: qgpLevel.nullable(),
+    activation: z.enum(['off', 'on']),
+    enforcement: z.enum(QGP_ENFORCEMENTS),
+    strategy: z.enum(QGP_STRATEGIES),
+    sources: z.object({ activation: qgpSource, enforcement: qgpSource, strategy: qgpSource }),
+    notes: z.array(z.enum(QGP_POLICY_NOTES)),
+    negotiated: z.boolean(),
+  }),
   /** Steps an agent could not do and handed to the person, one per tab, until they say they are done. */
   handoffs: z.array(z.object({ id: z.string(), tabId: z.number().int(), agentName: z.string(), domain: z.string(), reason: z.enum(HANDOFF_REASONS) })),
   approvals: z.array(
@@ -90,6 +120,16 @@ export function emptyPanelState(): PanelState {
     tabs: [],
     shares: [],
     timeline: [],
+    qgp: {
+      connection: { mode: 'inherit', visual: 'inherit' },
+      workspace: null,
+      activation: 'off',
+      enforcement: 'observe',
+      strategy: 'dom',
+      sources: { activation: 'default', enforcement: 'default', strategy: 'default' },
+      notes: ['default_off'],
+      negotiated: false,
+    },
     handoffs: [],
     approvals: [],
   };

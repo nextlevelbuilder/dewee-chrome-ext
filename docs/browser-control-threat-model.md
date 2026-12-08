@@ -62,6 +62,29 @@ A separate build profile, Advanced (`pnpm build:advanced`, `pnpm zip:advanced`),
 
 Residual risks of Advanced mode: debugger input is trusted input, so sites that accept only trusted events will accept the agent's clicks; the accessibility tree can expose text a page script would have treated as hidden when the page labels it badly; Chrome's debugging bar is the only browser-level indication beyond the extension's own tab badge. The focus check and the key it allows are separate debugger commands, and CDP cannot make them atomic: a page script (a timer or a focus handler) can move focus in between, so a key may land on another element of the same granted page, including a secret field, or into a frame the page moves focus into in that moment (Chrome delivers a key to whatever holds focus when it arrives). Focus already inside a cross-site frame, including one in a closed shadow root or an `<object>`/`<embed>`, is not part of this gap: it is refused as described above. The gap is a few milliseconds and needs the page itself to move focus. The Standard page script checks and sends in one synchronous call, so it has no such gap.
 
+## Action checks (QGP)
+
+Optional checks of an action's effect, off by default ([qgp-browser-postconditions.md](qgp-browser-postconditions.md)).
+
+| Threat | Control |
+|---|---|
+| A page, a prompt or a workflow turns checks on, raises them to `enforce`, or obtains a screenshot | Only the person's setting in the drawer does (per connection or workspace). A command can only ask for less. `qgp` on a connection where the person has checks off is refused before the ack. |
+| Checks used to run code or pick elements | A fixed list of six check kinds with bounded arguments, validated strictly; no selector, script or CDP method. An unknown kind or field refuses the whole command before anything runs. |
+| A report carries page content to the Gateway | Reports are enum words, ids the Gateway already has, counts, times and the granted origin, validated against a strict schema before sending. No text, value, element name, path or image. |
+| A `value` check, or a `text` or `changed` check scoped to a secret field, used as an oracle for a secret (guessing a password one try at a time) | The shared sensitive-field guard runs before anything is read; the check is `skipped`, never pass or fail. That covers a `scope` that is a secret field or sits inside a secret editable: its text is not searched and no digest of it is taken. Under any other scope, the text search leaves a secret field out and the digest behind `changed` counts it as one fixed marker. |
+| A page prints "Saved" to get a false "verified" | Text is the weakest evidence: an `interact` action backed by text alone is `inconclusive`, and so is a read-only look again at an earlier command. A pass needs state the page holds (an element's state, a field's value, the address) or the application's own receipt. |
+| Checking widens what the agent can do | It only reads, through the adapter the action used, and every read is preceded by the same grant, expiry, origin, tab and Pause/Stop checks as a command. It needs `browser.read`. No input, no retry, no navigation. |
+| Checking keeps a paused or revoked agent working | Pause, Stop, revoke, expiry, a navigation off the grant and the person using the tab end it at the next read. A cancelled command reports `outcome_unknown` (the action ran, its effect is not claimed); otherwise the verdict is `skipped` with the reason. |
+| A screenshot taken without consent, or replayed | Offered only when the person chose it, the Advanced build has the debugger on and the verdict is `inconclusive`. Served once, within 60 s, for the command it was issued for, while generation, scroll position and viewport are unchanged; otherwise `stale_ref`. It is the existing viewport-only screenshot, never stored; the ref is kept in memory only. The Standard build never takes one. |
+| Verification state survives where it should not | Nothing is stored: no pending check, report or page content. Preferences are two enum values per level in `storage.local`. A worker restart drops everything in flight. |
+| `enforce` used to block the person | It only makes the agent's refs stale (`stale_ref`), which a new snapshot clears. It never blocks the person, a grant or Pause/Stop. |
+
+Residual: a check is as good as what the workflow asked for. A postcondition that is true before
+the action (a button that was already disabled) passes without the action having caused it, unless
+the workflow also asks for `changed`. A page that fakes state as well as text (disables a button
+without saving) passes a state check; only an application receipt (`receipt`, WebMCP) is evidence
+the application itself gives. The benchmark covers one fixture page.
+
 ## Residual risks
 
 - The navigation fence covers documents in the agent's own tab. It does not cover: a new tab or window a page opens from that tab (`target="_blank"`, `window.open`), whose first request still goes out although the agent can never read it (#76); the requests a granted page makes itself (images, `fetch`, beacons, WebSockets); and navigations a page starts on its own while no agent may act (a shared tab between commands, any tab while paused). After a worker restart the rules are rebuilt on attach, before any command is admitted. See [ADR-004](adr/adr-004-block-off-grant-navigation.md#6-what-this-does-not-cover).

@@ -26,7 +26,8 @@
     "build:e2e": "node scripts/build-e2e.mjs",
     "build:e2e:advanced": "node scripts/build-e2e.mjs --profile advanced",
     "test:e2e": "node scripts/build-e2e.mjs && playwright test",
-    "bench:browser": "node scripts/bench-browser-control.mjs"
+    "bench:browser": "node scripts/bench-browser-control.mjs",
+    "bench:qgp": "node scripts/bench-browser-qgp.mjs"
   },
   "dependencies": {
     "dompurify": "3.4.16",

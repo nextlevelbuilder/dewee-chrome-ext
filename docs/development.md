@@ -103,6 +103,13 @@ pnpm exec playwright test tests/e2e/browser-control-advanced.spec.ts
 pnpm bench:browser   # Standard vs Advanced snapshot/click latency (DEWEE_BENCH_ROUNDS, default 20)
 ```
 
+`tests/e2e/browser-qgp.spec.ts` (Standard) and `tests/e2e/browser-qgp-advanced.spec.ts` (Advanced, debugger on) run the same action-check suite, `tests/e2e/support/qgp-suite.ts`. The relay stand-in accepts `qgp_contract` only with `new BrowserRelay({ qgpContract: 1 })` and otherwise refuses it as today's Gateway does; the page server's `/checks` page has a button that saves, one that saves late, one that fails to save, one that only prints "Saved", one that does nothing, one that removes an element, and a link. See [qgp-browser-postconditions.md](qgp-browser-postconditions.md).
+
+```bash
+pnpm exec playwright test tests/e2e/browser-qgp.spec.ts tests/e2e/browser-qgp-advanced.spec.ts
+pnpm bench:qgp       # confirmed and wrongly confirmed effects, check latency, report size (DEWEE_BENCH_ROUNDS, default 10)
+```
+
 ### Live end-to-end
 
 The `tests/e2e/live-*.spec.ts` specs drive the built extension against a real local Dewee Gateway: connect, agents, chat, stop, key revocation, reopening the panel, reconciling a lost response (`live-selfhosted`), stream resilience (`live-resilience`), credential cards and admin policy (`live-credentials`), the connected browser driven by the agent's `browser` tool with the workspace feature flag, grants, approval, revoke and Stop (`live-connected-browser`), and Cloud sign-in through a local Dewee app (`live-cloud`). Each is skipped unless its environment is set (shell or `.env`). The model is the deterministic stub `tests/e2e/support/stub-llm.mjs`; `tests/e2e/support/setup-live-gateway.mjs` creates the tenant, agents and personal key and writes them to `.env`. Steps: [tests/e2e/support/live-gateway.md](../tests/e2e/support/live-gateway.md).
@@ -125,6 +132,8 @@ CI (`.github/workflows/ci.yml`) runs the same gates for both profiles (unit test
 | `relay` (Connected Browser Relay v1) | `connected-browser-relay-v1/contract.json` (error codes, actions with class, capability and Advanced flag, press keys, capabilities, limits) | `internal/browserrelay/errors.go` and `policy.go`. Dewee has no fixture file for the relay, so the script reads the Go declarations and stops when it cannot resolve one | `tests/unit/browser/relay.contract.test.ts` |
 | `relay` additions (Connected Browser Relay v2) | `connected-browser-relay-v2/contract.json` (attach negotiation, snapshot modes, new params and result fields, limits, example commands and results) | Written by hand from the contract in `nextlevelbuilder/dewee#3764`, which is not merged yet. The sync script does not touch it; replace it with the Gateway's golden fixtures when they exist | `tests/unit/browser/relay-v2.contract.test.ts` |
 | `relay` additions (Connected Browser visual contract 1) | `connected-browser-visual-v1/contract.json` (attach negotiation, the capture fields, refusals, limits, example commands and results) | Written by hand from `nextlevelbuilder/dewee#1364` and `nextlevelbuilder/dewee-chrome-ext#29`; the Gateway side is not merged yet. The sync script does not touch it; replace it with the Gateway's golden fixtures when they exist | `tests/unit/browser/visual.contract.test.ts` |
+
+| Action checks (QGP for browser actions, contract 1) | `qgp-browser-v1-proposed/contract.json` and `PROPOSAL.json` (attach field, check kinds, verdicts, reasons, limits, example commands and reports) | Written by hand: `nextlevelbuilder/dewee#1553` has no wire definition yet, so this is the extension's proposal. The sync script does not touch it; replace it with a vendored fixture when the Gateway has one | `tests/unit/browser/qgp-contract.test.ts` |
 
 ```bash
 node scripts/sync-dewee-contract.mjs ../dewee --check              # report drift, write nothing (exit 1 on drift)

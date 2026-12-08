@@ -1549,3 +1549,100 @@ describe('CdpAdapter: which element a box names', () => {
     await expect(locate(refused)).resolves.toEqual({ ok: false, code: 'device_paused' });
   });
 });
+
+describe('CdpAdapter: postcondition checks', () => {
+  const observe = async (t: ReturnType<typeof setup>, items: Array<{ kind: 'target' | 'value'; ref: string } | { kind: 'text'; text: string } | { kind: 'digest' }>, generation = 1) => {
+    const response = await t.adapter.run(1, { op: 'qgpObserve', origins, generation, items });
+    if (!response.ok || response.op !== 'qgpObserve') throw new Error(`observe failed: ${JSON.stringify(response)}`);
+    return response.observations;
+  };
+
+  it('reads an element’s state from the accessibility tree', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(observe(t, [{ kind: 'target', ref: 'e3' }])).resolves.toEqual([{ kind: 'target', found: 'yes', visible: true, enabled: true, checked: null, expanded: null }]);
+    const next = t.page.main.find((node) => node.backendDOMNodeId === 7);
+    if (next) next.properties = [{ name: 'disabled', value: { type: 'boolean', value: true } }, { name: 'expanded', value: { type: 'booleanOrUndefined', value: false } }];
+    await expect(observe(t, [{ kind: 'target', ref: 'e3' }])).resolves.toEqual([{ kind: 'target', found: 'yes', visible: true, enabled: false, checked: null, expanded: false }]);
+  });
+
+  it('reads the value of an ordinary field, an empty one included', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(observe(t, [{ kind: 'value', ref: 'e1' }])).resolves.toEqual([{ kind: 'value', found: 'yes', value: 'a@b.test' }]);
+    const email = t.page.main.find((node) => node.backendDOMNodeId === 5);
+    if (email) delete email.value;
+    await expect(observe(t, [{ kind: 'value', ref: 'e1' }])).resolves.toEqual([{ kind: 'value', found: 'yes', value: '' }]);
+  });
+
+  it('never reads a password, a card number or a one-time code', async () => {
+    const t = setup({ widgets: true });
+    // An editor's text is what its nodes hold, as when typing into it is checked.
+    t.page.editor.text = 'hello';
+    await snapshot(t);
+    const seen = await observe(t, [{ kind: 'value', ref: 'e2' }, { kind: 'value', ref: 'e5' }, { kind: 'value', ref: 'e6' }, { kind: 'value', ref: 'e7' }]);
+    expect(seen).toEqual([
+      { kind: 'value', found: 'yes', sensitive: true },
+      { kind: 'value', found: 'yes', sensitive: true },
+      { kind: 'value', found: 'yes', sensitive: true },
+      { kind: 'value', found: 'yes', value: 'hello' },
+    ]);
+    const all = JSON.stringify(seen);
+    for (const secret of [SECRET, CARD, CODE]) expect(all).not.toContain(secret);
+  });
+
+  it('tells a removed element from an unknown ref and from another generation', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(observe(t, [{ kind: 'target', ref: 'e99' }])).resolves.toEqual([{ kind: 'target', found: 'unknown' }]);
+    await expect(observe(t, [{ kind: 'target', ref: 'e3' }], 2)).resolves.toEqual([{ kind: 'target', found: 'stale' }]);
+    t.page.main.splice(t.page.main.findIndex((node) => node.backendDOMNodeId === 7), 1);
+    await expect(observe(t, [{ kind: 'target', ref: 'e3' }])).resolves.toEqual([{ kind: 'target', found: 'gone' }]);
+  });
+
+  it('finds every element a snapshot just listed, inside a same-site frame too: none counts as gone', async () => {
+    const t = setup({ widgets: true });
+    const { text } = await snapshot(t);
+    const refs = [...text.matchAll(/\[(e\d+)\]/g)].map((match) => match[1] as string);
+    expect(refs.length).toBeGreaterThan(5);
+    // The frame's document is read (its tree was asked for), so its elements are among the refs.
+    expect(t.sent.filter((s) => s.method === 'Accessibility.getFullAXTree').map((s) => s.params?.frameId)).toContain('F2');
+    const seen = await observe(t, refs.map((ref) => ({ kind: 'target' as const, ref })));
+    expect(seen.map((observation) => (observation.kind === 'target' ? observation.found : 'other'))).toEqual(refs.map(() => 'yes'));
+  });
+
+  it('counts an element the page took out of the document as gone, even while Chrome still answers for its node', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(observe(t, [{ kind: 'target', ref: 'e3' }])).resolves.toMatchObject([{ found: 'yes' }]);
+    // Detached: the accessibility node is still served, the document no longer lists it.
+    type Listed = { backendNodeId?: number; children?: Listed[] };
+    const without = (node: Listed): Listed => ({ ...node, ...(node.children ? { children: node.children.filter((child) => child.backendNodeId !== 7).map(without) } : {}) });
+    const dom = t.page.dom;
+    t.page.dom = () => without(dom() as Listed) as ReturnType<typeof dom>;
+    await expect(observe(t, [{ kind: 'target', ref: 'e3' }])).resolves.toEqual([{ kind: 'target', found: 'gone' }]);
+  });
+
+  it('leaves text and digests to the page script', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(observe(t, [{ kind: 'text', text: 'Free shipping' }, { kind: 'digest' }])).resolves.toEqual([{ kind: 'text', found: null }, { kind: 'digest', digest: null }]);
+  });
+
+  it('sends no input and only allowlisted, read-only methods', async () => {
+    const t = setup({ widgets: true });
+    await snapshot(t);
+    const before = t.sent.length;
+    await observe(t, [{ kind: 'target', ref: 'e3' }, { kind: 'value', ref: 'e1' }, { kind: 'value', ref: 'e7' }, { kind: 'value', ref: 'e2' }]);
+    const used = [...new Set(t.methods().slice(before))];
+    for (const method of used) expect(CDP_METHODS).toContain(method);
+    expect(used.every((method) => /^(Page\.getFrameTree|Accessibility\.getPartialAXTree|DOM\.getDocument|DOM\.describeNode)$/.test(method))).toBe(true);
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('refuses a page outside the grant', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'qgpObserve', origins: ['https://other.example.test'], generation: 1, items: [{ kind: 'target', ref: 'e3' }] })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+  });
+});

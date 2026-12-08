@@ -31,6 +31,7 @@ import type { Box } from '../../indicator/overlay-view';
 import { TYPED_VALUE_MAX } from '../../limits';
 import type { PressKey } from '../../protocol';
 import { urlOrigin } from '../../policy';
+import { OBSERVED_VALUE_MAX, type ObserveItem, type Observation } from '../../qgp/observe';
 import { isHighRiskTarget, riskRole } from '../../risk';
 import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
@@ -375,6 +376,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         return this.screenshot(tabId, request.origins, request.generation);
       case 'locate':
         return this.locate(tabId, request.origins, request.generation, request.box, request.view);
+      case 'qgpObserve':
+        return this.observe(tabId, request.origins, request.generation, request.items);
       default:
         // Scrolling, waiting for text, the focused element and the input watcher stay with the page script.
         return fail('internal');
@@ -607,6 +610,76 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     if (request.text.trim() !== '' && (gone || value?.trim() === '')) return { ...read, submitted: true };
     if (gone || value === undefined || inForm) return read;
     return { ...read, submitted: false };
+  }
+
+  /**
+   * Postcondition checks on refs this adapter handed out: the element's state as the accessibility
+   * tree gives it, and a field's text. Read only, with the methods the snapshot already uses. Text
+   * and digest items are the page script's (see engine-router.ts) and are answered as unreadable.
+   */
+  private async observe(tabId: number, origins: string[], generation: number, items: ObserveItem[]): Promise<DriverResponse> {
+    const frames = await this.frames(tabId);
+    if (!origins.includes(frames.origins.get(frames.main) ?? '')) return fail('origin_not_granted');
+    const held = this.refs.get(tabId);
+    const state = held && held.generation === generation ? held : undefined;
+    let index: Map<number, DomInfo> | undefined;
+    const dom = async () => (index ??= await this.document(tabId, frames.main));
+    const observations: Observation[] = [];
+    for (const item of items) {
+      if (item.kind === 'text') observations.push({ kind: 'text', found: null });
+      else if (item.kind === 'digest') observations.push({ kind: 'digest', digest: null });
+      else observations.push(await this.observeRef(tabId, item, state, frames, origins, dom));
+    }
+    return { ok: true, op: 'qgpObserve', url: frames.mainUrl, layout: '', observations };
+  }
+
+  private async observeRef(tabId: number, item: { kind: 'target' | 'value'; ref: string }, state: TabRefs | undefined, frames: Frames, origins: string[], dom: () => Promise<Map<number, DomInfo>>): Promise<Observation> {
+    const { kind } = item;
+    if (!state) return { kind, found: 'stale' };
+    const target = state.byRef.get(item.ref);
+    if (!target) return { kind, found: 'unknown' };
+    if (!origins.includes(frames.origins.get(target.frame) ?? '')) return { kind, found: 'foreign' };
+    let node: AXNode | undefined;
+    try {
+      const { nodes } = await this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getPartialAXTree', { backendNodeId: target.backend, fetchRelatives: false });
+      node = nodes.find((n) => n.backendDOMNodeId === target.backend);
+    } catch (error) {
+      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
+      return { kind, found: this.nodeError(error).code === 'element_not_found' ? 'gone' : 'unreadable' };
+    }
+    if (!node) return { kind, found: 'gone' };
+    const ax = node;
+    if (kind === 'target') {
+      // Chrome still answers for a node the page took out of the document: the document says whether it is there.
+      try {
+        if (!(await dom()).has(target.backend)) return { kind, found: 'gone' };
+      } catch (error) {
+        if (error instanceof CdpFailure && error.code !== 'internal') throw error;
+        return { kind, found: 'unreadable' };
+      }
+      const flag = (name: string): boolean | null => {
+        const value = property(ax, name);
+        return value === true || value === 'true' ? true : value === false || value === 'false' ? false : null;
+      };
+      return { kind, found: 'yes', visible: !ax.ignored && property(ax, 'hidden') !== true, enabled: property(ax, 'disabled') !== true, checked: flag('checked'), expanded: flag('expanded') };
+    }
+    try {
+      const known = (await dom()).get(target.backend);
+      // An element the document no longer lists cannot be shown to hold no secret.
+      if (known === undefined || known.holdsSecret || isSensitiveNode(known, nameOf(ax))) return { kind, found: 'yes', sensitive: true };
+      const control = known.tag === 'INPUT' || known.tag === 'TEXTAREA' || known.tag === 'SELECT';
+      const fresh = await this.current(tabId, target, known, !control);
+      if (fresh.info.tag !== known.tag || isSensitiveNode(fresh.info, nameOf(ax))) return { kind, found: 'yes', sensitive: true };
+      const value = ax.value?.value;
+      // Chrome leaves the value of an empty field out of the tree.
+      const text = control ? (typeof value === 'string' ? value : value === undefined ? '' : undefined) : isEditableNode(known) ? fresh.text : undefined;
+      if (text === undefined) return { kind, found: 'yes' };
+      const chars = Array.from(text);
+      return { kind, found: 'yes', value: chars.length > OBSERVED_VALUE_MAX ? chars.slice(0, OBSERVED_VALUE_MAX).join('') : text };
+    } catch (error) {
+      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
+      return { kind, found: 'unreadable' };
+    }
   }
 
   private nodeError(error: unknown): CdpFailure {

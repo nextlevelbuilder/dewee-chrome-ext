@@ -1,0 +1,266 @@
+{
+  "qgp_contract": 1,
+  "attach": {
+    "field": "qgp_contract",
+    "request": { "device_id": "11111111-1111-4111-8111-111111111111", "capabilities": ["standard"], "shared_tab_contract": 1, "webmcp_contract": 1, "relay_contract": 2, "qgp_contract": 1 },
+    "field_order": ["device_id", "capabilities", "shared_tab_contract", "webmcp_contract", "relay_contract", "qgp_contract"],
+    "field_order_when_off": ["device_id", "capabilities", "shared_tab_contract", "webmcp_contract", "relay_contract"],
+    "rejection": { "code": "invalid_request", "message": "params must be an object with only the documented fields: json: unknown field \"qgp_contract\"" },
+    "result_echo": { "device_id": "11111111-1111-4111-8111-111111111111", "grants": [], "relay_contract": 2, "qgp_contract": 1 }
+  },
+  "command_field": "qgp",
+  "result_field": "qgp",
+  "not_negotiated_error": "unsupported_capability",
+  "verify_actions": ["click", "type", "press", "navigate", "webmcp_invoke"],
+  "reconcile_action": "snapshot",
+  "visual_action": "screenshot",
+  "check_kinds": ["url", "target", "text", "value", "changed", "receipt"],
+  "target_states": ["present", "absent", "visible", "hidden", "enabled", "disabled", "checked", "unchecked", "expanded", "collapsed"],
+  "verdicts": ["pass", "fail", "inconclusive", "skipped"],
+  "executions": ["succeeded", "failed", "outcome_unknown", "not_run"],
+  "enforcements": ["observe", "enforce"],
+  "strategies": ["dom", "dom_then_visual"],
+  "evidence": ["url", "dom_state", "page_text", "app_receipt"],
+  "evidence_levels": ["receipt", "state", "text", "none"],
+  "next": ["none", "reconcile_read_only", "human_review"],
+  "reasons": [
+    "matched",
+    "not_matched",
+    "target_gone",
+    "unknown_ref",
+    "stale_generation",
+    "sensitive_field",
+    "no_baseline",
+    "receipt_unavailable",
+    "receipt_error",
+    "unreadable",
+    "all_required_passed",
+    "required_failed",
+    "coverage_missing",
+    "text_only_evidence",
+    "execution_failed",
+    "execution_outcome_unknown",
+    "device_paused",
+    "no_grant",
+    "grant_revoked",
+    "grant_expired",
+    "capability_not_granted",
+    "origin_not_granted",
+    "restricted_page",
+    "tab_closed",
+    "tab_not_owned",
+    "human_activity",
+    "cancelled",
+    "deadline"
+  ],
+  "visual_reasons": ["consent_missing", "advanced_unavailable", "page_unreadable"],
+  "limits": {
+    "checks": 8,
+    "settleMsMax": 5000,
+    "settleMsDefault": 1500,
+    "sampleEveryMs": 250,
+    "samplesMax": 12,
+    "deadlineHeadroomMs": 1500,
+    "textMax": 200,
+    "valueMax": 500,
+    "pathMax": 512,
+    "evidenceTtlMs": 60000
+  },
+  "valid_requests": [
+    {
+      "name": "a save click whose button becomes disabled and whose status region changes",
+      "action": "click",
+      "use": "verify",
+      "qgp": {
+        "contract": 1,
+        "generation": 4,
+        "settle_ms": 2000,
+        "checks": [
+          { "id": "saved", "kind": "target", "ref": "e7", "state": "disabled" },
+          { "id": "status", "kind": "changed", "scope": "e9" },
+          { "id": "toast", "kind": "text", "text": "Saved", "present": true, "required": false }
+        ]
+      }
+    },
+    {
+      "name": "typing whose field then holds the text",
+      "action": "type",
+      "use": "verify",
+      "qgp": { "contract": 1, "generation": 2, "checks": [{ "id": "field", "kind": "value", "ref": "e3", "equals": "Ada Lovelace" }] }
+    },
+    {
+      "name": "a navigation that lands on a path of a granted origin",
+      "action": "navigate",
+      "use": "verify",
+      "qgp": { "contract": 1, "checks": [{ "id": "landed", "kind": "url", "origin": "https://shop.example.test", "path_prefix": "/orders/" }], "enforcement": "observe", "visual": "never" }
+    },
+    {
+      "name": "a WebMCP tool call checked by the receipt the application returned",
+      "action": "webmcp_invoke",
+      "use": "verify",
+      "qgp": { "contract": 1, "checks": [{ "id": "receipt", "kind": "receipt" }] }
+    },
+    {
+      "name": "a key press that may ask for a screenshot when the page cannot tell",
+      "action": "press",
+      "use": "verify",
+      "qgp": { "contract": 1, "checks": [{ "id": "moved", "kind": "url", "changed": true }], "visual": "if_inconclusive" }
+    },
+    {
+      "name": "a read-only look after a command whose outcome is unknown",
+      "action": "snapshot",
+      "use": "reconcile",
+      "qgp": {
+        "contract": 1,
+        "generation": 4,
+        "subject": { "command_id": "55555555-5555-4555-8555-000000000001" },
+        "checks": [{ "id": "saved", "kind": "target", "ref": "e7", "state": "disabled" }]
+      }
+    },
+    {
+      "name": "a screenshot taken as evidence, for the ref a report handed out",
+      "action": "screenshot",
+      "use": "visual",
+      "qgp": { "contract": 1, "subject": { "command_id": "55555555-5555-4555-8555-000000000001" }, "visual_ref": { "generation": 4, "layout": "0a1b2c3d" } }
+    }
+  ],
+  "invalid_requests": [
+    { "name": "an action that changes nothing to check", "action": "scroll", "rejection": "action_not_verifiable", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "url", "changed": true }] } },
+    { "name": "another contract version", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 2, "checks": [{ "id": "a", "kind": "url", "changed": true }] } },
+    { "name": "no checks", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "checks": [] } },
+    { "name": "a check kind this contract does not have", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "script", "code": "document.title" }] } },
+    { "name": "a selector instead of a ref", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "generation": 1, "checks": [{ "id": "a", "kind": "target", "ref": "#save", "state": "disabled" }] } },
+    { "name": "an unknown field on a check", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "text", "text": "Saved", "present": true, "regex": ".*" }] } },
+    { "name": "an unknown field on the request", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "retry": 3, "checks": [{ "id": "a", "kind": "url", "changed": true }] } },
+    { "name": "a ref without the generation it came from", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "target", "ref": "e1", "state": "present" }] } },
+    { "name": "two checks with one id", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "url", "changed": true }, { "id": "a", "kind": "receipt" }] } },
+    { "name": "a url check that compares nothing", "action": "navigate", "rejection": "invalid_shape", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "url" }] } },
+    { "name": "an origin with a path", "action": "navigate", "rejection": "invalid_shape", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "url", "origin": "https://shop.example.test/orders" }] } },
+    { "name": "a value check with both comparisons", "action": "type", "rejection": "invalid_shape", "qgp": { "contract": 1, "generation": 1, "checks": [{ "id": "a", "kind": "value", "ref": "e1", "equals": "x", "contains": "x" }] } },
+    { "name": "a settle time past the limit", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "settle_ms": 60000, "checks": [{ "id": "a", "kind": "url", "changed": true }] } },
+    { "name": "an enforcement this contract does not have", "action": "click", "rejection": "invalid_shape", "qgp": { "contract": 1, "enforcement": "block", "checks": [{ "id": "a", "kind": "url", "changed": true }] } },
+    { "name": "a subject on a command that acts", "action": "click", "rejection": "subject_not_allowed", "qgp": { "contract": 1, "subject": { "command_id": "55555555-5555-4555-8555-000000000001" }, "checks": [{ "id": "a", "kind": "url", "changed": true }] } },
+    { "name": "a reconciling read without the command it looks at", "action": "snapshot", "rejection": "subject_required", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "url", "changed": false }] } },
+    { "name": "a screenshot with checks instead of a visual ref", "action": "screenshot", "rejection": "invalid_shape", "qgp": { "contract": 1, "checks": [{ "id": "a", "kind": "url", "changed": true }] } }
+  ],
+  "reports": [
+    {
+      "name": "the action ran and its effect was confirmed",
+      "report": {
+        "contract": 1,
+        "subject": {
+          "command_id": "55555555-5555-4555-8555-000000000001",
+          "device_id": "11111111-1111-4111-8111-111111111111",
+          "grant_id": "22222222-2222-4222-8222-222222222222",
+          "agent_id": "33333333-3333-4333-8333-333333333333",
+          "action": "click",
+          "class": "interact",
+          "tab": "t1",
+          "origin": "https://shop.example.test",
+          "generation_before": 4,
+          "generation_after": 4
+        },
+        "execution": "succeeded",
+        "verdict": "pass",
+        "reason": "all_required_passed",
+        "enforcement": "observe",
+        "strategy": "dom",
+        "evidence_level": "state",
+        "checks": [{ "id": "saved", "kind": "target", "status": "pass", "reason": "matched", "evidence": "dom_state" }],
+        "samples": 2,
+        "elapsed_ms": 310,
+        "visual": { "status": "not_requested" },
+        "next": "none",
+        "observed_at": "2026-10-14T08:00:00.000Z",
+        "expires_at": "2026-10-14T08:01:00.000Z"
+      }
+    },
+    {
+      "name": "the action ran and the page only printed a success message",
+      "report": {
+        "contract": 1,
+        "subject": {
+          "command_id": "55555555-5555-4555-8555-000000000002",
+          "device_id": "11111111-1111-4111-8111-111111111111",
+          "grant_id": "22222222-2222-4222-8222-222222222222",
+          "agent_id": "33333333-3333-4333-8333-333333333333",
+          "action": "click",
+          "class": "interact",
+          "tab": "t1",
+          "generation_after": 4
+        },
+        "execution": "succeeded",
+        "verdict": "inconclusive",
+        "reason": "text_only_evidence",
+        "enforcement": "enforce",
+        "strategy": "dom_then_visual",
+        "evidence_level": "text",
+        "checks": [{ "id": "toast", "kind": "text", "status": "pass", "reason": "matched", "evidence": "page_text" }],
+        "samples": 1,
+        "elapsed_ms": 40,
+        "visual": { "status": "available", "ref": { "generation": 4, "layout": "0a1b2c3d", "expires_at": "2026-10-14T08:01:00.000Z" } },
+        "next": "reconcile_read_only",
+        "observed_at": "2026-10-14T08:00:00.000Z",
+        "expires_at": "2026-10-14T08:01:00.000Z"
+      }
+    },
+    {
+      "name": "the action may have run: nothing was checked and nothing is run again",
+      "report": {
+        "contract": 1,
+        "subject": {
+          "command_id": "55555555-5555-4555-8555-000000000003",
+          "device_id": "11111111-1111-4111-8111-111111111111",
+          "grant_id": "22222222-2222-4222-8222-222222222222",
+          "agent_id": "33333333-3333-4333-8333-333333333333",
+          "action": "type",
+          "class": "interact",
+          "tab": "t1"
+        },
+        "execution": "outcome_unknown",
+        "verdict": "inconclusive",
+        "reason": "execution_outcome_unknown",
+        "enforcement": "observe",
+        "strategy": "dom",
+        "evidence_level": "none",
+        "checks": [],
+        "samples": 0,
+        "elapsed_ms": 0,
+        "visual": { "status": "not_requested" },
+        "next": "reconcile_read_only",
+        "observed_at": "2026-10-14T08:00:00.000Z",
+        "expires_at": "2026-10-14T08:01:00.000Z"
+      }
+    },
+    {
+      "name": "a reconciling read that found the expected state missing",
+      "report": {
+        "contract": 1,
+        "subject": {
+          "command_id": "55555555-5555-4555-8555-000000000004",
+          "reconciles": "55555555-5555-4555-8555-000000000003",
+          "device_id": "11111111-1111-4111-8111-111111111111",
+          "grant_id": "22222222-2222-4222-8222-222222222222",
+          "agent_id": "33333333-3333-4333-8333-333333333333",
+          "action": "snapshot",
+          "class": "read",
+          "tab": "t1",
+          "generation_after": 4
+        },
+        "execution": "not_run",
+        "verdict": "fail",
+        "reason": "required_failed",
+        "enforcement": "observe",
+        "strategy": "dom",
+        "evidence_level": "none",
+        "checks": [{ "id": "field", "kind": "value", "status": "fail", "reason": "not_matched", "evidence": "dom_state" }],
+        "samples": 1,
+        "elapsed_ms": 12,
+        "visual": { "status": "not_requested" },
+        "next": "human_review",
+        "observed_at": "2026-10-14T08:00:00.000Z",
+        "expires_at": "2026-10-14T08:01:00.000Z"
+      }
+    }
+  ]
+}

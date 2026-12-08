@@ -238,7 +238,8 @@ extension's tests run against `tests/contract-fixtures/connected-browser-relay-v
 from that contract.
 
 **Negotiation.** The extension sends `relay_contract: 2` as the last field of
-`browser.device.attach`. A Gateway that accepts the field agrees to contract 2; it may also answer
+`browser.device.attach` (followed only by `qgp_contract` while the person has action checks on and by
+`visual_contract` while Advanced mode is on; see below). A Gateway that accepts the field agrees to contract 2; it may also answer
 with `relay_contract` in the result, and the extension then uses that version (never above 2). A
 Gateway that refuses the field with `INVALID_REQUEST` and
 `params must be an object with only the documented fields: json: unknown field "relay_contract"`
@@ -326,13 +327,14 @@ the extension's tests run against `tests/contract-fixtures/connected-browser-vis
 hand from that issue.
 
 **Negotiation.** The extension sends `visual_contract: 1` as the last field of
-`browser.device.attach`, after `relay_contract`, and only in an attach that announces the
+`browser.device.attach`, after `relay_contract` (and `qgp_contract`, when action checks are on), and only in an attach that announces the
 `advanced` capability (the Advanced build with the person's opt-in on). A Gateway that accepts the
 field agrees to the contract. A Gateway that refuses it with `INVALID_REQUEST` and
 `params must be an object with only the documented fields: json: unknown field "visual_contract"`
 gets one retry without it, on self-hosted and Cloud connections alike. A Gateway that names
 `relay_contract` or an older field instead gets its retry without `visual_contract` as well: the
-field is the newest, so a Gateway that does not know an older one does not know it either. The
+field builds on relay contract 2, so a Gateway that does not know an older one does not know it
+either. `qgp_contract` is negotiated on its own and is kept when `visual_contract` is dropped. The
 negotiation is repeated on every attach; turning Advanced mode off re-attaches without the field.
 On a connection without the contract a screenshot result is exactly the contract 1 one (the capture
 is not even measured) and `resolve_visual` fails with `unsupported_capability`.
@@ -422,6 +424,29 @@ covered.
 The visual contract adds one action. It adds no error code, press key, capability or debugger
 method: it uses `DOM.getContentQuads`, `DOM.getNodeForLocation` and `Page.getLayoutMetrics`,
 which the screenshot and click paths already use.
+
+## Action checks (QGP contract 1, proposed)
+
+Optional postconditions on an action, off unless the person turned them on in the extension, and
+negotiated separately from the relay contract. The full description is
+[qgp-browser-postconditions.md](qgp-browser-postconditions.md); the Gateway side
+(`nextlevelbuilder/dewee#1553`) has no wire definition yet, so this is the extension's proposal
+(`tests/contract-fixtures/qgp-browser-v1-proposed`). In short:
+
+- **Attach.** `qgp_contract: 1`, sent after `relay_contract` (and before `visual_contract`) only while action checks are on. A
+  Gateway that refuses it with `... unknown field "qgp_contract"` gets a retry without that one
+  field; `relay_contract` and the others are kept. Dropping `relay_contract` likewise keeps
+  `qgp_contract`.
+- **Command.** A `qgp` field beside the envelope of `browser.command` on `click`, `type`, `press`,
+  `navigate` and `webmcp_invoke` (checks to run after the action), on `snapshot` (a read-only look
+  at an earlier command, `qgp.subject.command_id`) and on `screenshot` (the one screenshot a report
+  offered, `qgp.visual_ref`). The envelope, params and results of contract 1 and 2 are unchanged.
+- **Result.** A `qgp` report beside `result` or `error` in `browser.command.result`: how the action
+  ended (`execution`) and what the checks found (`verdict`), as two separate fields, metadata only.
+  `ok` keeps its meaning.
+- **Refusals.** `qgp` on a connection that did not negotiate it: `unsupported_capability`. A `qgp`
+  the extension cannot validate strictly, or on another action: `invalid_params`. Both before the
+  ack; nothing runs. No error code is added.
 
 ## Agent tool surface
 

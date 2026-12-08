@@ -49,6 +49,8 @@ describe('requestSchema', () => {
       'fallback',
       'grantId',
       'id',
+      'level',
+      'mode',
       'name',
       'origins',
       'profileId',
@@ -56,6 +58,7 @@ describe('requestSchema', () => {
       'tabId',
       'ttlSeconds',
       'type',
+      'visual',
     ]);
   });
 });

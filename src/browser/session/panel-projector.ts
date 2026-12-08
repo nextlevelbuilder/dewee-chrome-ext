@@ -7,6 +7,8 @@ import type { Activity, IndicatorHooks } from '../executor';
 import { BROWSER_PORT, HANDOFF_REASONS, type HandoffReason, type PanelState } from '../panel-state';
 import { grantExpired } from '../policy';
 import { ACTION_CLASS, type BrowserCommand, type BrowserErrorCode } from '../protocol';
+import type { QgpReport } from '../qgp/contract';
+import { resolveQgpPolicy } from '../qgp/policy';
 import { prefersVietnamese, TabMarker, type ActionApi } from '../tab-marker';
 import { chromePresenceApi, type PresenceTab, TabPresence } from '../tab-presence';
 import { hostOf, type PanelPort, type SessionContext } from './context';
@@ -69,7 +71,7 @@ export class PanelProjector {
   }
 
   /** The runner reported how a command ended: it goes on the timeline. */
-  onFinished(command: BrowserCommand, outcome: { ok: true } | { ok: false; code: BrowserErrorCode }): void {
+  onFinished(command: BrowserCommand, outcome: { ok: true } | { ok: false; code: BrowserErrorCode }, report?: QgpReport): void {
     const activity = this.ended.get(command.command_id);
     this.ended.delete(command.command_id);
     const handle = activity?.tab;
@@ -88,6 +90,8 @@ export class PanelProjector {
         domain: activity?.domain ?? '',
         ok: outcome.ok,
         ...(outcome.ok ? {} : { code: outcome.code }),
+        // Said apart from `ok`: an action that ran is not an action whose effect was confirmed.
+        ...(report ? { check: { execution: report.execution, verdict: report.verdict } } : {}),
       },
       ...this.timeline,
     ].slice(0, TIMELINE_MAX);
@@ -175,11 +179,29 @@ export class PanelProjector {
           expiresAt: grants.live.get(tab.grantId)?.expires_at ?? null,
         })),
       timeline: this.timeline.map((entry) => ({ ...entry })),
+      qgp: this.qgp(),
       handoffs: [...this.handoffs].flatMap(([handle, handoff]) => {
         const tab = tabs.get(handle);
         return tab && !tab.closed ? [{ ...handoff, tabId: tab.tabId }] : [];
       }),
       approvals: this.s.approvals.pending,
+    };
+  }
+
+  private qgp(): PanelState['qgp'] {
+    const { qgpLevels, qgpWorkspace, router, cdp, relay } = this.s;
+    const level = (stored: { mode?: string; visual?: string } | undefined) => ({ mode: 'inherit', visual: 'inherit', ...stored }) as PanelState['qgp']['connection'];
+    // Resolved again here so the note about Advanced mode follows the debugger switch at once.
+    const policy = resolveQgpPolicy(qgpLevels, router.advancedAvailable && cdp.prefs.enabled);
+    return {
+      connection: level(qgpLevels.connection),
+      workspace: qgpWorkspace ? level(qgpLevels.workspace) : null,
+      activation: policy.activation,
+      enforcement: policy.enforcement,
+      strategy: policy.strategy,
+      sources: policy.sources,
+      notes: policy.notes,
+      negotiated: relay.qgpContract && policy.activation === 'on',
     };
   }
 

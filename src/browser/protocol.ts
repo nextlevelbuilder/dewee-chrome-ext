@@ -322,6 +322,8 @@ export const methodParamsSchemas = {
       webmcp_contract: z.literal(1).optional(),
       // Newest last, so a Gateway that knows none of these names the older field first when it refuses.
       relay_contract: z.literal(RELAY_CONTRACT).optional(),
+      // Postcondition checks (qgp/contract.ts). Sent only while the person has them turned on.
+      qgp_contract: z.literal(1).optional(),
       visual_contract: z.literal(VISUAL_CONTRACT).optional(),
     })
     .strict(),
@@ -345,8 +347,9 @@ export const methodParamsSchemas = {
   'browser.grant.revoke': z.object({ grant_id: uuid }).strict(),
   'browser.command.ack': z.object({ command_id: uuid }).strict(),
   'browser.command.result': z.union([
-    z.object({ command_id: uuid, ok: z.literal(true), result: z.record(z.string(), z.unknown()) }).strict(),
-    z.object({ command_id: uuid, ok: z.literal(false), error: z.object({ code: errorCodeSchema, message: z.string().max(500) }).strict() }).strict(),
+    // `qgp`: the verification report (qgp/contract.ts), only for a command that asked for one on a connection that negotiated it.
+    z.object({ command_id: uuid, ok: z.literal(true), result: z.record(z.string(), z.unknown()), qgp: z.record(z.string(), z.unknown()).optional() }).strict(),
+    z.object({ command_id: uuid, ok: z.literal(false), error: z.object({ code: errorCodeSchema, message: z.string().max(500) }).strict(), qgp: z.record(z.string(), z.unknown()).optional() }).strict(),
   ]),
   'browser.control.state': z.object({ device_id: uuid, state: z.enum(['active', 'paused', 'stopped']) }).strict(),
 } as const;
@@ -358,7 +361,7 @@ export const methodResultSchemas = {
   connect: z.unknown(),
   'browser.device.enroll': z.object({ device_id: z.uuid() }),
   // `relay_contract`: the version the Gateway settled on, when it says so (accepting the field is enough).
-  'browser.device.attach': z.object({ device_id: z.uuid(), grants: z.array(grantSchema).default([]), relay_contract: z.number().int().optional() }),
+  'browser.device.attach': z.object({ device_id: z.uuid(), grants: z.array(grantSchema).default([]), relay_contract: z.number().int().optional(), qgp_contract: z.number().int().optional() }),
   'browser.device.heartbeat': empty,
   'browser.device.list': z.object({ devices: z.array(deviceSchema) }),
   'browser.device.rename': z.object({ device: deviceSchema }),

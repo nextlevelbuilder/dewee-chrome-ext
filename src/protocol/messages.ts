@@ -7,6 +7,7 @@
 import { z } from 'zod';
 import { browser } from 'wxt/browser';
 import type { Device } from '@/browser/protocol';
+import { QGP_MODES, QGP_VISUAL_PREFS } from '@/browser/qgp/policy';
 
 const profileRef = { profileId: z.string().min(1) };
 const id = z.string().min(1).max(100);
@@ -48,6 +49,8 @@ export const requestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('browser.share.stop'), grantId: id }).strict(),
   /** Advanced build: the person's debugger choice for this device session. */
   z.object({ type: z.literal('browser.advanced'), enabled: z.boolean(), fallback: z.boolean() }).strict(),
+  /** The person's action-check (QGP) choice for the active connection, or for its selected workspace. */
+  z.object({ type: z.literal('browser.qgp'), level: z.enum(['connection', 'workspace']), mode: z.enum(QGP_MODES).optional(), visual: z.enum(QGP_VISUAL_PREFS).optional() }).strict(),
 ]);
 export type BackgroundRequest = z.infer<typeof requestSchema>;
 export type BrowserRequest = Extract<BackgroundRequest, { type: `browser.${string}` }>;
