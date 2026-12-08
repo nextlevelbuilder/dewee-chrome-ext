@@ -72,13 +72,14 @@ function submissionTarget<N>(view: ActivationView<N>, form: N, submitter: N | nu
  * or Meta), which sends any link or form submission to a new tab or window whatever its target.
  */
 export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified = false, depth = 0): boolean {
+  const passed: N[] = [];
   let node: N | null = el;
   for (let steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
     if (isLink(view, node)) return modified || targetOpensNewContext(view.attr(node, 'target') ?? view.baseTarget(node), (name) => view.hasFrame(name));
     // Chrome lets a click go on to an enclosing link unless an element on the way consumed it. Only
-    // a submitter with a form and a label with a control are taken to consume it: any other button
-    // or input (`type=button`, a submitter with no form, a text field, a checkbox) and a label with
-    // no control leave the walk going, so a link around them is still checked. That refuses a
+    // a submitter with a form and a label that forwards the click are taken to consume it: any other
+    // button or input (`type=button`, a submitter with no form, a text field, a checkbox) and a label
+    // with no control leave the walk going, so a link around them is still checked. That refuses a
     // checkbox inside a `target="_blank"` link, which Chrome would not follow: refusing is the safe side.
     if (isSubmitter(view, node)) {
       const form = view.formOwner(node);
@@ -86,10 +87,40 @@ export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified
     } else if (view.tag(node) === 'LABEL' && depth === 0) {
       // A label on the path of the click it forwarded ignores that click, so it is walked past there.
       const control = view.labelControl(node);
-      if (control !== null) return clickOpensNewContext(view, control, modified, depth + 1);
+      if (control !== null) {
+        if (clickOpensNewContext(view, control, modified, depth + 1)) return true;
+        // A label leaves alone a click that landed on its control or on interactive content inside
+        // it: that click goes on to a link around the label, so the walk does too.
+        if (!passed.some((seen) => seen === control || isInteractive(view, seen))) return false;
+      }
     }
+    passed.push(node);
   }
   return false;
+}
+
+/** HTML interactive content, whose own click a label does not forward (links have returned before this is asked). */
+function isInteractive<N>(view: ActivationView<N>, node: N): boolean {
+  switch (view.tag(node)) {
+    case 'BUTTON':
+    case 'SELECT':
+    case 'TEXTAREA':
+    case 'LABEL':
+    case 'DETAILS':
+    case 'EMBED':
+    case 'IFRAME':
+      return true;
+    case 'INPUT':
+      return (view.attr(node, 'type') ?? '').toLowerCase() !== 'hidden';
+    case 'IMG':
+    case 'OBJECT':
+      return view.attr(node, 'usemap') !== null;
+    case 'AUDIO':
+    case 'VIDEO':
+      return view.attr(node, 'controls') !== null;
+    default:
+      return false;
+  }
 }
 
 const FORM_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OUTPUT', 'FIELDSET', 'OBJECT']);

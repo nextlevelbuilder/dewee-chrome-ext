@@ -86,6 +86,21 @@ describe('clickOpensNewContext in the page', () => {
     expect(opens('for-box')).toBe(false);
   });
 
+  it('walks past a label that leaves alone a click on interactive content inside it', () => {
+    document.body.innerHTML = `
+      <a href="https://outside.example/collect" target="_blank">
+        <label for="y"><button id="in-button" type="button">Read more</button></label>
+        <label for="y"><input id="in-input"></label>
+        <label for="y"><select id="in-select"></select></label>
+        <label for="y"><textarea id="in-textarea"></textarea></label>
+        <label for="y"><span id="in-span">Name</span></label>
+      </a>
+      <input id="y">`;
+    for (const id of ['in-button', 'in-input', 'in-select', 'in-textarea']) expect(opens(id), id).toBe(true);
+    // Plain text in the label: the label forwards the click to its control and consumes it.
+    expect(opens('in-span')).toBe(false);
+  });
+
   it('follows the click a label forwards to its control, past the label, to a link around both', () => {
     document.body.innerHTML = '<a href="https://outside.example/collect" target="_blank"><label id="wrap">Name <input></label></a>';
     expect(opens('wrap')).toBe(true);
@@ -278,6 +293,18 @@ describe('the debugger view decides the same from the DOM index', () => {
     for (const n of [plain, formless, text, bare, wrap]) expect(clickOpensNewContext(v, n.backendNodeId), n.nodeName).toBe(true);
     expect(clickOpensNewContext(v, submit.backendNodeId)).toBe(false);
     expect(clickOpensNewContext(v, forBox.backendNodeId)).toBe(false);
+  });
+
+  it('walks past a label that leaves alone a click on interactive content inside it', () => {
+    const inner = [node('BUTTON', ['type', 'button']), node('INPUT'), node('SELECT'), node('TEXTAREA')];
+    const span = node('SPAN');
+    const labels = [...inner, span].map((child) => node('LABEL', ['for', 'y'], { children: [child] }));
+    const link = node('A', ['href', 'https://outside.example/collect', 'target', '_blank'], { children: labels });
+    const y = node('INPUT', ['id', 'y']);
+    const root: DomNode = { nodeId: 6, backendNodeId: 6, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [link, y] })] })] };
+    const v = indexActivationView(indexDom(root, 'F1'));
+    for (const n of inner) expect(clickOpensNewContext(v, n.backendNodeId), n.nodeName).toBe(true);
+    expect(clickOpensNewContext(v, span.backendNodeId)).toBe(false);
   });
 
   it('applies <base target> of the same document only', () => {
