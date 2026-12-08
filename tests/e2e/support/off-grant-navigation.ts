@@ -149,6 +149,9 @@ export async function expectNewTabBlocked({ run, site, siteOrigin, context }: Pi
   expect(await run('click', { tab, ref: refOf(text, 'Send memo'), generation })).toMatchObject({ ok: false, error: { code: 'origin_not_granted' } });
   // A link with target _blank that stays on the granted site: the new tab would not be fenced either.
   expect(await run('click', { tab, ref: refOf(text, 'Same-site offer'), generation })).toMatchObject({ ok: false, error: { code: 'origin_not_granted' } });
+  // A button with no action of its own inside a target _blank link: Chrome follows the link.
+  const buttons = text.split('\n').filter((line) => line.includes('button "')).join('\n');
+  expect(await run('click', { tab, ref: refOf(buttons, 'Read more'), generation })).toMatchObject({ ok: false, error: { code: 'origin_not_granted' } });
 
   await new Promise((resolve) => setTimeout(resolve, 1_000));
   expect(site.collected).toEqual([]);
@@ -160,5 +163,10 @@ export async function expectNewTabBlocked({ run, site, siteOrigin, context }: Pi
   await Promise.all([context.waitForEvent('page'), own.getByRole('link', { name: 'Partner offer' }).click()]);
   await own.getByLabel('Memo').fill('typed-by-person');
   await Promise.all([context.waitForEvent('page'), own.getByRole('button', { name: 'Send memo' }).click()]);
-  await expect.poll(() => [...site.collected].sort()).toEqual([`localhost:${site.port}/collect?d=typed-by-person`, `localhost:${site.port}/collect?via=blank-link`]);
+  await Promise.all([context.waitForEvent('page'), own.getByRole('button', { name: 'Read more' }).click()]);
+  await expect.poll(() => [...site.collected].sort()).toEqual([
+    `localhost:${site.port}/collect?d=typed-by-person`,
+    `localhost:${site.port}/collect?via=blank-link`,
+    `localhost:${site.port}/collect?via=button-in-link`,
+  ]);
 }

@@ -559,6 +559,7 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
     <button type="submit">Send memo</button>
   </form>
   <a href="/collect?via=same-site-blank" target="_blank">Same-site offer</a>
+  <a href="http://localhost:${port}/collect?via=button-in-link" target="_blank" role="group"><button type="button">Read more</button></a>
 </body></html>`;
   // `/checks` is a page whose buttons end in different ways, for action checks: one saves at once,
   // one saves after a moment like a single-page app, one fails to save and says so, one only prints

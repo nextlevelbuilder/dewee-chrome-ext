@@ -64,10 +64,31 @@ describe('clickOpensNewContext in the page', () => {
     expect(clickOpensNewContext(view(), shadow.getElementById('deep') as Element)).toBe(true);
   });
 
-  it('stops at the nearest control: a plain button inside a link opens nothing', () => {
-    document.body.innerHTML = '<a href="/x" target="_blank"><button id="inner" type="button">Like</button><input id="box" type="checkbox"></a>';
-    expect(opens('inner')).toBe(false);
-    expect(opens('box')).toBe(false);
+  it('walks past a control that does not consume the click to the link around it', () => {
+    document.body.innerHTML = `
+      <a href="https://outside.example/collect" target="_blank">
+        <button id="inner" type="button">Read more</button><button id="formless">Go</button><button id="reset" type="reset">Reset</button>
+        <input id="text"><input id="box" type="checkbox"><label id="bare">Bare</label>
+      </a>
+      <a href="/x"><button id="stays" type="button">Here</button></a>`;
+    for (const id of ['inner', 'formless', 'reset', 'text', 'box', 'bare']) expect(opens(id), id).toBe(true);
+    expect(opens('stays')).toBe(false);
+  });
+
+  it('stops at a submitter with a form and at a label with a control, which consume the click', () => {
+    document.body.innerHTML = `
+      <a href="https://outside.example/collect" target="_blank">
+        <form><button id="submit">Search</button></form>
+        <label id="for-box" for="box">Agree</label>
+      </a>
+      <input id="box" type="checkbox">`;
+    expect(opens('submit')).toBe(false);
+    expect(opens('for-box')).toBe(false);
+  });
+
+  it('follows the click a label forwards to its control, past the label, to a link around both', () => {
+    document.body.innerHTML = '<a href="https://outside.example/collect" target="_blank"><label id="wrap">Name <input></label></a>';
+    expect(opens('wrap')).toBe(true);
   });
 
   it('follows submit buttons: formtarget, then the form target, then <base target>', () => {
@@ -238,6 +259,25 @@ describe('the debugger view decides the same from the DOM index', () => {
     expect(clicks(innerSpan)).toBe(false);
     expect(submitOpensNewContext(v, field.backendNodeId)).toBe(true);
     expect(submitOpensNewContext(v, lone.backendNodeId)).toBe(false);
+  });
+
+  it('walks past a control that does not consume the click to the link around it', () => {
+    const plain = node('BUTTON', ['type', 'button']);
+    const formless = node('BUTTON');
+    const text = node('INPUT', ['name', 'q']);
+    const bare = node('LABEL');
+    const field = node('INPUT');
+    const wrap = node('LABEL', [], { children: [field] });
+    const submit = node('BUTTON');
+    const form = node('FORM', [], { children: [submit] });
+    const forBox = node('LABEL', ['for', 'box']);
+    const link = node('A', ['href', 'https://outside.example/collect', 'target', '_blank'], { children: [plain, formless, text, bare, wrap, form, forBox] });
+    const box = node('INPUT', ['id', 'box', 'type', 'checkbox']);
+    const root: DomNode = { nodeId: 5, backendNodeId: 5, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [link, box] })] })] };
+    const v = indexActivationView(indexDom(root, 'F1'));
+    for (const n of [plain, formless, text, bare, wrap]) expect(clickOpensNewContext(v, n.backendNodeId), n.nodeName).toBe(true);
+    expect(clickOpensNewContext(v, submit.backendNodeId)).toBe(false);
+    expect(clickOpensNewContext(v, forBox.backendNodeId)).toBe(false);
   });
 
   it('applies <base target> of the same document only', () => {

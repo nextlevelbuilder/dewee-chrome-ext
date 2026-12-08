@@ -75,17 +75,18 @@ export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified
   let node: N | null = el;
   for (let steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
     if (isLink(view, node)) return modified || targetOpensNewContext(view.attr(node, 'target') ?? view.baseTarget(node), (name) => view.hasFrame(name));
-    const tag = view.tag(node);
-    if (tag === 'BUTTON' || tag === 'INPUT') {
-      // The nearest control with an activation behaviour is the one that acts; nothing above it does.
-      if (!isSubmitter(view, node)) return false;
+    // Chrome lets a click go on to an enclosing link unless an element on the way consumed it. Only
+    // a submitter with a form and a label with a control are taken to consume it: any other button
+    // or input (`type=button`, a submitter with no form, a text field, a checkbox) and a label with
+    // no control leave the walk going, so a link around them is still checked. That refuses a
+    // checkbox inside a `target="_blank"` link, which Chrome would not follow: refusing is the safe side.
+    if (isSubmitter(view, node)) {
       const form = view.formOwner(node);
-      return form !== null && (modified || targetOpensNewContext(submissionTarget(view, form, node), (name) => view.hasFrame(name)));
-    }
-    if (tag === 'LABEL') {
+      if (form !== null) return modified || targetOpensNewContext(submissionTarget(view, form, node), (name) => view.hasFrame(name));
+    } else if (view.tag(node) === 'LABEL' && depth === 0) {
+      // A label on the path of the click it forwarded ignores that click, so it is walked past there.
       const control = view.labelControl(node);
-      if (control === null || depth > 0) return false;
-      return clickOpensNewContext(view, control, modified, depth + 1);
+      if (control !== null) return clickOpensNewContext(view, control, modified, depth + 1);
     }
   }
   return false;
