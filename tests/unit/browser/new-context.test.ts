@@ -1,6 +1,6 @@
 import { indexActivationView } from '@/browser/adapters/cdp/cdp-activation';
 import { indexDom, type DomNode } from '@/browser/adapters/cdp/cdp-outline';
-import { clickOpensNewContext, domActivationView, submitOpensNewContext, targetOpensNewContext } from '@/browser/new-context';
+import { clickOpensNewContext, domActivationView, enterOpensNewContext, submitOpensNewContext, targetOpensNewContext } from '@/browser/new-context';
 import { pageRun, type PageRequest } from '@/browser/snapshot';
 
 const STATE_KEY = '__deweeBrowserControl';
@@ -31,6 +31,11 @@ describe('targetOpensNewContext', () => {
 
   it('opens a new context for _blank and for any name no frame of the tab carries', () => {
     for (const target of ['_blank', '_BLANK', 'other', ' _blank', 'Sink', '_unfencedTop']) expect(targetOpensNewContext(target, frames)).toBe(true);
+  });
+
+  it('takes any target with a tab, CR or LF as _blank, with or without <, even one naming a frame', () => {
+    const anything = () => true;
+    for (const target of ['_self\n', '_top\t', 'sink\r', 'a\nb', '<x\n', '\t_parent']) expect(targetOpensNewContext(target, anything), JSON.stringify(target)).toBe(true);
   });
 });
 
@@ -98,6 +103,7 @@ function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof index
 interface Decide {
   click(el: Element, modified: boolean): boolean;
   submit(el: Element, modified: boolean): boolean;
+  enter(el: Element, shift: boolean): boolean;
 }
 
 function indexDecide(slots = true): Decide {
@@ -114,12 +120,23 @@ function indexDecide(slots = true): Decide {
       const { v, id } = at(el);
       return submitOpensNewContext(v, id, modified);
     },
+    enter: (el, shift) => {
+      const { v, id } = at(el);
+      return enterOpensNewContext(v, id, shift);
+    },
   };
 }
 
 /** Both adapters decide through their own view of the same document: every case below runs through each, so they cannot drift. */
 const VIEWS: Array<[string, Decide]> = [
-  ['the page script (live DOM)', { click: (el, modified) => clickOpensNewContext(view(), el, modified), submit: (el, modified) => submitOpensNewContext(view(), el, modified) }],
+  [
+    'the page script (live DOM)',
+    {
+      click: (el, modified) => clickOpensNewContext(view(), el, modified),
+      submit: (el, modified) => submitOpensNewContext(view(), el, modified),
+      enter: (el, shift) => enterOpensNewContext(view(), el, shift),
+    },
+  ],
   ['the debugger adapter (DOM index)', indexDecide()],
   ['the debugger adapter (DOM index without slot assignments)', indexDecide(false)],
 ];
@@ -351,6 +368,96 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     expect(submits('c')).toBe(false);
     expect(submits('c', true)).toBe(true);
     expect(submits('d')).toBe(false);
+  });
+
+  it('checks every submitter of the form, not only the default one', () => {
+    document.body.innerHTML = `
+      <form><input id="a"><button>Here</button><button formtarget="_blank">Elsewhere</button></form>
+      <form id="f"><input id="b"><button>Here</button></form><input type="submit" form="f" formtarget="_blank">
+      <form><input id="c"><button>Here</button><button type="button" formtarget="_blank">Not a submitter</button></form>`;
+    expect(submits('a')).toBe(true);
+    expect(submits('b')).toBe(true);
+    expect(submits('c')).toBe(false);
+  });
+
+  it('refuses Enter on any focused form control but a textarea, plain or with Shift', () => {
+    document.body.innerHTML = `
+      <form target="_blank">
+        <input id="text"><input id="box" type="checkbox"><select id="drop"><option>A</option></select>
+        <select id="list" multiple size="3"><option>A</option></select><button id="plain" type="button">Plain</button>
+        <textarea id="area"></textarea>
+      </form>
+      <form><input id="calm"><select id="calm-drop"><option>A</option></select><select id="calm-list" size="2"><option>A</option></select><textarea id="calm-area"></textarea><button id="calm-go">Go</button></form>`;
+    for (const id of ['text', 'box', 'drop', 'list', 'plain']) expect(decide.enter(byId(id), false), id).toBe(true);
+    expect(decide.enter(byId('area'), false)).toBe(false);
+    for (const id of ['calm', 'calm-drop', 'calm-list', 'calm-go']) {
+      expect(decide.enter(byId(id), false), id).toBe(false);
+      expect(decide.enter(byId(id), true), `Shift ${id}`).toBe(true);
+    }
+    // Shift+Enter in a text area adds a line; it submits nothing.
+    expect(decide.enter(byId('calm-area'), true)).toBe(false);
+  });
+
+  it('refuses Enter on a control whose form has a later submitter aimed at a new tab', () => {
+    document.body.innerHTML = '<form><select id="drop"><option>A</option></select><input type="submit"><button formtarget="_blank">Elsewhere</button></form>';
+    expect(decide.enter(byId('drop'), false)).toBe(true);
+  });
+
+  it('takes a target or formtarget with a tab, CR or LF as _blank, without needing <', () => {
+    document.body.innerHTML = `
+      <iframe name="sink"></iframe>
+      <a id="link" href="/x">Link</a><form id="f"><button id="go">Go</button><input id="q"></form><form><button id="own">Own</button></form>`;
+    byId('link').setAttribute('target', '_self\n');
+    byId('f').setAttribute('target', 'sink\t');
+    byId('own').setAttribute('formtarget', '_top\r');
+    for (const id of ['link', 'go', 'own']) expect(opens(id), id).toBe(true);
+    expect(submits('q')).toBe(true);
+  });
+
+  it('refuses when any <base target> of the document opens a new context: a decoy before it does not hide it', () => {
+    document.body.innerHTML = '<a id="link" href="/x">Link</a><form><input id="q"><button id="go">Go</button></form><x-host id="host"></x-host>';
+    document.head.innerHTML = '<base target="_self">';
+    expect(opens('link')).toBe(false);
+    expect(submits('q')).toBe(false);
+    // In the light DOM after the decoy.
+    document.head.innerHTML = '<base target="_self"><base target="_blank">';
+    expect(opens('link')).toBe(true);
+    expect(opens('go')).toBe(true);
+    expect(submits('q')).toBe(true);
+    // In a shadow root.
+    document.head.innerHTML = '<base target="_self">';
+    byId('host').attachShadow({ mode: 'open' }).innerHTML = '<base target="_blank">';
+    expect(opens('link')).toBe(true);
+    document.body.innerHTML = '<a id="link" href="/x">Link</a><svg><base target="_blank"></base></svg>';
+    // In the SVG namespace.
+    expect(opens('link')).toBe(true);
+    // A dangling-markup base target, without <.
+    document.body.innerHTML = '<a id="link" href="/x">Link</a>';
+    document.head.innerHTML = '<base>';
+    document.head.querySelector('base')?.setAttribute('target', '_self\n');
+    expect(opens('link')).toBe(true);
+  });
+
+  it('checks submitters inside shadow roots, open and closed', () => {
+    const chromeGlobal = chrome as unknown as { dom?: unknown };
+    const previous = chromeGlobal.dom;
+    chromeGlobal.dom = { openOrClosedShadowRoot: (el: Element) => closedRoots.get(el) ?? el.shadowRoot };
+    try {
+      document.body.innerHTML = '<x-open id="open"></x-open><x-closed id="closed"></x-closed>';
+      const open = byId('open').attachShadow({ mode: 'open' });
+      open.innerHTML = '<form><input id="q"><button>Here</button><button formtarget="_blank">Elsewhere</button></form>';
+      const closed = byId('closed').attachShadow({ mode: 'closed' });
+      closed.innerHTML = '<form><input id="q"><button>Here</button><button formtarget="_blank">Elsewhere</button></form>';
+      closedRoots.set(byId('closed'), closed);
+      for (const root of [open, closed]) {
+        const field = root.getElementById('q') as Element;
+        expect(decide.submit(field, false)).toBe(true);
+        expect(decide.enter(field, false)).toBe(true);
+      }
+    } finally {
+      chromeGlobal.dom = previous;
+      closedRoots.clear();
+    }
   });
 });
 

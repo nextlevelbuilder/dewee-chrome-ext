@@ -1,6 +1,8 @@
 /**
  * The debugger adapter's view for new-context.ts: the same decision as the page script, read from
  * the DOM index of one `DOM.getDocument` (cdp-outline.ts). Only tag names and attributes are used.
+ * Like the page script's view it is fail-closed: every `<base target>` and every submitter of a
+ * form in the frame's document, shadow trees included, is offered to the decision.
  *
  * Frames are known here by their `name` attribute only (nothing is evaluated in the page), so a
  * target names a frame of this tab when an `<iframe>`/`<frame>` of a document the index holds
@@ -29,11 +31,6 @@ function labelable(node: DomInfo | undefined): boolean {
 
 export function indexActivationView(index: ReadonlyMap<number, DomInfo>): ActivationView<number> {
   const info = (node: number) => index.get(node);
-  /** The first element of this frame's document, in tree order, that `test` accepts. */
-  const first = (frame: string, test: (node: DomInfo) => boolean): number | null => {
-    for (const [backend, node] of index) if (node.frame === frame && test(node)) return backend;
-    return null;
-  };
   /** The root of the node's tree: the shadow root it is in, or the document of its frame. */
   const rootOf = (node: number): number => {
     let at = node;
@@ -128,11 +125,16 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
       const frame = info(form)?.frame;
       return [...index.keys()].filter((backend) => info(backend)?.frame === frame && ['BUTTON', 'INPUT'].includes(info(backend)?.tag ?? '') && view.formOwner(backend) === form);
     },
-    baseTarget: (node) => {
+    // Every `<base target>` of the node's document: shadow trees and SVG-namespaced ones included.
+    baseTargets: (node) => {
       const frame = info(node)?.frame;
-      if (frame === undefined) return null;
-      const base = first(frame, (candidate) => candidate.tag === 'BASE' && candidate.attrs.has('target'));
-      return base === null ? null : (info(base)?.attrs.get('target') ?? null);
+      if (frame === undefined) return [];
+      const targets: string[] = [];
+      for (const candidate of index.values()) {
+        const target = candidate.attrs.get('target');
+        if (candidate.frame === frame && candidate.tag === 'BASE' && target !== undefined) targets.push(target);
+      }
+      return targets;
     },
     // Only an element that holds a frame (an SVG-namespaced `iframe`, say, holds none).
     hasFrame: (name) => [...index.values()].some((node) => (node.tag === 'IFRAME' || node.tag === 'FRAME') && node.childFrame !== undefined && node.attrs.get('name') === name),

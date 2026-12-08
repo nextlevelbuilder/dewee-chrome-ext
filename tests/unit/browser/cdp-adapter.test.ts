@@ -2142,4 +2142,19 @@ describe('CdpAdapter: activations that would open a new tab or window', () => {
     expect(link.inputs()).toEqual([]);
     await expect(link.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: true, op: 'press' });
   });
+
+  it('refuses Enter on a focused select, and on a field whose form has a later submitter aimed at a new tab', async () => {
+    const select = setup({ focus: 5 });
+    inForm(select, ['target', '_blank']);
+    rewrite(select, (children) => children.map((n) => (n.backendNodeId === 40 ? { ...n, children: n.children?.map((c) => (c.backendNodeId === 5 ? el(5, 'SELECT', ['id', 'email']) : c)) } : n)));
+    await expect(select.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(select.inputs()).toEqual([]);
+
+    const later = setup({ focus: 5 });
+    inForm(later, []);
+    rewrite(later, (children) => children.map((n) => (n.backendNodeId === 40 ? { ...n, children: [...(n.children ?? []), el(42, 'BUTTON', ['formtarget', '_blank'])] } : n)));
+    await expect(later.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    await expect(later.adapter.run(1, { op: 'press', origins, key: 'Enter', modifiers: ['Shift'] })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(later.inputs()).toEqual([]);
+  });
 });

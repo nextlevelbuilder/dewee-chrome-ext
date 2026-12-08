@@ -43,7 +43,7 @@ import type { PageErrorDetails, PageRequest } from '../../snapshot';
 import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
 import { indexActivationView } from './cdp-activation';
-import { clickOpensNewContext, submitOpensNewContext } from '../../new-context';
+import { clickOpensNewContext, enterOpensNewContext, submitOpensNewContext } from '../../new-context';
 import { addHints } from '../../outline/hints';
 import { overflows, type OutlineItem, type OutlineMode } from '../../outline/items';
 import { locate, type Locator } from '../../recipes/locator';
@@ -451,11 +451,9 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         const frames = await this.frames(tabId);
         const focused = await this.keyTarget(tabId, request.origins, frames);
         if (request.key === 'Enter' && focused !== undefined) {
-          // Enter activates a focused link or button and submits the form of a focused field; with
-          // Shift it does so into a new window.
-          const view = indexActivationView(await this.document(tabId, frames.main));
-          const shift = modifiers.includes('Shift');
-          if (clickOpensNewContext(view, focused, shift) || (view.tag(focused) === 'INPUT' && submitOpensNewContext(view, focused, shift))) return fail('origin_not_granted');
+          // Enter activates a focused link or button and submits the form of any focused control but
+          // a text area; with Shift it does so into a new window.
+          if (enterOpensNewContext(indexActivationView(await this.document(tabId, frames.main)), focused, modifiers.includes('Shift'))) return fail('origin_not_granted');
         }
         if (isSelectAll(request.key, modifiers)) {
           // Select all only in a field the agent may type into, through the editing command (the
