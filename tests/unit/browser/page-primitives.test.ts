@@ -527,6 +527,31 @@ describe('waitFor', () => {
     for (const text of ['SAVE50', 'hunter2-secret', 'typed note', 'assistive only']) expect(wait('text', { text }, 0)).toEqual({ ok: true, op: 'waitFor', met: false });
   });
 
+  it('does not find a secret typed into a labelled editable, but finds the same text elsewhere', () => {
+    document.body.innerHTML = `
+      <label for="pw">Password</label>
+      <div id="pw" contenteditable="true">hunter2-<b>secret</b></div>
+      <div role="textbox" aria-label="Card number">4111 1111 1111 1111</div>
+      <fieldset><legend>Verification code</legend><span contenteditable>48</span><span contenteditable>21</span></fieldset>
+      <p id="elsewhere">Welcome back</p>`;
+    // Neither the whole value, a guessed prefix or a single character, nor text running across the field's edge.
+    for (const text of ['hunter2-secret', 'hunter2', 'secret', 'h', 'Password hunter2', '4111', '1111 1111', '48', '21', '4821']) {
+      expect(wait('text', { text }, 0), text).toEqual({ ok: true, op: 'waitFor', met: false });
+      expect(wait('text_gone', { text }, 0), text).toEqual({ ok: true, op: 'waitFor', met: true });
+    }
+    // What labels the field is page text, and so is the same string once it is shown outside it.
+    expect(wait('text', { text: 'Password' }, 0)).toEqual({ ok: true, op: 'waitFor', met: true });
+    (document.getElementById('elsewhere') as HTMLElement).textContent = 'Your code hunter2-secret was 4821';
+    for (const text of ['hunter2-secret', '4821']) expect(wait('text', { text }, 0), text).toEqual({ ok: true, op: 'waitFor', met: true });
+  });
+
+  it('keeps waiting while the secret is typed into a sensitive editable', async () => {
+    document.body.innerHTML = '<div id="code" contenteditable aria-label="One-time code"></div>';
+    const answer = wait('text', { text: '739104' }, 150);
+    setTimeout(() => ((document.getElementById('code') as HTMLElement).textContent = '739104'), 20);
+    await expect(answer).resolves.toEqual({ ok: true, op: 'waitFor', met: false });
+  });
+
   it('waits for an element to show and to leave', async () => {
     document.body.innerHTML = '<button id="save" type="button">Save</button><p id="spinner" role="status" aria-label="Loading">…</p>';
     const text = snapshot();
