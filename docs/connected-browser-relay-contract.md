@@ -146,7 +146,7 @@ character (soft hyphen, zero-width characters, variation selectors), a trailing
 dot or more than 253 characters is refused.
 A non-canonical origin is refused (`INVALID_REQUEST`), never rewritten. The extension
 sends only origins that `URL.origin` gives back unchanged, so it never sends a host
-the Gateway would rewrite.
+the Gateway would refuse as non-canonical.
 
 Shared-tab grants: the person shares one existing tab with an agent ("Let the agent use this
 tab"). Commands on that tab run under the grant whoever opened it; the grant authorizes no other
@@ -524,7 +524,8 @@ the person has them on) `observation_contract` and `batch_contract`, and only in
 field agrees to the contract. A Gateway that refuses it with `INVALID_REQUEST` and
 `params must be an object with only the documented fields: json: unknown field "visual_contract"`
 gets one retry without it, on self-hosted and Cloud connections alike. A Gateway that names
-`relay_contract` or an older field instead gets its retry without `visual_contract` as well: the
+`relay_contract` instead gets its retry without `visual_contract` as well, and so does a
+self-hosted Gateway that names an older field (see [Methods](#methods-extension--gateway)): the
 field builds on relay contract 2, so a Gateway that does not know an older one does not know it
 either. `qgp_contract` is negotiated on its own and is kept when `visual_contract` is dropped. The
 negotiation is repeated on every attach; turning Advanced mode off re-attaches without the field.
@@ -674,8 +675,8 @@ both fields. On a connection that did not negotiate `recipe_contract: 1`, `recip
 - `steps`: 1 to 30, from the allowlist `navigate`, `click`, `type` (`submit?`), `select`, `press`
   (`key`, the `press` keys), `wait` (`ms` or `text`) and `extract`. Unknown step fields are refused
   (`invalid_params`). `select` steps are accepted by the schema but a recipe that holds one is
-  refused whole with `unsupported_capability` before anything runs, until the `select` page
-  operation exists in this extension.
+  refused whole with `unsupported_capability` before anything runs, until the recipe runner
+  supports `select` steps.
 - `origin`: one exact origin, which must be in the grant (`origin_not_granted` otherwise). Every
   step except `navigate` runs only while the tab shows it; a `navigate` must stay on it.
 - `params`: values for one run, at most 30. A `type` step names its value by `param`; a `navigate`
