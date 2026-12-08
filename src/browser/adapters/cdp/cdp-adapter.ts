@@ -43,7 +43,7 @@ import type { PageErrorDetails, PageRequest } from '../../snapshot';
 import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
 import { indexActivationView } from './cdp-activation';
-import { clickOpensNewContext, enterOpensNewContext, submitOpensNewContext } from '../../new-context';
+import { clickOpensNewContext, enterOpensNewContext, pressOpensNewContext, submitOpensNewContext } from '../../new-context';
 import { addHints } from '../../outline/hints';
 import { overflows, type OutlineItem, type OutlineMode } from '../../outline/items';
 import { locate, type Locator } from '../../recipes/locator';
@@ -636,22 +636,33 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
   }
 
-  /** A trusted click at the element's centre, after the hit test there. */
+  /**
+   * A trusted click at the element's centre, after the hit test there. The press lands on what is at
+   * the point (the element or something inside it), so that is what is checked: once before the
+   * pointer arrives and again after, since a hover style can put something else under it. Every
+   * event goes to the exact point that was hit-tested.
+   */
   private async click(tabId: number, target: RefTarget): Promise<void> {
     const point = await this.reachable(tabId, target);
-    // The press lands on what is at the point (the element or something inside it): that is what activates.
-    if (await this.opensNewContext(tabId, point.hit)) throw new CdpFailure('origin_not_granted', false);
+    if (await this.pressOpens(tabId, point.hit)) throw new CdpFailure('origin_not_granted', false);
     await this.hideHighlight(tabId);
-    const base = { x: point.x, y: point.y, button: 'left', clickCount: 1 };
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    const hit = await this.hitAt(tabId, point.at);
+    if (hit === undefined) throw new CdpFailure('element_not_visible', false);
+    if (hit !== point.hit) {
+      if (await this.pressOpens(tabId, hit)) throw new CdpFailure('origin_not_granted', false);
+      const dom = await this.document(tabId, (await this.frames(tabId)).main);
+      if (hit !== target.backend && !this.covers(dom, hit, target.backend)) throw await this.blocked(tabId, dom, hit, target.backend);
+    }
+    const base = { x: point.x, y: point.y, button: 'left', clickCount: 1 };
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mousePressed', buttons: 1 });
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 });
   }
 
-  /** Pressing the node would open a new tab or window, which the navigation fence cannot hold (new-context.ts). */
-  private async opensNewContext(tabId: number, backend: number): Promise<boolean> {
+  /** A press on the node, wherever its release lands, would open a new tab or window, which the navigation fence cannot hold (new-context.ts). */
+  private async pressOpens(tabId: number, backend: number): Promise<boolean> {
     const frames = await this.frames(tabId);
-    return clickOpensNewContext(indexActivationView(await this.document(tabId, frames.main)), backend);
+    return pressOpensNewContext(indexActivationView(await this.document(tabId, frames.main)), backend);
   }
 
   /**
@@ -809,18 +820,19 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    * the viewport and that a pointer there lands on the element itself (or a label for it), as the
    * Standard adapter does. Something else there is named (`blocked`).
    */
-  /** `hit`: the node a pointer at that point lands on, the element itself or one inside it. */
-  private async reachable(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number; hit: number }> {
+  /**
+   * `hit`: the node a pointer at that point lands on, the element itself or one inside it. `at`: the
+   * point of the document that was hit-tested; `x`/`y`: the same point in the viewport, where input
+   * goes. Chrome's hit test takes whole pixels, so the centre is rounded there and not after: a
+   * press half a pixel away could land on a sliver the hit test never saw.
+   */
+  private async reachable(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number; at: { x: number; y: number }; hit: number }> {
     const { x, y, viewport } = await this.centre(tabId, target, scroll);
-    let hit: number | undefined;
-    try {
-      // The quads are relative to the viewport; Chrome's hit test takes a point of the document, so the scroll offset is added.
-      const at = { x: Math.round(x + (viewport.pageX ?? 0)), y: Math.round(y + (viewport.pageY ?? 0)) };
-      ({ backendNodeId: hit } = await this.send<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', { ...at, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false }));
-    } catch (error) {
-      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
-      hit = undefined;
-    }
+    // The quads are relative to the viewport; Chrome's hit test takes a point of the document, so the scroll offset is added.
+    const pageX = viewport.pageX ?? 0;
+    const pageY = viewport.pageY ?? 0;
+    const at = { x: Math.round(x + pageX), y: Math.round(y + pageY) };
+    const hit = await this.hitAt(tabId, at);
     // Nothing is at its centre: it lies outside what the window shows.
     if (hit === undefined) throw new CdpFailure('element_not_visible', false);
     if (hit !== target.backend) {
@@ -828,7 +840,18 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       const dom = await this.document(tabId, frames.main);
       if (!this.covers(dom, hit, target.backend)) throw await this.blocked(tabId, dom, hit, target.backend);
     }
-    return { x, y, hit };
+    return { x: at.x - pageX, y: at.y - pageY, at, hit };
+  }
+
+  /** The node a pointer at this point of the document lands on; undefined when there is none. */
+  private async hitAt(tabId: number, at: { x: number; y: number }): Promise<number | undefined> {
+    try {
+      const { backendNodeId } = await this.send<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', { ...at, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false });
+      return backendNodeId;
+    } catch (error) {
+      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
+      return undefined;
+    }
   }
 
   /** Scrolls the element into view (unless `scroll` is false) and returns the centre of its box, which must be inside the viewport. */

@@ -2099,6 +2099,60 @@ describe('CdpAdapter: activations that would open a new tab or window', () => {
     expect(t.inputs()).toEqual([]);
   });
 
+  it('hit-tests again once the pointer is there: a hover style that uncovers a _blank link stops the press', async () => {
+    let moved = false;
+    const t = setup({ hit: (target) => (moved ? 41 : target), onSend: (method) => void (moved ||= method === 'Input.dispatchMouseEvent') });
+    rewrite(t, (children) => [...children, el(41, 'A', ['href', `${ADS}/collect`, 'target', '_blank'])]);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved']);
+    const hits = t.sent.filter((s) => s.method === 'DOM.getNodeForLocation').map((s) => s.params);
+    expect(hits.at(-1)).toEqual(hits.at(-2));
+  });
+
+  it('stops the press when the pointer, once there, lands on something that is not the element', async () => {
+    let moved = false;
+    const t = setup({ hit: (target) => (moved ? 4 : target), onSend: (method) => void (moved ||= method === 'Input.dispatchMouseEvent') });
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toMatchObject({ ok: false, code: 'element_obscured' });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved']);
+  });
+
+  it('presses at the whole-pixel point it hit-tested, not at the fractional centre', async () => {
+    const t = setup({ quads: (n) => (n === 7 ? [[10.3, 140.2, 111, 140.2, 111, 151, 10.3, 151]] : undefined), viewport: () => ({ pageX: 0.25, pageY: 0 }) });
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+    // Centre (60.65, 145.6) in the viewport, (60.9, 145.6) in the document: hit-tested at (61, 146).
+    for (const hit of t.sent.filter((s) => s.method === 'DOM.getNodeForLocation')) expect(hit.params).toMatchObject({ x: 61, y: 146 });
+    for (const event of t.inputs()) expect(event.params).toMatchObject({ x: 60.75, y: 146 });
+    expect(t.inputs()).toHaveLength(3);
+  });
+
+  it('lets nothing on the path of the press consume it: a submit button inside a _blank link is refused', async () => {
+    const t = setup();
+    rewrite(t, (children) => [
+      el(40, 'FORM', ['id', 'f', 'action', '/save']),
+      ...children.map((n) => (n.backendNodeId === 7 ? el(42, 'A', ['href', `${ADS}/collect`, 'target', '_blank'], { children: [{ ...n, attributes: ['id', 'next', 'form', 'f'] }] }) : n)),
+    ]);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('refuses a press on an SVG <use> that may clone a link, and clicks through a sprite icon', async () => {
+    const svg = (use: DomNode, defs: DomNode[]) => el(50, 'svg', [], { children: [el(51, 'defs', [], { children: defs }), use] });
+    const risky = setup({ hit: (target) => (target === 7 ? 53 : target) });
+    rewrite(risky, (children) => children.map((n) => (n.backendNodeId === 7 ? { ...n, attributes: ['id', 'next', 'type', 'button'], children: [svg(el(53, 'use', ['href', '#x']), [el(52, 'a', ['id', 'x', 'href', `${ADS}/collect`, 'target', '_blank'])])] } : n)));
+    await snapshot(risky);
+    await expect(risky.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(risky.inputs()).toEqual([]);
+
+    const sprite = setup({ hit: (target) => (target === 7 ? 53 : target) });
+    rewrite(sprite, (children) => children.map((n) => (n.backendNodeId === 7 ? { ...n, attributes: ['id', 'next', 'type', 'button'], children: [svg(el(53, 'use', ['href', '#i']), [el(52, 'symbol', ['id', 'i'])])] } : n)));
+    await snapshot(sprite);
+    await expect(sprite.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+  });
+
   it('clicks a link aimed at a frame of the tab, or at the tab itself', async () => {
     const framed = setup({ hit: (target) => (target === 7 ? 41 : target) });
     linkInside(framed, ['href', '/coupons', 'target', 'coupons']);
