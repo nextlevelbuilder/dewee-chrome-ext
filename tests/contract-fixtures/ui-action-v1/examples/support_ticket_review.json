@@ -1,0 +1,18 @@
+{
+  "schema": "dewee.ui-action.v1",
+  "id": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a1c",
+  "kind": "support_ticket_review",
+  "status": "pending",
+  "title": "Send this report to Dewee Support?",
+  "body": "Nothing is sent until you choose Send.",
+  "payload": {
+    "proposal_id": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a1d",
+    "destination": "dewee_support",
+    "report_kind": "bug",
+    "report_title": "Cron runs an hour late after the clock change",
+    "body_markdown": "### Kind\n\nbug\n\n### Summary\n\nDaily reminders run at 10:00 instead of 09:00 since the clock change.\n\n### Verified evidence\n\n- Release: `v3.68.0`",
+    "redaction_count": 1
+  },
+  "created_at": "2026-10-06T10:00:00Z",
+  "expires_at": "2026-10-07T10:00:00Z"
+}

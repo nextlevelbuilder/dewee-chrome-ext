@@ -21,6 +21,7 @@ export const uiActionKinds = [
   'command_preview',
   'setup_progress',
   'handoff',
+  'support_ticket_review',
 ] as const;
 export type UiActionKind = (typeof uiActionKinds)[number];
 
@@ -72,11 +73,17 @@ export const secretRequestPayload = z
   // Exfiltration guard: a card may never name where a secret is sent.
   .refine((p) => p.target.url === undefined, 'target.url is not allowed');
 
-export const oauthRequestPayload = z.strictObject({
-  provider: code,
-  server_id: uuid.optional(),
-  scopes: z.array(z.string().min(1).max(200).regex(/^\S+$/)).max(20).optional(),
-});
+export const oauthRequestPayload = z
+  .strictObject({
+    provider: code,
+    server_id: uuid.optional(),
+    // The person signs in to their own account; `hosted` asks an owner or admin to renew the
+    // server's shared sign-in, which only the signed-in Dewee control plane can finish.
+    user_scoped: z.boolean().optional(),
+    hosted: z.boolean().optional(),
+    scopes: z.array(z.string().min(1).max(200).regex(/^\S+$/)).max(20).optional(),
+  })
+  .refine((p) => !p.hosted || (p.provider === 'mcp' && !p.user_scoped), 'hosted is only for a shared mcp sign-in');
 
 export const permissionRequestPayload = z.strictObject({
   approval_id: text(100).min(1),
@@ -136,6 +143,16 @@ export const handoffPayload = z.strictObject({
   probe_expires_at: rfc3339.optional(),
 });
 
+/** A support report an agent drafted (already redacted by the server), for the person to send or cancel. */
+export const supportTicketReviewPayload = z.strictObject({
+  proposal_id: uuid,
+  destination: z.enum(['dewee_support', 'dewee_feedback']),
+  report_kind: z.enum(['bug', 'feature_request', 'integration_request']),
+  report_title: text(150).min(1),
+  body_markdown: text(30000).min(1),
+  redaction_count: z.number().int().min(0),
+});
+
 export const uiActionPayloadSchemas = {
   choice_request: choiceRequestPayload,
   secret_request: secretRequestPayload,
@@ -148,6 +165,7 @@ export const uiActionPayloadSchemas = {
   command_preview: commandPreviewPayload,
   setup_progress: setupProgressPayload,
   handoff: handoffPayload,
+  support_ticket_review: supportTicketReviewPayload,
 } as const satisfies Record<UiActionKind, z.ZodType>;
 
 export type UiActionPayloadByKind = { [K in UiActionKind]: z.infer<(typeof uiActionPayloadSchemas)[K]> };
@@ -179,6 +197,7 @@ export const uiActionEnvelope = z
     envelopeOf('command_preview'),
     envelopeOf('setup_progress'),
     envelopeOf('handoff'),
+    envelopeOf('support_ticket_review'),
   ])
   .refine((e) => Date.parse(e.expires_at) > Date.parse(e.created_at), 'expires_at must be after created_at')
   .refine((e) => JSON.stringify(e.payload).length <= 16 * 1024, 'payload exceeds 16 KiB');

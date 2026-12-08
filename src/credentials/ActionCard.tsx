@@ -1,7 +1,8 @@
 /**
  * Renders one validated `dewee.ui-action.v1` card from a fixed list of kinds. Agent text (title,
  * body) is shown as plain text, never as HTML or Markdown. Kinds answered through other Dewee
- * routes (approvals, uploads) are shown read-only with a pointer to Dewee.
+ * routes (approvals, uploads) or that need a view the panel does not have (a support report to
+ * review) are shown read-only with a pointer to Dewee.
  */
 import { useState } from 'react';
 import { isUiActionOpen, type UiActionCard, type UiActionPayloadByKind } from '@/protocol/ui-action';
@@ -181,6 +182,7 @@ function CardBody({ card, respond, deweeUrl }: CardProps) {
     case 'upload_request':
     case 'connection_test':
     case 'handoff':
+    case 'support_ticket_review': // the panel does not show the report, so it offers no Send either
       return open ? (
         <p className="muted small">
           {t('card.openInDewee')}{' '}
