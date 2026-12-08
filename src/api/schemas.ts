@@ -4,6 +4,7 @@
  */
 import { z } from 'zod';
 import { pageContextVersions } from '@/protocol/page-context';
+import { versionList } from '@/protocol/versions';
 import { parseUiActionView, type UiActionCard } from '@/protocol/ui-action';
 
 const nullableString = z.string().nullish().transform((v) => v ?? undefined);
@@ -42,6 +43,8 @@ export const agentsResponse = z.object({
   super_agent_key: nullableString,
   /** Page-context envelope versions the workspace's runtime accepts on `chat/stream`; absent on servers that accept none. */
   page_context_versions: pageContextVersions,
+  /** Recipe contract versions the workspace serves (docs/adr/adr-005); absent on servers that serve none. */
+  browser_recipe_versions: versionList,
 });
 
 export const session = z.object({

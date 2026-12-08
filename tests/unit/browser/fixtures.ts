@@ -41,6 +41,7 @@ const CLASS: Record<BrowserCommand['action'], 'read' | 'interact'> = {
   resolve_visual: 'read',
   webmcp_discover: 'read',
   webmcp_invoke: 'interact',
+  recipe_run: 'interact',
 };
 
 /** A raw `browser.command` payload as the Gateway sends it. */

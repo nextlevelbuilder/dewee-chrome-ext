@@ -145,6 +145,8 @@ export function collectAxItems(input: ItemsInput): OutlineItem[] {
       state,
       ...place(env, node),
       ...(role === 'link' ? { link: true } : {}),
+      // A control the document does not list cannot be checked: it counts as a secret field, as it does when it is described.
+      ...(info === undefined || isSensitiveNode(info, collapse(node.name?.value)) ? { sensitive: true as const } : {}),
       own: () => ownHint({ icon: (icons ??= iconsOf(input.dom)).get(backend), description: info?.attrs.get('aria-description'), idents: [info?.attrs.get('data-testid'), info?.attrs.get('id'), info?.attrs.get('name')] }),
       context: () => (row ? contextHint(rowName(map, row)) : ''),
     };

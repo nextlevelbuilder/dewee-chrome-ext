@@ -6,7 +6,7 @@
  * the approval cards waiting for the person and the steps only the person can do (hand-offs).
  */
 import { z } from 'zod';
-import { grantSchema } from './protocol';
+import { grantSchema, LOCATOR_NAME_MAX, RECIPE_MAX_STEPS, RECIPE_NAME_MAX, RECIPE_STEP_ACTIONS } from './protocol';
 import { QGP_ENFORCEMENTS, QGP_EXECUTIONS, QGP_STRATEGIES, QGP_VERDICTS } from './qgp/contract';
 import { QGP_MODES, QGP_POLICY_NOTES, QGP_VISUAL_PREFS } from './qgp/policy';
 
@@ -95,11 +95,31 @@ export const panelStateSchema = z.object({
       id: z.string(),
       agentName: z.string(),
       channel: z.string(),
-      action: z.enum(['click', 'type', 'press', 'webmcp_invoke']),
+      action: z.enum(['click', 'type', 'press', 'webmcp_invoke', 'recipe_run']),
       domain: z.string(),
       target: z.string(),
       submit: z.boolean(),
       preview: z.string().max(200).optional(),
+      /** A Recipe Receipt: every step of the recipe that is about to run, as the recipe states it. */
+      recipe: z
+        .object({
+          name: z.string().max(RECIPE_NAME_MAX),
+          origin: z.string().max(300),
+          steps: z
+            .array(
+              z.object({
+                action: z.enum(RECIPE_STEP_ACTIONS),
+                role: z.string().max(40).optional(),
+                name: z.string().max(LOCATOR_NAME_MAX).optional(),
+                param: z.string().max(40).optional(),
+                preview: z.string().max(200).optional(),
+                submit: z.literal(true).optional(),
+                key: z.string().max(20).optional(),
+              }),
+            )
+            .max(RECIPE_MAX_STEPS),
+        })
+        .optional(),
     }),
   ),
 });

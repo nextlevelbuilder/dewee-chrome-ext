@@ -35,6 +35,7 @@ const COPY = {
     wait: 'Waiting for the page',
     screenshot: 'Taking a screenshot',
     tool: 'Using a tool of this page',
+    recipe: 'Running a recipe',
   },
   vi: {
     title: 'Dewee · AI đang điều khiển tab này',
@@ -59,6 +60,7 @@ const COPY = {
     wait: 'Đang chờ trang',
     screenshot: 'Đang chụp màn hình',
     tool: 'Đang dùng công cụ của trang',
+    recipe: 'Đang chạy một công thức',
   },
 } as const satisfies Record<Lang, Record<string, string>>;
 
@@ -78,6 +80,7 @@ const ACTION_KEYS: Record<string, CopyKey> = {
   wait: 'wait',
   screenshot: 'screenshot',
   webmcp_invoke: 'tool',
+  recipe_run: 'recipe',
 };
 
 const TARGET_MAX = 40;

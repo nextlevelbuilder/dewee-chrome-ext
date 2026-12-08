@@ -79,6 +79,31 @@ Only active agents the caller may chat with. `is_super` is true for `agent_key =
 
 **Proposed, not served yet ([dewee#3853](https://github.com/nextlevelbuilder/dewee/issues/3853)):** a top-level `page_context_versions: [1]` lists the Page Context Attachment envelope versions this workspace accepts on `chat/stream`. The client reads it leniently: absent, empty or malformed means none, and then it reads no page and sends no `page_context`.
 
+**Proposed, not served yet ([dewee#3765](https://github.com/nextlevelbuilder/dewee/issues/3765)):** a top-level `browser_recipe_versions: [1]` lists the browser recipe contract versions this workspace serves. Read the same way: absent, empty or malformed means none, and then the client shows no workflow recorder, lists no recipes and calls neither recipes route.
+
+### `GET /workspaces/{id}/browser/recipes` (proposed)
+
+```json
+{ "recipes": [ { "id": "rcp_export_invoices", "name": "Export invoices", "shortcut": "export-invoices", "origin": "https://shop.example.test", "status": "verified" } ] }
+```
+
+The recipes of the workspace the caller may use. No query string: the client asks for the whole list and filters it by the origin of the tab in front, so the site a person is on is not sent to ask. `shortcut` is `[a-z0-9][a-z0-9-]{0,31}`; `origin` is one exact origin; `status` is the Gateway's word and is shown as it is. An entry the client cannot read is dropped; the first 200 are kept. Choosing one in the composer writes `/<shortcut> ` into the draft; the person sends it and the Gateway decides what runs.
+
+### `POST /workspaces/{id}/browser/recipes` (proposed)
+
+Saves a recorded workflow as a draft. Sent once, never retried by the client.
+
+```json
+{ "recipe_contract": 1, "name": "Export invoices", "shortcut": "export-invoices", "origin": "https://shop.example.test",
+  "steps": [
+    { "action": "click", "locator": { "role": "link", "name": "Invoices", "exact": true } },
+    { "action": "select", "locator": { "role": "combobox", "name": "Month", "exact": true }, "param": "month" },
+    { "action": "type", "locator": { "role": "searchbox", "name": "Search invoices", "exact": true }, "param": "query", "submit": true }
+  ] }
+```
+
+Response: `{ "recipe": { "id": "rcp_export_invoices", "status": "draft" } }`. Steps are `click`, `type` and `select` only, 1 to 30, each with a Semantic Locator ([relay contract](connected-browser-relay-contract.md#recipes-proposed)). A draft never carries a value: a field is a parameter name (`[a-z][a-z0-9_]{0,39}`). The Gateway should validate it the same way, own the draft/verified life cycle, and treat locator names as untrusted page text.
+
 ### `GET /workspaces/{id}/sessions?agent_key=&limit=20&offset=0`
 
 ```json
@@ -330,6 +355,8 @@ Ticket rules in the extension (`src/browser/session/cloud-ticket.ts`, `src/brows
 **Who the records belong to.** The person is identified by `user.id` of `GET /me`, read by the service worker at sign-in and kept with the credential (not a secret; it ends with the sign-in; a session stored before it was kept gets it through one token renewal, tried again at most every 5 minutes while `/me` cannot be read). What the connected browser keeps for a Cloud profile is keyed by profile, person and workspace: `browserDevice:`, `browserGrants:`, `browserControl:` (and `browserTabs:`, `browserDebugger:` in `storage.session`) under `<profile>:<person>:<workspace>`, and the policy acceptance under `browserPolicy:<profile>:<person>`. A workspace switch, another person signing in, or a sign-out stops the session (shared tabs revoked, socket closed, commands cancelled, approvals denied, owned tabs and grants forgotten) and nothing kept for one person or workspace is read for another: the next person accepts the policy and registers the browser themselves, and a Pause or Stop comes back only for the person and workspace it was set in. While the person cannot be confirmed (`identity_unavailable`, for example offline at start) no ticket is asked for and nothing stored is used. Records an earlier version kept under the profile id alone are moved once to the person signed in and the workspace selected at that moment.
 
 ## Backend status
+
+Not on Dewee yet: browser recipes. The `recipe_contract` attach field and `recipe_run` action of the relay, the `browser_recipe_versions` capability and the two `browser/recipes` routes above are this extension's proposal for [dewee#3765](https://github.com/nextlevelbuilder/dewee/issues/3765), which fixes no wire shape yet. Until a Gateway negotiates them the extension behaves exactly as before.
 
 Already on Dewee `dev`: runtime SSE frames including `ui_action`, the UI action store with respond, appliers, human-actor gate and continuation, `GET /v1/auth/token/status`, and owner-bound API keys.
 

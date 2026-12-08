@@ -29,9 +29,11 @@ export const Composer = forwardRef<
     tools?: React.ReactNode;
     /** The message box got focus (the person is about to write). */
     onFocus?(): void;
+    /** Recipes of the site in front, offered while the text is a lone `/word`. Choosing one only writes it into the box. */
+    shortcuts?: ReadonlyArray<{ shortcut: string; name: string }>;
   }
 >(
-  function Composer({ agentName, busy, disabled, draft, onDraftTaken, draftKey, draftContinuesFrom, onSend, onStop, tools, onFocus }, ref) {
+  function Composer({ agentName, busy, disabled, draft, onDraftTaken, draftKey, draftContinuesFrom, onSend, onStop, tools, onFocus, shortcuts }, ref) {
     const { t } = useI18n();
     const { text, setText, clear } = useComposerDraft(draftKey, draftContinuesFrom);
     // A new draft goes above whatever is already typed, so nothing the person wrote is lost.
@@ -75,6 +77,9 @@ export const Composer = forwardRef<
       if (changed && !disabled && document.activeElement === document.body) inputRef.current?.focus({ preventScroll: true });
     }, [busy, locked, disabled]);
 
+    const typed = /^\/([a-z0-9-]*)$/.exec(text);
+    const offered = typed && shortcuts ? shortcuts.filter((entry) => entry.shortcut.startsWith(typed[1] ?? '')).slice(0, 8) : [];
+
     function submit() {
       const value = text.trim();
       if (!value || busy || disabled) return;
@@ -91,6 +96,26 @@ export const Composer = forwardRef<
         }}
       >
         {tools}
+        {offered.length ? (
+          <ul className="composer-shortcuts" aria-label={t('recipes.shortcuts')} data-testid="recipe-shortcuts">
+            {offered.map((entry) => (
+              <li key={entry.shortcut}>
+                <button
+                  type="button"
+                  className="composer-shortcut"
+                  onClick={() => {
+                    // Written into the box only: the person still presses Send.
+                    setText(`/${entry.shortcut} `);
+                    inputRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  <code>/{entry.shortcut}</code>
+                  <span className="muted small truncate">{entry.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
         <div className="composer-box">
           <textarea
             ref={inputRef}

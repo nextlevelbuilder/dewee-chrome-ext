@@ -133,7 +133,8 @@ export class BrowserRelay {
   private server: Server | null = null;
   origin = '';
 
-  constructor(private readonly options: { relayContract?: 1 | 2; visualContract?: boolean; qgpContract?: 1 } = {}) {}
+  /** `recipeContract`: the Gateway also knows the proposed `recipe_contract` attach field; otherwise it refuses it as any unknown field. */
+  constructor(private readonly options: { relayContract?: 1 | 2; visualContract?: boolean; qgpContract?: 1; recipeContract?: boolean } = {}) {}
 
   async start(): Promise<void> {
     const server = createServer((req, res) => this.http(req, res));
@@ -166,7 +167,7 @@ export class BrowserRelay {
     const grantId = options.grantId ?? this.activeGrant()?.grant_id;
     if (!connection?.deviceId || !grantId) throw new Error('no attached device or grant');
     const commandId = randomUUID();
-    const interact = ['open', 'navigate', 'click', 'type', 'press', 'close'].includes(action);
+    const interact = ['open', 'navigate', 'click', 'type', 'press', 'close', 'recipe_run'].includes(action);
     const outcome = new Promise<CommandOutcome>((resolve) => this.waiters.set(commandId, resolve));
     connection.send({
       type: 'event',
@@ -301,6 +302,7 @@ export class BrowserRelay {
     if (method === 'browser.device.attach') {
       this.attaches.push(params);
       if ('relay_contract' in params && (this.options.relayContract ?? 1) < 2) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "relay_contract"');
+      if ('recipe_contract' in params && !this.options.recipeContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "recipe_contract"');
       if ('visual_contract' in params && !this.options.visualContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "visual_contract"');
       if ('qgp_contract' in params && !this.options.qgpContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "qgp_contract"');
     }
@@ -317,7 +319,7 @@ export class BrowserRelay {
         if (!device || device.revoked_at) return fail('NOT_FOUND', 'unknown device');
         device.online = true;
         connection.deviceId = deviceId;
-        return ok({ device_id: deviceId, grants: this.grantsFor(deviceId), ...('relay_contract' in params ? { relay_contract: 2 } : {}), ...('qgp_contract' in params ? { qgp_contract: 1 } : {}) });
+        return ok({ device_id: deviceId, grants: this.grantsFor(deviceId), ...('relay_contract' in params ? { relay_contract: 2 } : {}), ...('recipe_contract' in params ? { recipe_contract: 1 } : {}), ...('qgp_contract' in params ? { qgp_contract: 1 } : {}) });
       }
       case 'browser.device.heartbeat':
         return this.devices.has(deviceId) ? ok({}) : fail('NOT_FOUND', 'unknown device');

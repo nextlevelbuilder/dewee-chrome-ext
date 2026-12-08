@@ -54,6 +54,7 @@ interface ContractV2 {
 
 const dir = join(__dirname, '../../contract-fixtures');
 const contract = JSON.parse(readFileSync(join(dir, 'connected-browser-relay-v2/contract.json'), 'utf8')) as ContractV2;
+const RECIPE_ACTIONS: readonly string[] = Object.keys((JSON.parse(readFileSync(join(dir, 'browser-recipes-proposed/contract.json'), 'utf8')) as { actions: Record<string, unknown> }).actions);
 const v1 = JSON.parse(readFileSync(join(dir, 'connected-browser-relay-v1/contract.json'), 'utf8')) as { error_codes: string[]; actions: Record<string, unknown>; press_keys: string[] };
 
 /** The keys a strict Zod object accepts; for a union, the keys of every member. */
@@ -78,7 +79,8 @@ describe('Connected Browser Relay contract 2', () => {
   });
 
   it('adds no action, error code or key to contract 1', () => {
-    expect([...RELAY_ACTIONS].sort()).toEqual(Object.keys(v1.actions).sort());
+    // `recipe_run` belongs to the recipe contract, negotiated in its own field (recipes.contract.test.ts).
+    expect(RELAY_ACTIONS.filter((action) => !RECIPE_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
     expect([...ERROR_CODES].sort()).toEqual([...v1.error_codes].sort());
     expect([...PRESS_KEYS]).toEqual(v1.press_keys);
   });
@@ -97,7 +99,7 @@ describe('Connected Browser Relay contract 2', () => {
   });
 
   it('adds exactly the listed parameters, to exactly the listed actions', () => {
-    for (const action of ACTIONS) {
+    for (const action of ACTIONS.filter((name) => !RECIPE_ACTIONS.includes(name))) {
       const added = keysOf(actionParamsSchemas[action]).filter((key) => V2_PARAMS.includes(key));
       expect({ action, added: added.sort() }).toEqual({ action, added: [...(contract.params[action] ?? [])].sort() });
     }

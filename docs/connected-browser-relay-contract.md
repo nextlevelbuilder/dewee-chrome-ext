@@ -238,8 +238,8 @@ extension's tests run against `tests/contract-fixtures/connected-browser-relay-v
 from that contract.
 
 **Negotiation.** The extension sends `relay_contract: 2` as the last field of
-`browser.device.attach` (followed only by `qgp_contract` while the person has action checks on and by
-`visual_contract` while Advanced mode is on; see below). A Gateway that accepts the field agrees to contract 2; it may also answer
+`browser.device.attach` (followed only by `recipe_contract`, by `qgp_contract` while the person has action checks on
+and by `visual_contract` while Advanced mode is on; see below). A Gateway that accepts the field agrees to contract 2; it may also answer
 with `relay_contract` in the result, and the extension then uses that version (never above 2). A
 Gateway that refuses the field with `INVALID_REQUEST` and
 `params must be an object with only the documented fields: json: unknown field "relay_contract"`
@@ -327,7 +327,7 @@ the extension's tests run against `tests/contract-fixtures/connected-browser-vis
 hand from that issue.
 
 **Negotiation.** The extension sends `visual_contract: 1` as the last field of
-`browser.device.attach`, after `relay_contract` (and `qgp_contract`, when action checks are on), and only in an attach that announces the
+`browser.device.attach`, after `relay_contract`, `recipe_contract` and (when action checks are on) `qgp_contract`, and only in an attach that announces the
 `advanced` capability (the Advanced build with the person's opt-in on). A Gateway that accepts the
 field agrees to the contract. A Gateway that refuses it with `INVALID_REQUEST` and
 `params must be an object with only the documented fields: json: unknown field "visual_contract"`
@@ -433,7 +433,7 @@ negotiated separately from the relay contract. The full description is
 (`nextlevelbuilder/dewee#1553`) has no wire definition yet, so this is the extension's proposal
 (`tests/contract-fixtures/qgp-browser-v1-proposed`). In short:
 
-- **Attach.** `qgp_contract: 1`, sent after `relay_contract` (and before `visual_contract`) only while action checks are on. A
+- **Attach.** `qgp_contract: 1`, sent after `relay_contract` and `recipe_contract` (and before `visual_contract`) only while action checks are on. A
   Gateway that refuses it with `... unknown field "qgp_contract"` gets a retry without that one
   field; `relay_contract` and the others are kept. Dropping `relay_contract` likewise keeps
   `qgp_contract`.
@@ -447,6 +447,104 @@ negotiated separately from the relay contract. The full description is
 - **Refusals.** `qgp` on a connection that did not negotiate it: `unsupported_capability`. A `qgp`
   the extension cannot validate strictly, or on another action: `invalid_params`. Both before the
   ack; nothing runs. No error code is added.
+
+## Recipes (proposed)
+
+**Proposed, not served yet.** [dewee#3765](https://github.com/nextlevelbuilder/dewee/issues/3765)
+names the pieces (`recipe_run`, the Semantic Locator, `recipe_drift`) but fixes no JSON. What follows
+is what this extension implements, with golden fixtures in
+`tests/contract-fixtures/browser-recipes-proposed/contract.json`; the reasons are in
+[ADR-005](adr/adr-005-declarative-recipes-and-workflow-recorder.md). The Gateway decides which
+recipe runs and when; the extension only runs the steps it is sent.
+
+**Negotiation.** `browser.device.attach` carries `recipe_contract: 1` right after
+`relay_contract` (before `qgp_contract` and `visual_contract`, when those are sent). A Gateway that knows it echoes `recipe_contract: 1` in the attach result. One
+that does not refuses the attach by name (`... unknown field "recipe_contract"`), and the extension
+attaches again without it, keeping `relay_contract: 2`. A refusal that names `relay_contract` drops
+both fields. On a connection that did not negotiate `recipe_contract: 1`, `recipe_run` answers
+`unsupported_capability` and nothing runs.
+
+**Command.** `recipe_run`, class `interact`, capability `browser.control`:
+
+```json
+{ "tab": "t1", "recipe_id": "rcp_export_invoices", "recipe_version": 3,
+  "origin": "https://shop.example.test", "name": "Export invoices",
+  "steps": [
+    { "action": "navigate", "url": "https://shop.example.test/invoices?month={{month}}" },
+    { "action": "type", "locator": { "role": "searchbox", "name": "Search invoices" }, "param": "query" },
+    { "action": "click", "locator": { "role": "button", "name": "Filter", "exact": true, "landmark": "form \"Invoices\"" } },
+    { "action": "wait", "text": "Results" },
+    { "action": "extract", "locator": { "role": "link", "name": "Download", "nth": 0 } }
+  ],
+  "params": { "month": "2026-11", "query": "acme" } }
+```
+
+- `steps`: 1 to 30, from the allowlist `navigate`, `click`, `type` (`submit?`), `select`, `press`
+  (`key`, the `press` keys), `wait` (`ms` or `text`) and `extract`. Unknown step fields are refused
+  (`invalid_params`). `select` steps are accepted by the schema but a recipe that holds one is
+  refused whole with `unsupported_capability` before anything runs, until the `select` page
+  operation exists in this extension.
+- `origin`: one exact origin, which must be in the grant (`origin_not_granted` otherwise). Every
+  step except `navigate` runs only while the tab shows it; a `navigate` must stay on it.
+- `params`: values for one run, at most 30. A `type` step names its value by `param`; a `navigate`
+  URL may hold `{{param}}` placeholders, filled URL-encoded. A missing value is `invalid_params`
+  before anything runs. The extension never stores or logs `params`. A password, payment or
+  one-time-code field is never typed into, whatever the parameter is called.
+- `postconditions` and a step's `postcondition` are accepted and not verified.
+
+**Semantic Locator.** `{ role, name, exact?, landmark?, nth? }`, matched against the interactive
+outline of the page as it is when the step runs. `name` is a case-insensitive substring, or the
+whole name with `exact: true`; `landmark` is a landmark as the outline prints it (`form` or
+`form "Sign in"`); `nth` is 0-based among the matches. Exactly one control must be left: the
+extension never picks the closest.
+
+**Recipe Receipt.** A recipe with a `click`, `type`, `select` or `press` step shows the person one
+card before its first step: the agent, the recipe's name and origin, and every step as text, with
+the start of each value (none for a parameter named like a credential). It is denied
+(`approval_denied`) when no panel is open, the panel closes or the person says no, and taken down
+with the run's own error when Pause or Stop is pressed, the grant ends or the tab leaves the site.
+It covers only what it showed: a step whose control has another name than the card showed and
+needs confirmation under the [approval rule](#approval) gets its own card, and so does every
+`press` of `Enter`. A recipe with only `navigate`, `wait` and `extract` steps shows no card.
+
+**Result.** Once steps start, the command answers `ok: true` with a report:
+
+```json
+{ "tab": "t1", "url": "https://shop.example.test/invoices", "title": "Invoices",
+  "recipe_id": "rcp_export_invoices", "recipe_version": 3,
+  "status": "drift", "completed_count": 2, "stopped_reason": "recipe_drift",
+  "steps": [
+    { "step_index": 0, "action": "navigate", "status": "ok", "elapsed_ms": 412, "postcondition_verdict": "skipped" },
+    { "step_index": 1, "action": "type", "status": "ok", "elapsed_ms": 38, "postcondition_verdict": "skipped" },
+    { "step_index": 2, "action": "click", "status": "drift", "elapsed_ms": 9, "postcondition_verdict": "skipped" }
+  ],
+  "drift": { "step_index": 2, "reason": "not_found", "role": "button",
+    "candidates": [ { "role": "button", "name": "Apply filter", "landmark": "form \"Invoices\"", "hint": "", "disabled": false } ] } }
+```
+
+- `status`: `completed`, `drift` or `failed`. `stopped_reason` is `recipe_drift` or the error code
+  of the step that failed; `steps[].code` repeats it for that step. An `extract` step adds
+  `extracted: { role, name, state }`: what the outline prints for the control, never a field value.
+- `effect_unknown: true` is set only when the step that failed may have changed the page. Drift,
+  a refusal (`sensitive_field`, `element_not_interactable`, `approval_denied`, ...) and a failed
+  `wait` leave it out, however many earlier steps ran.
+- `drift.reason` is `not_found` or `ambiguous`. `candidates` holds at most 15 controls: those with
+  the locator's role, or the matches when it is ambiguous. No candidate is a sensitive field or
+  carries a value; names are cut to 120 characters and hints to 80. They are text from the page:
+  treat them as untrusted data like snapshot text. A grant without `browser.read` gets an empty list.
+- `postcondition_verdict` is always `skipped`. The extension never reports `pass`.
+- The error envelope is used, as for every command, when the recipe could not start (`invalid_params`,
+  `origin_not_granted`, `unsupported_capability`, `capability_not_granted`, `approval_denied`) or
+  the run itself was ended (Pause, Stop, a revoke, the deadline, the tab closing): `outcome_unknown`
+  once any step had an effect.
+  It is also used when the tab's address cannot be reported at the end (the tab left the grant's
+  origins, or Chrome site access is gone): the report is dropped, with that error, or
+  `outcome_unknown` once any step had an effect.
+- The command's `deadline` covers the whole run, including the time the person takes to read the
+  receipt. The Gateway should set it accordingly; a receipt still waiting at the deadline is taken
+  down and nothing runs.
+
+The recipe contract adds no error code, press key or capability.
 
 ## Agent tool surface
 

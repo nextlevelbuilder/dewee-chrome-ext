@@ -69,6 +69,8 @@ export interface AgentDirectory {
   agents: Agent[];
   /** Page-context envelope versions this workspace accepts on `chat/stream`; empty when it accepts none. */
   pageContextVersions: number[];
+  /** Recipe contract versions this workspace serves; empty when it serves none. */
+  recipeVersions: number[];
 }
 
 export function useAgents(client: DeweeClient | null, workspaceId: string | undefined, onAuthError: (e: DeweeApiError) => void) {
@@ -77,7 +79,7 @@ export function useAgents(client: DeweeClient | null, workspaceId: string | unde
     workspaceId ?? '',
     client && workspaceId ? async () => {
       const result = await client.agents(workspaceId);
-      return { agents: sortAgents(result.agents, result.super_agent_key ?? SUPER_AGENT_KEY), pageContextVersions: result.page_context_versions ?? [] };
+      return { agents: sortAgents(result.agents, result.super_agent_key ?? SUPER_AGENT_KEY), pageContextVersions: result.page_context_versions ?? [], recipeVersions: result.browser_recipe_versions ?? [] };
     } : null,
     onAuthError,
   );

@@ -47,7 +47,7 @@ describe('loadSettings and saveSettings', () => {
   it('round-trips a saved value', async () => {
     const settings: Settings = {
       ...withProfiles([cloud, gateway], 'p_gw'),
-      prefs: { theme: 'dark', locale: 'vi', showReasoning: true, showToolDetails: false, askOnSelection: true, connectedBrowser: true, askButtonPosition: 'auto', askInEditable: true, pageContext: true, pageContextSites: ['https://docs.example'], browserIndicator: 'watch', browserAgentCursor: false, browserHighlightMs: 800 },
+      prefs: { theme: 'dark', locale: 'vi', showReasoning: true, showToolDetails: false, askOnSelection: true, connectedBrowser: true, askButtonPosition: 'auto', askInEditable: true, pageContext: true, pageContextSites: ['https://docs.example'], workflowRecorder: true, browserIndicator: 'watch', browserAgentCursor: false, browserHighlightMs: 800 },
     };
     await saveSettings(settings);
     expect(await loadSettings()).toEqual(settings);
@@ -66,7 +66,7 @@ describe('loadSettings and saveSettings', () => {
 
   it('keeps stored theme and language and turns the display options off when an older value lacks them', async () => {
     await fakeBrowser.storage.local.set({ [SETTINGS_KEY]: { prefs: { theme: 'dark', locale: 'vi' } } });
-    expect((await loadSettings()).prefs).toEqual({ theme: 'dark', locale: 'vi', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false, pageContext: false, pageContextSites: [], browserIndicator: 'minimal', browserAgentCursor: true, browserHighlightMs: 600 });
+    expect((await loadSettings()).prefs).toEqual({ theme: 'dark', locale: 'vi', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: false, askButtonPosition: 'auto', askInEditable: false, pageContext: false, pageContextSites: [], workflowRecorder: false, browserIndicator: 'minimal', browserAgentCursor: true, browserHighlightMs: 600 });
   });
 
   it('defaults a profile without the remember flag to false', async () => {

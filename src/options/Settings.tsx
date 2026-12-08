@@ -331,6 +331,7 @@ export function Settings() {
             {settings?.prefs.askOnSelection ? <AskPosition settings={settings} update={update} /> : null}
             <PrefToggle pref="pageContext" label={t('settings.pageContext')} hint={t('settings.pageContext.hint')} settings={settings} update={update} />
             {settings?.prefs.pageContext ? <PageContextSites settings={settings} update={update} /> : null}
+            <PrefToggle pref="workflowRecorder" label={t('settings.workflowRecorder')} hint={t('settings.workflowRecorder.hint')} settings={settings} update={update} />
             <PrefToggle pref="connectedBrowser" label={t('settings.connectedBrowser')} hint={t('settings.connectedBrowser.hint')} settings={settings} update={update} />
             {settings?.prefs.connectedBrowser ? <BrowserIndicator settings={settings} update={update} /> : null}
           </div>

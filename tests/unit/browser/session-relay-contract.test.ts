@@ -96,11 +96,54 @@ beforeEach(async () => {
 });
 
 describe('BrowserSession: relay contract negotiation', () => {
-  it('offers relay contract 2 last, after the fields an older Gateway already knows', async () => {
+  it('offers relay contract 2 after the fields an older Gateway already knows, and the recipe contract after it', async () => {
     const t = setup();
     await t.connect();
-    expect(Object.keys(t.attaches()[0]?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract']);
+    expect(Object.keys(t.attaches()[0]?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'recipe_contract']);
     expect(t.attaches()[0]?.params.relay_contract).toBe(2);
+  });
+
+  it('keeps relay contract 2 with a Gateway that knows it but not recipes, and refuses recipe_run there', async () => {
+    const t = setup();
+    await t.connect();
+    await t.refuse('recipe_contract');
+    expect(t.attaches()).toHaveLength(2);
+    expect(t.attaches()[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    await t.accept();
+    expect(t.session.state().connection).toBe('connected');
+
+    await t.command('open', { url: `${ORIGIN}/` });
+    await expect(t.command('snapshot', { tab: 't1', mode: 'interactive' })).resolves.toMatchObject({ ok: true, result: { mode: 'interactive' } });
+    const refused = await t.command('recipe_run', { tab: 't1', recipe_id: 'r1', recipe_version: 1, origin: ORIGIN, steps: [{ action: 'wait', ms: 1 }] });
+    expect(refused).toMatchObject({ ok: false, error: { code: 'unsupported_capability' } });
+    expect(t.pageCalls.map((call) => call.op)).not.toContain('locateControl');
+  });
+
+  it('runs a recipe only on a connection that negotiated the recipe contract', async () => {
+    const t = setup();
+    await t.connect();
+    await t.accept({ relay_contract: 2, recipe_contract: 1 });
+    await t.command('open', { url: `${ORIGIN}/` });
+    const ran = await t.command('recipe_run', { tab: 't1', recipe_id: 'r1', recipe_version: 4, origin: ORIGIN, steps: [{ action: 'wait', ms: 1 }] });
+    expect(ran).toMatchObject({ ok: true, result: { recipe_id: 'r1', recipe_version: 4, status: 'completed', completed_count: 1 } });
+  });
+
+  it('drops the recipe contract together with relay contract 2 for a Gateway that knows neither', async () => {
+    const t = setup();
+    await t.connect();
+    await t.refuse('relay_contract');
+    expect(t.attaches()[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1 });
+    await t.accept();
+    await t.command('open', { url: `${ORIGIN}/` });
+    await expect(t.command('recipe_run', { tab: 't1', recipe_id: 'r1', recipe_version: 1, origin: ORIGIN, steps: [{ action: 'wait', ms: 1 }] })).resolves.toMatchObject({ ok: false, error: { code: 'unsupported_capability' } });
+  });
+
+  it('does not take a recipe contract it does not know for its own', async () => {
+    const t = setup();
+    await t.connect();
+    await t.accept({ recipe_contract: 2 });
+    await t.command('open', { url: `${ORIGIN}/` });
+    await expect(t.command('recipe_run', { tab: 't1', recipe_id: 'r1', recipe_version: 1, origin: ORIGIN, steps: [{ action: 'wait', ms: 1 }] })).resolves.toMatchObject({ ok: false, error: { code: 'unsupported_capability' } });
   });
 
   it('uses snapshot modes, inline snapshots and the WebMCP hint with a Gateway that accepts the field', async () => {

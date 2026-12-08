@@ -1,0 +1,167 @@
+{
+  "recipe_contract": 1,
+  "attach": {
+    "field": "recipe_contract",
+    "request": { "device_id": "11111111-1111-4111-8111-111111111111", "capabilities": ["standard"], "shared_tab_contract": 1, "webmcp_contract": 1, "relay_contract": 2, "recipe_contract": 1 },
+    "field_order": ["device_id", "capabilities", "shared_tab_contract", "webmcp_contract", "relay_contract", "recipe_contract"],
+    "unknown_field_rejection": { "code": "invalid_request", "message": "params must be an object with only the documented fields: json: unknown field \"recipe_contract\"" },
+    "result_echo": { "device_id": "11111111-1111-4111-8111-111111111111", "grants": [], "relay_contract": 2, "recipe_contract": 1 }
+  },
+  "actions": { "recipe_run": { "class": "interact", "capability": "browser.control" } },
+  "step_actions": ["navigate", "click", "type", "select", "press", "wait", "extract"],
+  "unsupported_step_actions": ["select"],
+  "drift_reasons": ["not_found", "ambiguous"],
+  "statuses": ["completed", "drift", "failed"],
+  "postcondition_verdicts_sent": ["skipped"],
+  "limits": { "steps": 30, "params": 30, "name_chars": 120, "locator_name_chars": 300, "drift_candidates": 15, "candidate_name_chars": 120, "candidate_hint_chars": 80 },
+  "examples": {
+    "commands": [
+      {
+        "action": "recipe_run",
+        "params": {
+          "tab": "t1",
+          "recipe_id": "rcp_export_invoices",
+          "recipe_version": 3,
+          "origin": "https://shop.example.test",
+          "name": "Export invoices",
+          "steps": [
+            { "action": "navigate", "url": "https://shop.example.test/invoices?month={{month}}" },
+            { "action": "type", "locator": { "role": "searchbox", "name": "Search invoices" }, "param": "query" },
+            { "action": "click", "locator": { "role": "button", "name": "Filter", "exact": true, "landmark": "form \"Invoices\"" } },
+            { "action": "wait", "text": "Results" },
+            { "action": "extract", "locator": { "role": "link", "name": "Download", "nth": 0 } }
+          ],
+          "params": { "month": "2026-11", "query": "acme" }
+        }
+      },
+      {
+        "action": "recipe_run",
+        "params": {
+          "tab": "t1",
+          "recipe_id": "rcp_min",
+          "recipe_version": 1,
+          "origin": "http://127.0.0.1:4173",
+          "steps": [{ "action": "press", "key": "Escape" }, { "action": "wait", "ms": 200 }, { "action": "select", "locator": { "role": "combobox", "name": "Month" }, "param": "month", "postcondition": { "kind": "value_equals" } }],
+          "params": { "month": "November" },
+          "postconditions": []
+        }
+      }
+    ],
+    "rejected_commands": [
+      { "action": "recipe_run", "params": { "tab": "t1", "recipe_id": "r", "recipe_version": 1, "origin": "https://shop.example.test", "steps": [] } },
+      { "action": "recipe_run", "params": { "tab": "t1", "recipe_id": "r", "recipe_version": 1, "origin": "https://*.example.test", "steps": [{ "action": "wait", "ms": 1 }] } },
+      { "action": "recipe_run", "params": { "tab": "t1", "recipe_id": "r", "recipe_version": 1, "origin": "https://shop.example.test", "steps": [{ "action": "click", "selector": "#buy" }] } },
+      { "action": "recipe_run", "params": { "tab": "t1", "recipe_id": "r", "recipe_version": 1, "origin": "https://shop.example.test", "steps": [{ "action": "type", "locator": { "role": "textbox", "name": "Email" }, "text": "a@b.c" }] } },
+      { "action": "recipe_run", "params": { "tab": "t1", "recipe_id": "r", "recipe_version": 1, "origin": "https://shop.example.test", "steps": [{ "action": "evaluate", "script": "1" }] } },
+      { "action": "recipe_run", "params": { "tab": "t1", "recipe_id": "r", "recipe_version": 1, "origin": "https://shop.example.test", "steps": [{ "action": "wait", "ms": 1, "text": "x" }] } },
+      { "action": "recipe_run", "params": { "tab": "t1", "recipe_id": "r", "recipe_version": 1, "origin": "https://shop.example.test", "steps": [{ "action": "wait", "ms": 1 }], "params": { "Not-A-Name": "x" } } },
+      { "action": "recipe_run", "params": { "tab": "t1", "recipe_id": "r", "recipe_version": 1, "origin": "https://shop.example.test", "steps": [{ "action": "wait", "ms": 1 }], "script": "alert(1)" } }
+    ],
+    "results": [
+      {
+        "action": "recipe_run",
+        "result": {
+          "tab": "t1",
+          "url": "https://shop.example.test/invoices?month=2026-11",
+          "title": "Invoices",
+          "recipe_id": "rcp_export_invoices",
+          "recipe_version": 3,
+          "status": "completed",
+          "completed_count": 2,
+          "steps": [
+            { "step_index": 0, "action": "navigate", "status": "ok", "elapsed_ms": 412, "postcondition_verdict": "skipped" },
+            { "step_index": 1, "action": "extract", "status": "ok", "elapsed_ms": 9, "postcondition_verdict": "skipped", "extracted": { "role": "link", "name": "Download", "state": " href=\"/invoices/1041.pdf\"" } }
+          ]
+        }
+      },
+      {
+        "action": "recipe_run",
+        "result": {
+          "tab": "t1",
+          "url": "https://shop.example.test/invoices",
+          "title": "Invoices",
+          "recipe_id": "rcp_export_invoices",
+          "recipe_version": 3,
+          "status": "drift",
+          "completed_count": 2,
+          "stopped_reason": "recipe_drift",
+          "steps": [
+            { "step_index": 0, "action": "type", "status": "ok", "elapsed_ms": 30, "postcondition_verdict": "skipped" },
+            { "step_index": 1, "action": "type", "status": "ok", "elapsed_ms": 28, "postcondition_verdict": "skipped" },
+            { "step_index": 2, "action": "click", "status": "drift", "elapsed_ms": 6, "postcondition_verdict": "skipped" }
+          ],
+          "drift": {
+            "step_index": 2,
+            "reason": "ambiguous",
+            "role": "button",
+            "candidates": [
+              { "role": "button", "name": "Filter", "landmark": "form \"Invoices\"", "hint": "", "disabled": false },
+              { "role": "button", "name": "Filter", "landmark": "region \"Archive\"", "hint": "Invoice #1042", "disabled": true }
+            ]
+          }
+        }
+      },
+      {
+        "action": "recipe_run",
+        "result": {
+          "tab": "t1",
+          "url": "https://shop.example.test/invoices",
+          "title": "Invoices",
+          "recipe_id": "rcp_export_invoices",
+          "recipe_version": 3,
+          "status": "failed",
+          "completed_count": 0,
+          "stopped_reason": "outcome_unknown",
+          "effect_unknown": true,
+          "steps": [{ "step_index": 0, "action": "click", "status": "failed", "elapsed_ms": 55, "postcondition_verdict": "skipped", "code": "outcome_unknown" }]
+        }
+      }
+    ],
+    "rejected_results": [
+      { "action": "recipe_run", "result": { "tab": "t1", "url": "https://shop.example.test/", "title": "", "recipe_id": "r", "recipe_version": 1, "status": "healed", "completed_count": 0, "steps": [] } },
+      {
+        "action": "recipe_run",
+        "result": {
+          "tab": "t1", "url": "https://shop.example.test/", "title": "", "recipe_id": "r", "recipe_version": 1, "status": "drift", "completed_count": 0, "steps": [],
+          "drift": { "step_index": 0, "reason": "not_found", "role": "textbox", "candidates": [{ "role": "textbox", "name": "Email", "landmark": "", "hint": "", "disabled": false, "value": "ada@example.test" }] }
+        }
+      },
+      {
+        "action": "recipe_run",
+        "result": {
+          "tab": "t1", "url": "https://shop.example.test/", "title": "", "recipe_id": "r", "recipe_version": 1, "status": "drift", "completed_count": 0, "steps": [],
+          "drift": { "step_index": 0, "reason": "not_found", "role": "button", "candidates": [{ "role": "button", "name": "Save", "landmark": "", "hint": "", "disabled": false, "selector": "#save" }] }
+        }
+      }
+    ]
+  },
+  "rest": {
+    "versions_field": "browser_recipe_versions",
+    "agents_response": { "agents": [{ "key": "super", "name": "Super Agent", "is_super": true }], "super_agent_key": "super", "browser_recipe_versions": [1] },
+    "list": { "method": "GET", "path": "/workspaces/{workspace_id}/browser/recipes" },
+    "list_response": {
+      "recipes": [
+        { "id": "rcp_export_invoices", "name": "Export invoices", "shortcut": "export-invoices", "origin": "https://shop.example.test", "status": "verified" },
+        { "id": "rcp_new_ticket", "name": "New ticket", "shortcut": "new-ticket", "origin": "https://help.example.test", "status": "draft" }
+      ]
+    },
+    "draft": { "method": "POST", "path": "/workspaces/{workspace_id}/browser/recipes" },
+    "draft_request": {
+      "recipe_contract": 1,
+      "name": "Export invoices",
+      "shortcut": "export-invoices",
+      "origin": "https://shop.example.test",
+      "steps": [
+        { "action": "click", "locator": { "role": "link", "name": "Invoices", "exact": true } },
+        { "action": "select", "locator": { "role": "combobox", "name": "Month", "exact": true }, "param": "month" },
+        { "action": "type", "locator": { "role": "searchbox", "name": "Search invoices", "exact": true, "landmark": "form \"Invoices\"" }, "param": "query", "submit": true }
+      ]
+    },
+    "rejected_draft_requests": [
+      { "recipe_contract": 1, "name": "x", "shortcut": "x", "origin": "https://shop.example.test", "steps": [{ "action": "type", "locator": { "role": "textbox", "name": "Email" }, "param": "email", "value": "ada@example.test" }] },
+      { "recipe_contract": 1, "name": "x", "shortcut": "Not A Shortcut", "origin": "https://shop.example.test", "steps": [{ "action": "click", "locator": { "role": "button", "name": "Go" } }] },
+      { "recipe_contract": 1, "name": "x", "shortcut": "x", "origin": "https://shop.example.test", "steps": [] }
+    ],
+    "draft_response": { "recipe": { "id": "rcp_export_invoices", "status": "draft" } }
+  }
+}

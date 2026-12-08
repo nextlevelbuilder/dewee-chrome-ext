@@ -3,6 +3,7 @@
  * only difference is the base URL and the `AuthAdapter` (a static API key for self-hosted, an
  * OAuth access token with renewal for Cloud). The client holds no app state and never logs.
  */
+import { recipeSavedResponse, recipesResponse, type RecipeDraft, type RecipeSummary } from '@/protocol/browser-recipes';
 import { z } from 'zod';
 import { mapRuntimeFrame, type ChatEvent, type RawSseFrame } from '@/protocol/chat-events';
 import type { PageContextEnvelope } from '@/protocol/page-context';
@@ -151,6 +152,16 @@ export class DeweeClient {
   /** Cloud only: a fresh relay ticket (`browser` scope and chat.use; never cached; `browser_disabled` while the workspace has it off). */
   browserTicket(workspaceId: string): Promise<RelayTicket> {
     return this.json('POST', `${ws(workspaceId)}/browser/ticket`, relayTicketResponse, {});
+  }
+
+  /** The workspace's browser recipes (proposed route; asked only of a server that lists `browser_recipe_versions`). */
+  async browserRecipes(workspaceId: string): Promise<RecipeSummary[]> {
+    return (await this.read('GET', `${ws(workspaceId)}/browser/recipes`, recipesResponse)).recipes;
+  }
+
+  /** Saves a recorded workflow as a draft recipe (proposed route). A write: never sent again by the client. */
+  async saveRecipeDraft(workspaceId: string, draft: RecipeDraft): Promise<{ id: string; status: string }> {
+    return (await this.json('POST', `${ws(workspaceId)}/browser/recipes`, recipeSavedResponse, draft)).recipe;
   }
 
   /** Streams one chat turn. Ends after a terminal event, a stall, or when `signal` aborts. */

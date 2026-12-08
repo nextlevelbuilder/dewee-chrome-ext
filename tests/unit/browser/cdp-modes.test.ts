@@ -114,6 +114,12 @@ function setup(initial: Partial<PageState> = {}) {
         const top = state.offscreen.has(backend) ? 5000 : 40;
         return { quads: [[10, top, 110, top, 110, top + 20, 10, top + 20]] };
       }
+      case 'Accessibility.getPartialAXTree': {
+        // One node, as Chrome answers for an element an action looks up by its ref.
+        const node = describe_(state).nodes.find((candidate) => candidate.backendDOMNodeId === params.backendNodeId);
+        if (!node) throw new Error('No node with given id found');
+        return { nodes: [node] };
+      }
       case 'Page.getLayoutMetrics':
         return { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 }, cssVisualViewport: { clientWidth: 800, clientHeight: 600, pageX: 0, pageY: 0 } };
       default:
@@ -307,5 +313,55 @@ describe('CdpAdapter: snapshot modes', () => {
     const t = setup();
     await expect(t.adapter.run(1, { op: 'snapshot', origins: ['https://other.example.test'], generation: 1, maxChars: 1000, mode: 'interactive' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
     expect(t.methods()).not.toContain('Accessibility.getFullAXTree');
+  });
+});
+
+describe('CdpAdapter: locate (recipe steps)', () => {
+  const locate = (t: ReturnType<typeof setup>, locator: Extract<DriverRequest, { op: 'locateControl' }>['locator'], origins = [ORIGIN]) => t.adapter.run(1, { op: 'locateControl', origins, generation: 1, locator });
+
+  it('finds the one control a locator names and hands out a ref the other operations accept', async () => {
+    const t = setup();
+    const found = await locate(t, { role: 'link', name: 'home' });
+    expect(found).toMatchObject({ ok: true, op: 'locateControl', found: true, role: 'link', name: 'Home' });
+    if (!found.ok || found.op !== 'locateControl' || !found.found) throw new Error('not found');
+    await expect(t.adapter.run(1, { op: 'describe', origins: [ORIGIN], generation: 1, ref: found.ref })).resolves.toEqual({ ok: true, op: 'describe', role: 'link', name: 'Home', sensitive: false, editable: false });
+    // A snapshot's own ref answers the same, and it is the same ref.
+    expect(refOf((await t.snap()).text, 'link "Home"')).toBe(found.ref);
+  });
+
+  it('uses the landmark and the position to tell look-alike controls apart', async () => {
+    const t = setup();
+    await expect(locate(t, { role: 'button', name: 'Edit', exact: true })).resolves.toMatchObject({ ok: true, found: false, drift: 'ambiguous', candidates: [{ name: 'Edit', hint: 'in:Invoice #1041' }, { name: 'Edit', hint: 'in:Invoice #1042' }] });
+    await expect(locate(t, { role: 'button', name: 'Edit', exact: true, nth: 1 })).resolves.toMatchObject({ ok: true, found: true, name: 'Edit' });
+    await expect(locate(t, { role: 'button', name: 'Remove', landmark: 'dialog "Remove invoice?"' })).resolves.toMatchObject({ ok: true, found: true, name: 'Remove' });
+    await expect(locate(t, { role: 'button', name: 'Remove', landmark: 'navigation' })).resolves.toMatchObject({ ok: true, found: false, drift: 'not_found' });
+  });
+
+  it('reports drift with redacted candidates: no value, and never a sensitive field', async () => {
+    const t = setup();
+    const missing = await locate(t, { role: 'textbox', name: 'Phone' });
+    expect(missing).toMatchObject({ ok: true, op: 'locateControl', found: false, drift: 'not_found' });
+    if (!missing.ok || missing.op !== 'locateControl' || missing.found) throw new Error('expected drift');
+    expect(missing.candidates.map((candidate) => candidate.name)).toEqual(['Email']);
+    const wire = JSON.stringify(missing);
+    expect(wire).not.toContain(SECRET);
+    expect(wire).not.toContain('492817');
+    expect(wire).not.toContain('ada@example.test');
+    for (const candidate of missing.candidates) expect(Object.keys(candidate).sort()).toEqual(['disabled', 'hint', 'landmark', 'name', 'role']);
+  });
+
+  it('refuses the control it names when that is a sensitive field or disabled', async () => {
+    const t = setup();
+    await expect(locate(t, { role: 'textbox', name: 'Password' })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
+    await expect(locate(t, { role: 'textbox', name: 'OTP' })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
+    await expect(locate(t, { role: 'button', name: 'Cancel' })).resolves.toEqual({ ok: false, code: 'element_not_interactable' });
+  });
+
+  it('reads nothing of a page outside the origins it was given, and uses allow-listed calls only', async () => {
+    const t = setup();
+    await expect(locate(t, { role: 'link', name: 'Home' }, ['https://other.example.test'])).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.methods()).not.toContain('Accessibility.getFullAXTree');
+    await locate(t, { role: 'link', name: 'Home' });
+    for (const method of t.methods()) expect(CDP_METHODS).toContain(method);
   });
 });

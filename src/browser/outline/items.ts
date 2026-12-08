@@ -41,6 +41,8 @@ export interface OutlineItem {
   block: number;
   /** A link: in `read` mode its name is part of the text. */
   link?: boolean;
+  /** A password, payment or one-time-code field (or inside one): never a recipe step's target or a drift candidate. */
+  sensitive?: true;
   /** What tells the control apart by itself (`icon:trash`, `id:save-draft`); asked only when a hint is needed. */
   own?: () => string;
   /** The row or card around the control (`in:Invoice #1042`); asked only when a hint is needed. */

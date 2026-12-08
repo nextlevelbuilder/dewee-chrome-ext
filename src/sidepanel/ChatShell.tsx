@@ -11,6 +11,7 @@ import { draftKey } from '@/chat/composer-drafts';
 import { useChat } from '@/chat/use-chat';
 import type { RespondFn } from '@/credentials/respond-types';
 import { callBackground } from '@/protocol/messages';
+import { supportsBrowserRecipes, type RecipeDraft } from '@/protocol/browser-recipes';
 import { supportsPageContext } from '@/protocol/page-context';
 import { errorText, useI18n } from '@/shared/i18n';
 import { BrandMark, IconBrowser, IconCompose, IconSettings, IconSidebar } from '@/shared/icons';
@@ -18,12 +19,16 @@ import { withSelectedWorkspace, withWorkspaceSelection, workspaceSelectionOf, ty
 import { BrowserActivity } from './browser/BrowserActivity';
 import { BrowserControlDrawer } from './browser/BrowserControlDrawer';
 import { ShareTabChip } from './browser/CloudBrowser';
+import { shareableOrigin, useActiveTab } from './browser/use-active-tab';
 import { useBrowserControl } from './browser/use-browser-control';
 import { AgentPicker } from './components/AgentPicker';
 import { Composer } from './components/Composer';
 import { MessageList } from './components/MessageList';
 import { PageContextChip } from './components/PageContextChip';
 import { SessionList } from './components/SessionList';
+import { RecorderBar } from './recipes/RecorderBar';
+import { useRecorder } from './recipes/use-recorder';
+import { shortcutsFor, useRecipes } from './recipes/use-recipes';
 import { useAskDraft } from './use-ask-draft';
 import { usePageContext } from './use-page-context';
 import { useAgents, useSessions, useWorkspaces } from './use-directory';
@@ -120,11 +125,28 @@ export function ChatShell({
     sites: settings.prefs.pageContextSites,
     setSites: useCallback((change) => void update((s) => ({ ...s, prefs: { ...s.prefs, pageContextSites: change(s.prefs.pageContextSites) } })), [update]),
   });
+  // Never assumed either: a server that does not list the recipe contract gets no request, and no page is listened to.
+  const recipesSupported = supportsBrowserRecipes(agents.data?.recipeVersions);
+  const frontTab = useActiveTab();
+  const recipes = useRecipes(client, workspaceId, recipesSupported);
+  const shortcuts = useMemo(() => shortcutsFor(recipes.recipes, shareableOrigin(frontTab)), [recipes.recipes, frontTab]);
+  const reloadRecipes = recipes.reload;
+  const saveRecipe = useCallback(
+    async (draft: RecipeDraft) => {
+      if (!workspaceId) throw new Error('no workspace');
+      await client.saveRecipeDraft(workspaceId, draft);
+      reloadRecipes();
+    },
+    [client, workspaceId, reloadRecipes],
+  );
   const turnOnPageContext = useCallback(() => void update((s) => ({ ...s, prefs: { ...s.prefs, pageContext: true } })), [update]);
   const agent = agentList.find((a) => a.key === selection.agentKey) ?? agentList[0];
   const agentKey = agent?.key;
   const sessionKey = agentKey ? selection.sessions[agentKey] : undefined;
   const agentName = agent ? agent.name || agent.key : '';
+  // One condition for the recorder and for the bar that holds its Stop button: a recording ends with either.
+  const recorderEnabled = Boolean(agentKey && workspaceId && recipesSupported && settings.prefs.workflowRecorder);
+  const recorder = useRecorder(frontTab, { enabled: recorderEnabled, scope: workspaceId });
 
   const sessions = useSessions(client, workspaceId, showSessions ? agentKey : undefined, onAuthError);
 
@@ -383,6 +405,7 @@ export function ChatShell({
       </main>
 
       {agentKey && workspaceId && (settings.prefs.pageContext || pageContextSupported) ? <PageContextChip controls={pageContext} onTurnOn={turnOnPageContext} /> : null}
+      {recorderEnabled ? <RecorderBar key={workspaceId} recorder={recorder} onSave={saveRecipe} /> : null}
       {agentKey && workspaceId ? (
         <Composer
           ref={composerRef}
@@ -401,6 +424,7 @@ export function ChatShell({
           }
           disabled={chat.state.phase === 'reconciling' || chat.state.phase === 'loading'}
           onFocus={pageContext.refresh}
+          shortcuts={shortcuts}
           // Frozen here, at Send: what the chip showed is what goes, and only with this message.
           onSend={(text) => chat.send(text, pageContext.take())}
           onStop={() => void chat.stop()}

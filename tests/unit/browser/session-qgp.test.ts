@@ -180,7 +180,7 @@ describe('BrowserSession: action checks at attach', () => {
   it('is off by default: the attach is exactly what it was before action checks existed', async () => {
     const t = setup();
     await t.connect();
-    expect(t.attaches()[0]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    expect(t.attaches()[0]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, recipe_contract: 1 });
     await t.accept({ relay_contract: 2, qgp_contract: 1 });
     // A Gateway that answers with the field anyway does not turn anything on.
     expect(t.session.state().qgp).toMatchObject({ activation: 'off', negotiated: false, notes: ['default_off'] });
@@ -193,7 +193,7 @@ describe('BrowserSession: action checks at attach', () => {
     await prefer({ mode: 'observe' });
     const t = setup();
     await t.connect();
-    expect(Object.keys(t.attaches()[0]?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'qgp_contract']);
+    expect(Object.keys(t.attaches()[0]?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'recipe_contract', 'qgp_contract']);
     expect(t.attaches()[0]?.params.qgp_contract).toBe(1);
     await t.accept({ relay_contract: 2, qgp_contract: 1 });
     expect(t.session.state().qgp).toMatchObject({ activation: 'on', enforcement: 'observe', strategy: 'dom', negotiated: true, sources: { activation: 'connection' } });
@@ -227,7 +227,7 @@ describe('BrowserSession: action checks at attach', () => {
     const t = setup();
     await t.connect();
     await t.refuse('qgp_contract');
-    expect(t.attaches()[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    expect(t.attaches()[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, recipe_contract: 1 });
     await t.accept({ relay_contract: 2 });
     expect(t.session.state().qgp.negotiated).toBe(false);
     await expect(t.command('open', { url: `${ORIGIN}/`, return_snapshot: 'interactive' })).resolves.toMatchObject({ ok: true, result: { snapshot_mode: 'interactive' } });
