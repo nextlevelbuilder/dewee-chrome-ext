@@ -99,6 +99,7 @@ function setup(options: { advanced?: boolean; grant?: Grant; engine?: (options: 
       if (request.op === 'screenshot') return { ok: false, code: 'unsupported_capability' };
       return { ok: true, op: request.op } as DriverResponse;
     },
+    history: async () => false,
     hasHostPermission: async (origin) => origin === ORIGIN,
   };
   let engine: FakeEngine | null = null;

@@ -10,6 +10,7 @@ import { browser } from 'wxt/browser';
 import { lockLocalStorage } from '@/background/ask-selection';
 import { patternCoversExactHost } from '@/shared/origin';
 import type { DriverRequest, DriverResponse, PageDriver } from './adapters/page-driver';
+import type { HistoryOp } from './protocol';
 import { watchInput } from './input-watch';
 import { dispatchRuntime, isRuntimeMissing, RUNTIME_FILES, RUNTIME_SLOT, type RuntimeName } from './page-runtime';
 
@@ -32,12 +33,17 @@ export interface BrowserApi extends PageDriver {
    * returned function is called. Without it the executor only re-reads the tab on a timer.
    */
   onTabStatus?(tabId: number, listener: (status: string) => void): () => void;
+  /**
+   * Moves the tab through its own session history, or reloads it. False when Chrome refused before
+   * anything changed (no page in that direction, or the tab is gone).
+   */
+  history(tabId: number, op: HistoryOp): Promise<boolean>;
   run(tabId: number, request: DriverRequest, signal?: AbortSignal): Promise<DriverResponse>;
   hasHostPermission(origin: string): Promise<boolean>;
 }
 
 /** Page operations that send input or invoke side effects on the page. */
-const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'clickOrDescribe', 'type', 'press', 'webmcpInvoke']);
+const INPUT_OPS: ReadonlySet<DriverRequest['op']> = new Set(['click', 'clickOrDescribe', 'type', 'press', 'hover', 'select', 'webmcpInvoke']);
 
 /**
  * Calls a bundled page script in the tab's top frame, in Chrome's default ISOLATED world (never
@@ -119,6 +125,16 @@ export const chromeBrowserApi: BrowserApi = {
     };
     chrome.tabs.onUpdated.addListener(onUpdated);
     return () => chrome.tabs.onUpdated.removeListener(onUpdated);
+  },
+  async history(tabId, op) {
+    try {
+      if (op === 'back') await chrome.tabs.goBack(tabId);
+      else if (op === 'forward') await chrome.tabs.goForward(tabId);
+      else await chrome.tabs.reload(tabId);
+      return true;
+    } catch {
+      return false;
+    }
   },
   run: runPageScript,
   async hasHostPermission(origin) {

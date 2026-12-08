@@ -60,6 +60,7 @@ function setup(options: { advanced?: boolean; grantExpiresAt?: string } = {}) {
     return { ok: true, op: request.op } as DriverResponse;
   };
   const api: BrowserApi = {
+    history: async () => false,
     createTab: async () => {
       const id = next++;
       tabs.set(id, { url: 'about:blank', title: 'Shop', status: 'complete', active: false });

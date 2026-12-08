@@ -309,7 +309,9 @@ describe('actions on refs', () => {
     it('refuses like a click does: a stale ref, an element that is covered', () => {
       const { ref, onClick } = target('<button type="button">Next</button>', 'Next');
       document.elementFromPoint = vi.fn(() => null);
-      expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: false, code: 'element_not_interactable' });
+      expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: false, code: 'element_not_visible' });
+      document.elementFromPoint = vi.fn(() => document.querySelector('h1'));
+      expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: false, code: 'element_obscured', details: { obscured_by_role: 'overlay' } });
       snapshot(2);
       expect(run({ op: 'clickOrDescribe', generation: 1, ref })).toEqual({ ok: false, code: 'stale_ref' });
       expect(onClick).not.toHaveBeenCalled();
@@ -329,6 +331,10 @@ describe('actions on refs', () => {
     const button = document.getElementById('go') as HTMLButtonElement;
     const onClick = vi.fn((event: Event) => event.preventDefault());
     button.addEventListener('click', onClick);
+    // Nothing at its centre: it is outside what the window shows.
+    expect(run({ op: 'click', generation: 1, ref })).toEqual({ ok: false, code: 'element_not_visible' });
+    // The pointer lands on something around it: the element itself takes no pointer input.
+    document.elementFromPoint = vi.fn(() => document.getElementById('login'));
     expect(run({ op: 'click', generation: 1, ref })).toEqual({ ok: false, code: 'element_not_interactable' });
     expect(onClick).not.toHaveBeenCalled();
     document.elementFromPoint = vi.fn(() => button);
@@ -338,10 +344,10 @@ describe('actions on refs', () => {
 
   it('refuses disabled, removed and newly hidden elements', () => {
     const text = snapshot();
-    expect(run({ op: 'click', generation: 1, ref: refOf(text, 'Delete account') })).toEqual({ ok: false, code: 'element_not_interactable' });
+    expect(run({ op: 'click', generation: 1, ref: refOf(text, 'Delete account') })).toEqual({ ok: false, code: 'element_disabled' });
     const signIn = refOf(text, 'Sign in');
     (document.getElementById('go') as HTMLElement).style.display = 'none';
-    expect(run({ op: 'click', generation: 1, ref: signIn })).toEqual({ ok: false, code: 'element_not_interactable' });
+    expect(run({ op: 'click', generation: 1, ref: signIn })).toEqual({ ok: false, code: 'element_not_visible' });
     document.getElementById('go')?.remove();
     expect(run({ op: 'click', generation: 1, ref: signIn })).toEqual({ ok: false, code: 'element_not_found' });
     expect(run({ op: 'click', generation: 1, ref: 'e999' })).toEqual({ ok: false, code: 'element_not_found' });
@@ -494,49 +500,3 @@ describe('focus in shadow roots and frames', () => {
   });
 });
 
-describe('findText', () => {
-  it('looks for text in the page', () => {
-    expect(pageRun({ op: 'findText', origins: origins(), text: 'Plain paragraph' })).toEqual({ ok: true, op: 'findText', found: true });
-    expect(pageRun({ op: 'findText', origins: origins(), text: 'Order placed' })).toEqual({ ok: true, op: 'findText', found: false });
-  });
-});
-
-describe('highlight', () => {
-  const OUTLINE = 'div[aria-hidden="true"][style*="pointer-events"]';
-  const highlight = (ref: string, ms?: number) => pageRun({ op: 'highlight', origins: origins(), generation: 1, ref, ...(ms === undefined ? {} : { ms }) });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('answers with the box of the element in the viewport, and reads nothing else', () => {
-    const ref = refOf(snapshot(), 'Sign in');
-    expect(highlight(ref)).toEqual({ ok: true, op: 'highlight', box: { x: 0, y: 0, width: 100, height: 20 } });
-    expect(document.querySelectorAll(OUTLINE)).toHaveLength(1);
-  });
-
-  it('keeps the outline for the time asked, within the limit for an outline that waits for the person', () => {
-    vi.useFakeTimers();
-    const ref = refOf(snapshot(), 'Sign in');
-    highlight(ref, 1200);
-    vi.advanceTimersByTime(1100);
-    expect(document.querySelectorAll(OUTLINE)).toHaveLength(1);
-    vi.advanceTimersByTime(400);
-    expect(document.querySelectorAll(OUTLINE)).toHaveLength(0);
-
-    // Without a time it is the short flash of a click.
-    highlight(ref);
-    vi.advanceTimersByTime(1000);
-    expect(document.querySelectorAll(OUTLINE)).toHaveLength(0);
-
-    // A time from the caller can never pin an outline to the page.
-    highlight(ref, 10 * 60_000);
-    vi.advanceTimersByTime(15_500);
-    expect(document.querySelectorAll(OUTLINE)).toHaveLength(0);
-  });
-
-  it('refuses a ref of an older snapshot', () => {
-    const ref = refOf(snapshot(), 'Sign in');
-    expect(pageRun({ op: 'highlight', origins: origins(), generation: 2, ref, ms: 600 })).toMatchObject({ ok: false, code: 'stale_ref' });
-  });
-});

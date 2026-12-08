@@ -302,6 +302,7 @@ describe('Executor WebMCP approval and TOCTOU recheck', () => {
       removeTab: vi.fn(),
       getTab: vi.fn(async () => ({ url: currentUrl, title: 'App', status: 'complete', active: true })),
       run: runSpy,
+      history: async () => false,
       hasHostPermission: vi.fn(async () => true),
     };
 
@@ -414,6 +415,7 @@ describe('Executor WebMCP approval and TOCTOU recheck', () => {
       removeTab: vi.fn(),
       getTab: vi.fn(async () => ({ url: currentUrl, title: 'Page', status: 'complete', active: true })),
       run: runSpy,
+      history: async () => false,
       hasHostPermission: vi.fn(async () => true),
     };
     const guard = new LocalGuard(tabs, {

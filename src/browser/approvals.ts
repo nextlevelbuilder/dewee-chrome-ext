@@ -33,7 +33,7 @@ export interface ApprovalRequest {
    * `press` is Enter, which can submit what is focused; `webmcp_invoke` invokes a page-registered
    * tool; `recipe_run` is a whole recipe (`recipe` lists its steps).
    */
-  action: 'click' | 'type' | 'press' | 'webmcp_invoke' | 'recipe_run';
+  action: 'click' | 'type' | 'press' | 'select' | 'webmcp_invoke' | 'recipe_run';
   domain: string;
   /** Accessible name of the target element, shown as plain text. */
   target: string;

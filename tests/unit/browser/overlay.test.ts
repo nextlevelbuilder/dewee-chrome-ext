@@ -279,7 +279,7 @@ describe('in-page indicator', () => {
     if (!snapshot.ok || snapshot.op !== 'snapshot') throw new Error('no snapshot');
     expect(snapshot.text).toContain('button "Buy"');
     for (const own of ['Dewee', 'Researcher', 'Active', 'Clicking', 'Pause', 'Stop', 'AI is controlling']) expect(snapshot.text).not.toContain(own);
-    expect(pageRun({ op: 'findText', origins: [location.origin], text: 'AI is controlling' })).toEqual({ ok: true, op: 'findText', found: false });
+    expect(pageRun({ op: 'waitFor', origins: [location.origin], id: 'w1', until: 'text', text: 'AI is controlling', timeoutMs: 0 })).toEqual({ ok: true, op: 'waitFor', met: false });
   });
 
   it("does not count Pause or Stop on the indicator as the person taking over the tab", () => {

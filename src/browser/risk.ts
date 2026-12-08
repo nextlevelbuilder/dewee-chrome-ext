@@ -32,6 +32,16 @@ export function isHighRiskName(name: string): boolean {
 }
 
 /**
+ * A choice in a dropdown must wait for the person. `shown` is the option's label as the person
+ * reads it on the confirmation (clipped); `approved` is the text of the confirmation they last
+ * accepted. The option is judged by its own label, however the agent named it (a `value` says
+ * nothing about what the option does), and an accepted confirmation covers that label only.
+ */
+export function choiceNeedsApproval(label: string, shown: string, request: { confirm?: boolean; approved?: string }): boolean {
+  return (request.confirm === true || isHighRiskName(label)) && request.approved !== shown;
+}
+
+/**
  * A click on this element needs a confirmation. Only an element whose role is exactly `link` gets
  * the shorter word list (links mostly navigate: "Blog posts", "Send feedback"); every other role,
  * an empty or unknown one included, is judged by its name alone with the full list.

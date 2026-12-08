@@ -1,14 +1,18 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
+import type { DriverRequest } from '@/browser/adapters/page-driver';
 import { chromeBrowserApi } from '@/browser/chrome-api';
 import { watchInput } from '@/browser/input-watch';
 import { dispatchRuntime, RUNTIME_SLOT } from '@/browser/page-runtime';
 
 const setAccessLevel = vi.fn(async () => undefined);
+const goBack = vi.fn(async (_tabId: number) => undefined);
+const goForward = vi.fn(async (_tabId: number) => undefined);
+const reload = vi.fn(async (_tabId: number) => undefined);
 const executeScript = vi.fn(async (_injection: Record<string, unknown>): Promise<Array<{ result?: unknown }>> => [{ result: { ok: true, op: 'scroll' } }]);
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.stubGlobal('chrome', { storage: { local: { setAccessLevel } }, scripting: { executeScript } });
+  vi.stubGlobal('chrome', { storage: { local: { setAccessLevel } }, scripting: { executeScript }, tabs: { goBack, goForward, reload } });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -86,7 +90,7 @@ describe('chromeBrowserApi.run', () => {
 
     // No other request reaches a child frame.
     executeScript.mockClear();
-    await chromeBrowserApi.run(7, { op: 'findText', origins, text: 'x' });
+    await chromeBrowserApi.run(7, { op: 'waitFor', origins, id: 'w1', until: 'text', text: 'x', timeoutMs: 0 });
     await chromeBrowserApi.run(7, { op: 'click', origins, generation: 1, ref: 'e1' });
     for (const [injection] of executeScript.mock.calls) expect(injection.target).toEqual({ tabId: 7, frameIds: [0] });
   });
@@ -123,6 +127,46 @@ describe('chromeBrowserApi.run', () => {
   it('marks an input step as possibly applied when loading the script file fails', async () => {
     executeScript.mockResolvedValueOnce([{ result: { runtimeMissing: true } }]).mockRejectedValueOnce(new Error('Frame was removed'));
     expect(await chromeBrowserApi.run(7, { op: 'press', origins: ['https://shop.example.test'], key: 'Tab' })).toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
+  });
+});
+
+describe('chromeBrowserApi.run: contract 2 input', () => {
+  it.each<[string, DriverRequest]>([
+    ['hover', { op: 'hover', origins: ['https://shop.example.test'], generation: 1, ref: 'e1' }],
+    ['select', { op: 'select', origins: ['https://shop.example.test'], generation: 1, ref: 'e1', label: 'Viet Nam' }],
+  ])('marks a failed %s as possibly applied', async (_name, request) => {
+    executeScript.mockRejectedValueOnce(new Error('Frame was removed'));
+    expect(await chromeBrowserApi.run(7, request)).toMatchObject({ ok: false, effect: 'maybe' });
+  });
+
+  it.each<[string, DriverRequest]>([
+    ['extract', { op: 'extract', origins: ['https://shop.example.test'], generation: 1, ref: 'e1', kind: 'text', maxChars: 100 }],
+    ['a container scroll', { op: 'scroll', origins: ['https://shop.example.test'], direction: 'down', amount: 'page', ref: 'e1', generation: 1 }],
+    ['a wait', { op: 'waitFor', origins: ['https://shop.example.test'], id: 'w1', until: 'dom_idle', timeoutMs: 100 }],
+  ])('reports a failed %s as not applied: it sends no input', async (_name, request) => {
+    executeScript.mockRejectedValueOnce(new Error('Frame was removed'));
+    const response = await chromeBrowserApi.run(7, request);
+    expect(response.ok).toBe(false);
+    expect(response).not.toHaveProperty('effect');
+  });
+});
+
+describe('chromeBrowserApi.history', () => {
+  it('uses the tab history calls of Chrome and nothing else', async () => {
+    await expect(chromeBrowserApi.history(7, 'back')).resolves.toBe(true);
+    await expect(chromeBrowserApi.history(7, 'forward')).resolves.toBe(true);
+    await expect(chromeBrowserApi.history(7, 'reload')).resolves.toBe(true);
+    expect(goBack).toHaveBeenCalledExactlyOnceWith(7);
+    expect(goForward).toHaveBeenCalledExactlyOnceWith(7);
+    expect(reload).toHaveBeenCalledExactlyOnceWith(7);
+    expect(executeScript).not.toHaveBeenCalled();
+  });
+
+  it('answers false when Chrome has no page in that direction or the tab is gone', async () => {
+    goBack.mockRejectedValueOnce(new Error('Cannot find a next page in history.'));
+    await expect(chromeBrowserApi.history(7, 'back')).resolves.toBe(false);
+    reload.mockRejectedValueOnce(new Error('No tab with id: 7.'));
+    await expect(chromeBrowserApi.history(7, 'reload')).resolves.toBe(false);
   });
 });
 

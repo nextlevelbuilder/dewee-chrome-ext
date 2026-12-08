@@ -350,8 +350,9 @@ function setup(options: SetupOptions = {}) {
 
 const origins = [ORIGIN];
 
-async function snapshot(t: ReturnType<typeof setup>, generation = 1) {
-  const response = await t.adapter.run(1, { op: 'snapshot', origins, generation, maxChars: 20_000 });
+/** `mode`: a contract 2 mode snapshot, where landmarks get a ref of their own; none is the contract 1 outline. */
+async function snapshot(t: ReturnType<typeof setup>, generation = 1, mode?: 'interactive' | 'full') {
+  const response = await t.adapter.run(1, { op: 'snapshot', origins, generation, maxChars: 20_000, ...(mode ? { mode } : {}) });
   if (!response.ok || response.op !== 'snapshot') throw new Error(`snapshot failed: ${JSON.stringify(response)}`);
   return response;
 }
@@ -455,7 +456,7 @@ describe('CdpAdapter: click, type and press', () => {
   it('refuses an element covered by something else, and allows its own label', async () => {
     const covered = setup({ hit: () => 4 });
     await snapshot(covered);
-    await expect(covered.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'element_not_interactable' });
+    await expect(covered.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'element_obscured', details: { obscured_by_role: 'overlay' } });
     expect(covered.methods()).not.toContain('Input.dispatchMouseEvent');
 
     const label = setup({ hit: (target) => (target === 5 ? 11 : target) });
@@ -915,7 +916,7 @@ describe('CdpAdapter: click or describe', () => {
 
     const covered = setup({ hit: () => 4 });
     await snapshot(covered);
-    await expect(covered.adapter.run(1, request('e3'))).resolves.toEqual({ ok: false, code: 'element_not_interactable' });
+    await expect(covered.adapter.run(1, request('e3'))).resolves.toEqual({ ok: false, code: 'element_obscured', details: { obscured_by_role: 'overlay' } });
     expect(covered.inputs()).toEqual([]);
   });
 });
@@ -1644,5 +1645,396 @@ describe('CdpAdapter: postcondition checks', () => {
     const t = setup();
     await snapshot(t);
     await expect(t.adapter.run(1, { op: 'qgpObserve', origins: ['https://other.example.test'], generation: 1, items: [{ kind: 'target', ref: 'e3' }] })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+  });
+});
+
+/**
+ * Adds a dropdown (node 17), a table with a secret cell (220), a list of links (240) and a sign-in
+ * dialog (260) to the page, as Chrome would describe them. Refs after a snapshot: e5 the dropdown,
+ * e6 the table, e7 the field in it, e8 the navigation, e9 and e10 its links, e11 the dialog.
+ */
+function withContent(t: ReturnType<typeof setup>) {
+  const base = t.page.dom;
+  t.page.dom = () => {
+    const root = base();
+    const body = root.children?.[0]?.children?.[0];
+    body?.children?.push(
+      el(17, 'SELECT', ['id', 'country'], {
+        children: [
+          el(18, 'OPTION', ['value', ''], { children: [text(211, 'Choose')] }),
+          el(19, 'OPTION', ['value', 'vn'], { children: [text(212, 'Viet Nam')] }),
+          el(23, 'OPTION', ['value', 'de', 'disabled', ''], { children: [text(213, 'Germany')] }),
+        ],
+      }),
+      el(219, 'SECTION', ['aria-label', 'Lines'], {
+        children: [
+          el(220, 'TABLE', [], {
+            children: [
+              el(221, 'TR', [], { children: [el(222, 'TH', [], { children: [text(223, 'Item')] }), el(224, 'TH', [], { children: [text(225, 'Total')] })] }),
+              el(226, 'TR', [], { children: [el(227, 'TD', [], { children: [text(228, 'Shoes')] }), el(229, 'TD', [], { children: [el(231, 'INPUT', ['name', 'cvv'])] })] }),
+            ],
+          }),
+        ],
+      }),
+      el(240, 'NAV', ['aria-label', 'Links'], {
+        children: [el(241, 'A', ['href', '/orders/1042', 'title', 'Open order'], { children: [text(242, 'Order 1042')] }), el(243, 'A', ['href', 'javascript:steal()'], { children: [text(244, 'Script link')] })],
+      }),
+      el(260, 'DIV', ['role', 'dialog'], { children: [el(261, 'INPUT', ['type', 'password', 'name', 'pw'])] }),
+    );
+    return root;
+  };
+  t.page.main[0]?.childIds?.push('60', '69', '90', '95');
+  t.page.main.push(
+    ax('60', 'PopUpButton', 'Country', 17, { value: { type: 'string', value: 'Choose' }, parentId: '1' }),
+    ax('69', 'region', 'Lines', 219, { parentId: '1', childIds: ['70'] }),
+    ax('70', 'table', '', 220, { parentId: '69', childIds: ['71', '76'] }),
+    ax('71', 'row', '', 221, { parentId: '70', childIds: ['72', '74'] }),
+    ax('72', 'columnheader', 'Item', 222, { parentId: '71', childIds: ['73'] }),
+    ax('73', 'StaticText', 'Item', undefined, { parentId: '72' }),
+    ax('74', 'columnheader', 'Total', 224, { parentId: '71', childIds: ['75'] }),
+    ax('75', 'StaticText', 'Total', undefined, { parentId: '74' }),
+    ax('76', 'row', '', 226, { parentId: '70', childIds: ['77', '79'] }),
+    ax('77', 'cell', 'Shoes', 227, { parentId: '76', childIds: ['78'] }),
+    ax('78', 'StaticText', 'Shoes', undefined, { parentId: '77' }),
+    ax('79', 'cell', '', 229, { parentId: '76', childIds: ['80'] }),
+    ax('80', 'textbox', 'CVV', 231, { value: { type: 'string', value: '123' }, parentId: '79' }),
+    ax('90', 'navigation', 'Links', 240, { parentId: '1', childIds: ['91', '93'] }),
+    ax('91', 'link', 'Order 1042', 241, { parentId: '90', childIds: ['92'] }),
+    ax('92', 'StaticText', 'Order 1042', undefined, { parentId: '91' }),
+    ax('93', 'link', 'Script link', 243, { parentId: '90', childIds: ['94'] }),
+    ax('94', 'StaticText', 'Script link', undefined, { parentId: '93' }),
+    ax('95', 'dialog', 'Sign in', 260, { parentId: '1', childIds: ['96'] }),
+    ax('96', 'textbox', 'Password', 261, { value: { type: 'string', value: SECRET }, parentId: '95' }),
+  );
+  return t;
+}
+
+describe('CdpAdapter: contract 2 primitives', () => {
+  it('gives landmarks a ref of their own in a mode snapshot, with their content below', async () => {
+    const t = withContent(setup());
+    const { text: outline } = await snapshot(t, 1, 'full');
+    expect(outline.split('\n').slice(-11)).toEqual([
+      '[e5] combobox "Country" value="Choose"',
+      '[e6] region "Lines"',
+      '  text "Item"',
+      '  text "Total"',
+      '  text "Shoes"',
+      '  [e7] textbox "CVV" value=[redacted]',
+      '[e8] nav "Links"',
+      '  [e9] link "Order 1042" href="/orders/1042"',
+      '  [e10] link "Script link"',
+      '[e11] dialog "Sign in"',
+      '  [e12] textbox "Password" hint="id:pw" type=password value=[redacted]',
+    ]);
+  });
+
+  it('hovers by moving the real pointer to the element, and presses nothing', async () => {
+    const t = setup();
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'hover', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'hover' });
+    expect(t.inputs().map((s) => [s.method, s.params?.type, s.params?.x, s.params?.y])).toEqual([['Input.dispatchMouseEvent', 'mouseMoved', 60, 145]]);
+  });
+
+  it('does not hover an element that is covered, and says a sign-in is in the way', async () => {
+    const covered = setup({ hit: () => 4 });
+    await snapshot(covered);
+    await expect(covered.adapter.run(1, { op: 'hover', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'element_obscured', details: { obscured_by_role: 'overlay' } });
+    expect(covered.inputs()).toEqual([]);
+
+    const wall = withContent(setup({ hit: () => 261 }));
+    await snapshot(wall);
+    await expect(wall.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'human_step_required', details: { reason: 'login_required' } });
+    expect(wall.inputs()).toEqual([]);
+    expect(JSON.stringify(wall.sent.filter((s) => s.method.startsWith('Input.')))).not.toContain(SECRET);
+  });
+
+  it('scrolls the container under an element with the wheel, and brings an element into view', async () => {
+    const t = setup();
+    await snapshot(t);
+    const scroll = (direction: 'up' | 'down' | 'left' | 'right' | 'into_view', amount: 'page' | 'half' = 'page') => t.adapter.run(1, { op: 'scroll', origins, direction, amount, ref: 'e3', generation: 1 });
+    await expect(scroll('down')).resolves.toEqual({ ok: true, op: 'scroll' });
+    await expect(scroll('up', 'half')).resolves.toEqual({ ok: true, op: 'scroll' });
+    await expect(scroll('right')).resolves.toEqual({ ok: true, op: 'scroll' });
+    expect(t.inputs().map((s) => s.params)).toEqual([
+      { type: 'mouseWheel', x: 60, y: 145, deltaX: 0, deltaY: 108 },
+      { type: 'mouseWheel', x: 60, y: 145, deltaX: 0, deltaY: -60 },
+      { type: 'mouseWheel', x: 60, y: 145, deltaX: 108, deltaY: 0 },
+    ]);
+    const before = t.sent.length;
+    await expect(scroll('into_view')).resolves.toEqual({ ok: true, op: 'scroll' });
+    expect(t.sent.slice(before).map((s) => s.method)).toContain('DOM.scrollIntoViewIfNeeded');
+    expect(t.inputs()).toHaveLength(3);
+    // Scrolling the window is the page script's.
+    await expect(t.adapter.run(1, { op: 'scroll', origins, direction: 'down', amount: 'page' })).resolves.toEqual({ ok: false, code: 'internal' });
+    await expect(t.adapter.run(1, { op: 'scroll', origins, direction: 'down', amount: 'page', ref: 'e99', generation: 1 })).resolves.toMatchObject({ ok: false });
+  });
+
+  it('leaves landmark refs out of the outline a contract 1 socket gets', async () => {
+    const t = withContent(setup());
+    const { text: outline } = await snapshot(t);
+    expect(outline).not.toMatch(/\] (region|nav|dialog) /);
+    expect(outline).toContain('text "Item"');
+    expect(outline).toContain('[e5] combobox "Country" value="Choose"');
+  });
+
+  it('refuses to click, type into, choose in or hover a landmark ref, before any input', async () => {
+    const t = withContent(setup());
+    await snapshot(t, 1, 'full');
+    const refused = { ok: false, code: 'element_not_interactable' };
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e6' })).resolves.toEqual(refused);
+    await expect(t.adapter.run(1, { op: 'clickOrDescribe', origins, generation: 1, ref: 'e6' })).resolves.toEqual(refused);
+    await expect(t.adapter.run(1, { op: 'describe', origins, generation: 1, ref: 'e6' })).resolves.toEqual(refused);
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e6', text: 'x', submit: false })).resolves.toEqual(refused);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e6', label: 'x' })).resolves.toEqual(refused);
+    await expect(t.adapter.run(1, { op: 'hover', origins, generation: 1, ref: 'e8' })).resolves.toEqual(refused);
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('reads the table of a region, its text and its links from what Chrome returned, never a secret value', async () => {
+    const t = withContent(setup());
+    await snapshot(t, 1, 'full');
+    const extract = (ref: string, kind: 'text' | 'table' | 'links' | 'attr', attr?: 'href' | 'title' | 'alt') => t.adapter.run(1, { op: 'extract', origins, generation: 1, ref, kind, ...(attr ? { attr } : {}), maxChars: 20_000 });
+    await expect(extract('e6', 'table')).resolves.toEqual({
+      ok: true,
+      op: 'extract',
+      kind: 'table',
+      url: `${ORIGIN}/cart`,
+      title: 'E2E Shop',
+      rows: [
+        ['Item', 'Total'],
+        ['Shoes', '[redacted]'],
+      ],
+      truncated: false,
+    });
+    const read = await extract('e6', 'text');
+    expect(read).toMatchObject({ ok: true, kind: 'text', truncated: false });
+    expect((read as { text: string }).text.split('\n')).toEqual(['Item', 'Total', 'Shoes', '[redacted]']);
+    // A field in a cell answers for the table it sits in; a region without a table does not.
+    await expect(extract('e7', 'table')).resolves.toMatchObject({ ok: true, rows: [['Item', 'Total'], ['Shoes', '[redacted]']] });
+    await expect(extract('e8', 'table')).resolves.toEqual({ ok: false, code: 'element_not_found' });
+    // The field itself reads as redacted.
+    await expect(extract('e7', 'text')).resolves.toMatchObject({ ok: true, text: '[redacted]' });
+    await expect(extract('e8', 'links')).resolves.toMatchObject({ ok: true, kind: 'links', links: [{ text: 'Order 1042', href: `${ORIGIN}/orders/1042` }], truncated: false });
+    await expect(extract('e9', 'attr', 'href')).resolves.toMatchObject({ ok: true, value: `${ORIGIN}/orders/1042` });
+    await expect(extract('e9', 'attr', 'title')).resolves.toMatchObject({ value: 'Open order' });
+    await expect(extract('e9', 'attr', 'alt')).resolves.toMatchObject({ value: null });
+    await expect(extract('e10', 'attr', 'href')).resolves.toMatchObject({ value: null });
+    await expect(extract('e9', 'attr')).resolves.toEqual({ ok: false, code: 'internal' });
+    await expect(extract('e11', 'text')).resolves.toMatchObject({ ok: true, text: '[redacted]' });
+    expect(JSON.stringify(t.sent.filter((s) => s.method.startsWith('Input.')))).toBe('[]');
+    for (const method of t.methods()) expect(CDP_METHODS).toContain(method);
+  });
+
+  it('chooses an option of a native dropdown by typing its label into the dropdown, and checks what it settled on', async () => {
+    let typed = '';
+    const t: ReturnType<typeof setup> = withContent(
+      setup({
+        failOn: (method, params) => {
+          if (method !== 'Input.dispatchKeyEvent' || params.type !== 'char') return null;
+          typed += params.text as string;
+          const node = t.page.main.find((n) => n.backendDOMNodeId === 17);
+          const match = ['Choose', 'Viet Nam', 'Germany'].find((label) => label.toLowerCase().startsWith(typed.toLowerCase()));
+          if (node && match) node.value = { type: 'string', value: match };
+          return null;
+        },
+      }),
+    );
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'viet nam' })).resolves.toEqual({ ok: true, op: 'select', value: 'Viet Nam' });
+    expect(typed).toBe('Viet Nam');
+    expect(t.inputs().every((s) => s.method === 'Input.dispatchKeyEvent' && s.params?.type === 'char')).toBe(true);
+    // Already chosen: nothing is typed again.
+    const before = t.inputs().length;
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', value: 'vn' })).resolves.toEqual({ ok: true, op: 'select', value: 'Viet Nam' });
+    expect(t.inputs()).toHaveLength(before);
+    for (const method of t.methods()) expect(CDP_METHODS).toContain(method);
+  });
+
+  it('steps with the arrow keys from where typing stopped to the wanted option, skipping disabled ones', async () => {
+    // Typing leaves the dropdown on "Choose"; each arrow moves one enabled option down or up.
+    const enabled = ['Choose', 'Viet Nam'];
+    const t: ReturnType<typeof setup> = withContent(
+      setup({
+        failOn: (method, params) => {
+          if (method !== 'Input.dispatchKeyEvent' || params.type !== 'rawKeyDown') return null;
+          const node = t.page.main.find((n) => n.backendDOMNodeId === 17);
+          const at = enabled.indexOf(String(node?.value?.value));
+          const next = enabled[at + (params.key === 'ArrowDown' ? 1 : -1)];
+          if (node && next) node.value = { type: 'string', value: next };
+          return null;
+        },
+      }),
+    );
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'Viet Nam' })).resolves.toEqual({ ok: true, op: 'select', value: 'Viet Nam' });
+    expect(t.inputs().filter((s) => s.params?.type === 'rawKeyDown').map((s) => s.params?.key)).toEqual(['ArrowDown']);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'Choose' })).resolves.toEqual({ ok: true, op: 'select', value: 'Choose' });
+    expect(t.inputs().filter((s) => s.params?.type === 'rawKeyDown').map((s) => s.params?.key)).toEqual(['ArrowDown', 'ArrowUp']);
+    for (const method of t.methods()) expect(CDP_METHODS).toContain(method);
+  });
+
+  it('sends no key to a dropdown that holds another option named like a high-risk action', async () => {
+    const t = withContent(setup());
+    // The disabled option is skipped by the keys; an enabled one named like it is not.
+    const base = t.page.dom;
+    t.page.dom = () => {
+      const root = base();
+      const select = root.children?.[0]?.children?.[0]?.children?.find((n) => n.backendNodeId === 17);
+      const option = select?.children?.find((n) => n.backendNodeId === 23);
+      if (!option) throw new Error('fixture: option 23');
+      option.attributes = ['value', 'del', 'label', 'Delete account'];
+      return root;
+    };
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'Viet Nam' })).resolves.toMatchObject({ ok: false, code: 'element_not_interactable' });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('reports a native option whose label reads as high risk before any key or click, however it was named', async () => {
+    const relabel = (t: ReturnType<typeof setup>, extra: string[] = []) => {
+      const base = t.page.dom;
+      t.page.dom = () => {
+        const root = base();
+        const select = root.children?.[0]?.children?.[0]?.children?.find((n) => n.backendNodeId === 17);
+        const option = select?.children?.find((n) => n.backendNodeId === 19);
+        if (!select || !option) throw new Error('fixture: option 19');
+        option.attributes = ['value', 'vn', 'label', 'Delete account'];
+        select.attributes = [...(select.attributes ?? []), ...extra];
+        return root;
+      };
+      return t;
+    };
+    let typed = '';
+    const t: ReturnType<typeof setup> = relabel(
+      withContent(
+        setup({
+          failOn: (method, params) => {
+            if (method !== 'Input.dispatchKeyEvent' || params.type !== 'char') return null;
+            typed += params.text as string;
+            const node = t.page.main.find((n) => n.backendDOMNodeId === 17);
+            if (node && 'delete account'.startsWith(typed.toLowerCase())) node.value = { type: 'string', value: 'Delete account' };
+            return null;
+          },
+        }),
+      ),
+    );
+    await snapshot(t);
+    const waits = { ok: true, op: 'select', needApproval: true, label: 'Delete account' };
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', value: 'vn' })).resolves.toEqual(waits);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'delete account' })).resolves.toEqual(waits);
+    // What the person accepted for the raw value does not let the option through.
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', value: 'vn', approved: 'vn' })).resolves.toEqual(waits);
+    // The option already chosen changes nothing, so there is nothing to confirm.
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'Choose', confirm: true })).resolves.toEqual({ ok: true, op: 'select', value: 'Choose' });
+    expect(t.inputs()).toEqual([]);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', value: 'vn', approved: 'Delete account' })).resolves.toEqual({ ok: true, op: 'select', value: 'Delete account' });
+    expect(typed).toBe('Delete account');
+
+    // A list box shows its options, so the option would be clicked: not before the person accepted.
+    const list = relabel(withContent(setup()), ['size', '4']);
+    await snapshot(list);
+    await expect(list.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', value: 'vn' })).resolves.toEqual(waits);
+    expect(list.inputs()).toEqual([]);
+  });
+
+  it('reports a high-risk option of an ARIA list instead of pressing it, and presses it once the person accepted its label', async () => {
+    const t = withContent(setup());
+    const base = t.page.dom;
+    t.page.dom = () => {
+      const root = base();
+      root.children?.[0]?.children?.[0]?.children?.push(
+        el(27, 'DIV', ['role', 'listbox', 'aria-label', 'Bulk action'], {
+          children: [el(28, 'DIV', ['role', 'option', 'data-value', '1'], { children: [text(303, 'Archive')] }), el(29, 'DIV', ['role', 'option', 'data-value', '2'], { children: [text(304, 'Delete account')] })],
+        }),
+      );
+      return root;
+    };
+    t.page.main[0]?.childIds?.push('100');
+    t.page.main.push(ax('100', 'listbox', 'Bulk action', 27, { parentId: '1', childIds: ['101', '102'] }), ax('101', 'option', 'Archive', 28, { parentId: '100' }), ax('102', 'option', 'Delete account', 29, { parentId: '100' }));
+    const { text: outline } = await snapshot(t);
+    const ref = /\[(e\d+)\] listbox "Bulk action"/.exec(outline)?.[1] ?? '';
+    const waits = { ok: true, op: 'select', needApproval: true, label: 'Delete account' };
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref, value: '2' })).resolves.toEqual(waits);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref, value: '2', approved: '2' })).resolves.toEqual(waits);
+    // A plain option of a list where every choice needs the person waits too.
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref, value: '1', confirm: true })).resolves.toEqual({ ok: true, op: 'select', needApproval: true, label: 'Archive' });
+    expect(t.inputs()).toEqual([]);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref, value: '2', approved: 'Delete account' })).resolves.toEqual({ ok: true, op: 'select', value: 'Delete account' });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+    // Closed (it shows no option): where every choice needs the person, it is not opened before they accepted.
+    t.page.main = t.page.main.filter((n) => n.nodeId !== '101' && n.nodeId !== '102');
+    const before = t.inputs().length;
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref, value: '2', confirm: true })).resolves.toEqual({ ok: true, op: 'select', needApproval: true });
+    expect(t.inputs()).toHaveLength(before);
+    for (const method of t.methods()) expect(CDP_METHODS).toContain(method);
+  });
+
+  it('refuses an option that is missing or disabled before any key, and reports a dropdown that did not settle as unknown', async () => {
+    const t = withContent(setup());
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'France' })).resolves.toEqual({ ok: false, code: 'element_not_found' });
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', value: 'de' })).resolves.toEqual({ ok: false, code: 'element_disabled' });
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e3', label: 'x' })).resolves.toEqual({ ok: false, code: 'element_not_interactable' });
+    expect(t.inputs()).toEqual([]);
+    // The fake page ignores the keys: the value Chrome reports stays "Choose".
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'Viet Nam' })).resolves.toEqual({ ok: false, code: 'internal', effect: 'maybe' });
+  });
+
+  it('types into the dropdown only while it has focus', async () => {
+    const t = withContent(setup({ focusMovesTo: () => 6 }));
+    await snapshot(t);
+    const response = await t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'Viet Nam' });
+    expect(response.ok).toBe(false);
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('waits for an element of a debugger snapshot to show or to go away', async () => {
+    const t = setup();
+    await snapshot(t);
+    const wait = (until: 'ref_visible' | 'ref_gone' | 'text', timeoutMs: number) => t.adapter.run(1, { op: 'waitFor', origins, id: 'w1', until, ref: 'e3', generation: 1, timeoutMs });
+    await expect(wait('ref_visible', 1_000)).resolves.toEqual({ ok: true, op: 'waitFor', met: true });
+    await expect(wait('ref_gone', 0)).resolves.toEqual({ ok: true, op: 'waitFor', met: false });
+    const button = t.page.main.find((n) => n.backendDOMNodeId === 7);
+    if (button) button.ignored = true;
+    await expect(wait('ref_gone', 1_000)).resolves.toEqual({ ok: true, op: 'waitFor', met: true });
+    await expect(wait('ref_visible', 0)).resolves.toEqual({ ok: true, op: 'waitFor', met: false });
+    // Text and a quiet page are the page script's.
+    await expect(wait('text', 0)).resolves.toEqual({ ok: false, code: 'internal' });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('presses an allowed combination with its modifier, and selects all only in an editable field', async () => {
+    const t = setup({ focus: 5 });
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'press', origins, key: 'Tab', modifiers: ['Shift'] })).resolves.toEqual({ ok: true, op: 'press' });
+    expect(t.inputs().map((s) => [s.params?.type, s.params?.key, s.params?.modifiers])).toEqual([
+      ['rawKeyDown', 'Tab', 8],
+      ['keyUp', 'Tab', 8],
+    ]);
+    await expect(t.adapter.run(1, { op: 'press', origins, key: 'a', modifiers: ['Control'] })).resolves.toEqual({ ok: true, op: 'press' });
+    expect(t.inputs()[2]?.params).toMatchObject({ key: 'a', commands: ['selectAll'] });
+
+    const onButton = setup({ focus: 7 });
+    await snapshot(onButton);
+    await expect(onButton.adapter.run(1, { op: 'press', origins, key: 'a', modifiers: ['Control'] })).resolves.toEqual({ ok: false, code: 'element_not_interactable' });
+    expect(onButton.inputs()).toEqual([]);
+
+    const onPassword = setup({ focus: 6 });
+    await snapshot(onPassword);
+    await expect(onPassword.adapter.run(1, { op: 'press', origins, key: 'Tab', modifiers: ['Shift'] })).resolves.toEqual({ ok: false, code: 'sensitive_field' });
+    expect(onPassword.inputs()).toEqual([]);
+  });
+
+  it.each([
+    ['Alt+Tab', 'Tab', ['Alt']],
+    ['Control+Enter', 'Enter', ['Control']],
+    ['Control+Shift+a', 'a', ['Control', 'Shift']],
+    ['a alone', 'a', []],
+  ] as const)('sends nothing to Chrome for %s', async (_name, key, modifiers) => {
+    const t = setup({ focus: 5 });
+    await snapshot(t);
+    const before = t.sent.length;
+    await expect(t.adapter.run(1, { op: 'press', origins, key, modifiers: [...modifiers] } as never)).resolves.toEqual({ ok: false, code: 'internal' });
+    expect(t.sent).toHaveLength(before);
   });
 });

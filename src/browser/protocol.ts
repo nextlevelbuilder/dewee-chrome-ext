@@ -1,18 +1,20 @@
 /**
  * Connected browser relay contract (docs/connected-browser-relay-contract.md) as Zod schemas: v1,
- * plus the v2 snapshot modes and inline snapshots a Gateway may use once `browser.device.attach`
- * negotiated `relay_contract: 2`, and the capture geometry and `resolve_visual` it may use once
- * attach negotiated `visual_contract: 1`.
+ * plus the v2 snapshot modes, inline snapshots, action primitives and error details a Gateway may
+ * use once `browser.device.attach` negotiated `relay_contract: 2`, and the capture geometry and
+ * `resolve_visual` it may use once attach negotiated `visual_contract: 1`.
  * Everything the extension sends is validated against a strict schema first; everything it
  * receives is validated before it is acted on. Objects the Gateway returns (grants, devices) are
  * lenient about extra keys so a newer Gateway does not break an older extension.
  */
 import { z } from 'zod';
-import { TYPED_VALUE_MAX } from './limits';
+import { COMBO_KEYS, isAllowedKeyPress, PRESS_KEYS, PRESS_MODIFIERS, type PressKey } from './keys';
+import { EXTRACT_CELL_MAX, EXTRACT_HREF_MAX, EXTRACT_MAX_CHARS, EXTRACT_MAX_COLS, EXTRACT_MAX_LINKS, EXTRACT_MAX_ROWS, NEEDLE_MAX, TYPED_VALUE_MAX } from './limits';
 
-export { TYPED_VALUE_MAX };
+export { PRESS_KEYS, PRESS_MODIFIERS, TYPED_VALUE_MAX };
+export type { PressKey };
 
-export const ERROR_CODES = [
+export const ERROR_CODES_V1 = [
   'permission_denied',
   'device_offline',
   'device_paused',
@@ -41,8 +43,39 @@ export const ERROR_CODES = [
   'debugger_unavailable',
   'internal',
 ] as const;
+/**
+ * Relay contract 2: why an element could not be used, and a step only the person can do. Each
+ * replaces a failure contract 1 reports as `element_not_interactable`.
+ */
+export const ERROR_CODES_V2 = ['element_obscured', 'element_disabled', 'element_not_visible', 'human_step_required'] as const;
+export const ERROR_CODES = [...ERROR_CODES_V1, ...ERROR_CODES_V2] as const;
 export const errorCodeSchema = z.enum(ERROR_CODES);
 export type BrowserErrorCode = (typeof ERROR_CODES)[number];
+
+/** What covers an element (`element_obscured`): a fixed word, never the covering element's text. */
+export const OBSCURED_BY_ROLES = ['dialog', 'banner', 'menu', 'tooltip', 'overlay'] as const;
+export type ObscuredByRole = (typeof OBSCURED_BY_ROLES)[number];
+/** Why the person has to act (`human_step_required`). */
+export const HUMAN_STEP_REASONS = ['login_required', 'captcha_detected', 'mfa_required', 'payment_form'] as const;
+export type HumanStepReason = (typeof HUMAN_STEP_REASONS)[number];
+/** What the agent should do next after an error: a fixed word the Gateway turns into its own guidance. */
+export const NEXT_STEPS = ['snapshot', 'dismiss_overlay', 'scroll_into_view', 'wait_and_retry', 'ask_person'] as const;
+export type NextStep = (typeof NEXT_STEPS)[number];
+
+/** Relay contract 2 error details: enumerated values only, so nothing from the page can be carried in them. */
+export const errorDetailsSchema = z
+  .object({
+    obscured_by_role: z.enum(OBSCURED_BY_ROLES).optional(),
+    reason: z.enum(HUMAN_STEP_REASONS).optional(),
+    next_step: z.enum(NEXT_STEPS).optional(),
+  })
+  .strict();
+export type ErrorDetails = z.infer<typeof errorDetailsSchema>;
+
+/** The code as a contract 1 Gateway knows it: the newer codes fall back to the one they refine. */
+export function wireErrorCode(code: BrowserErrorCode, relayContract: number): BrowserErrorCode {
+  return relayContract < 2 && (ERROR_CODES_V2 as readonly string[]).includes(code) ? 'element_not_interactable' : code;
+}
 
 export const ACTIONS = [
   'tabs',
@@ -61,9 +94,16 @@ export const ACTIONS = [
   'resolve_visual',
   /** Proposed (`recipe_contract: 1`): the steps of a stored recipe, run in one command. */
   'recipe_run',
+  // Relay contract 2 (RELAY_V2_ACTIONS).
+  'select',
+  'hover',
+  'history',
+  'extract',
 ] as const;
 /** Actions that exist only once attach negotiated the visual contract; a contract 1 Gateway never sends them. */
 export const VISUAL_ACTIONS: readonly (typeof ACTIONS)[number][] = ['resolve_visual'];
+/** Actions that exist only once attach negotiated relay contract 2. */
+export const RELAY_V2_ACTIONS: readonly (typeof ACTIONS)[number][] = ['select', 'hover', 'history', 'extract'];
 export type BrowserAction = (typeof ACTIONS)[number];
 export type ActionClass = 'read' | 'interact';
 
@@ -85,10 +125,24 @@ export const ACTION_CLASS: Record<BrowserAction, ActionClass> = {
   // It names an element and touches nothing: the click that may follow is its own command.
   resolve_visual: 'read',
   recipe_run: 'interact',
+  select: 'interact',
+  // Hovering opens menus and changes what the page shows, so it needs `browser.control`.
+  hover: 'interact',
+  history: 'interact',
+  extract: 'read',
 };
 
-export const PRESS_KEYS = ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'PageUp', 'PageDown', 'Home', 'End'] as const;
-export type PressKey = (typeof PRESS_KEYS)[number];
+export const HISTORY_OPS = ['back', 'forward', 'reload'] as const;
+export type HistoryOp = (typeof HISTORY_OPS)[number];
+export const SCROLL_DIRECTIONS = ['up', 'down', 'left', 'right', 'into_view'] as const;
+export type ScrollDirection = (typeof SCROLL_DIRECTIONS)[number];
+export const WAIT_UNTIL = ['text', 'text_gone', 'ref_visible', 'ref_gone', 'url_contains', 'dom_idle'] as const;
+export type WaitUntil = (typeof WAIT_UNTIL)[number];
+export const EXTRACT_KINDS = ['text', 'table', 'links', 'attr'] as const;
+export type ExtractKind = (typeof EXTRACT_KINDS)[number];
+/** Attributes `extract` may read: names and addresses, never `value` or anything that can hold what was typed. */
+export const EXTRACT_ATTRS = ['href', 'title', 'aria-label', 'alt', 'placeholder', 'role'] as const;
+export type ExtractAttr = (typeof EXTRACT_ATTRS)[number];
 
 export const CAPABILITIES = ['browser.read', 'browser.control'] as const;
 export type GrantCapability = (typeof CAPABILITIES)[number];
@@ -167,6 +221,8 @@ const generation = z.number().int().nonnegative();
 const url = z.string().min(1).max(4096);
 const schemaHash = z.string().regex(/^[0-9a-f]{64}$/);
 const returnSnapshot = z.enum(RETURN_SNAPSHOT_MODES).optional();
+/** Text `wait` looks for, or the label `select` names. */
+const needle = z.string().min(1).max(NEEDLE_MAX);
 const fraction = z.number().min(0).max(1);
 /** Edges as fractions of the screenshot: finite (Zod refuses NaN and Infinity), inside the image, ordered. */
 const normalizedBox = z
@@ -237,9 +293,28 @@ export const actionParamsSchemas = {
     .strict(),
   click: z.object({ tab, ref, generation, return_snapshot: returnSnapshot }).strict(),
   type: z.object({ tab, ref, generation, text: z.string().max(TYPE_MAX_CHARS), submit: z.boolean().optional(), return_snapshot: returnSnapshot }).strict(),
-  press: z.object({ tab, key: z.enum(PRESS_KEYS), return_snapshot: returnSnapshot }).strict(),
-  scroll: z.object({ tab, direction: z.enum(['up', 'down']), amount: z.enum(['page', 'half']).optional() }).strict(),
-  wait: z.union([z.object({ tab, ms: z.number().int().min(0).max(WAIT_MAX_MS) }).strict(), z.object({ tab, text: z.string().min(1).max(500) }).strict()]),
+  /** `modifiers` (relay contract 2): only the listed combinations pass (see keys.ts); `a` exists only as Control+a / Meta+a. */
+  press: z
+    .object({ tab, key: z.enum([...PRESS_KEYS, ...COMBO_KEYS]), modifiers: z.array(z.enum(PRESS_MODIFIERS)).max(PRESS_MODIFIERS.length).optional(), return_snapshot: returnSnapshot })
+    .strict()
+    .refine((params) => isAllowedKeyPress(params.key, params.modifiers), 'this key combination is not allowed'),
+  /**
+   * Relay contract 2: `ref` + `generation` scroll the nearest scrollable container around that
+   * element (or bring it into view) instead of the window; `left` and `right` scroll sideways.
+   */
+  scroll: z
+    .object({ tab, ref: ref.optional(), generation: generation.optional(), direction: z.enum(SCROLL_DIRECTIONS), amount: z.enum(['page', 'half']).optional() })
+    .strict()
+    .refine((params) => (params.ref === undefined) === (params.generation === undefined), 'ref and generation go together')
+    .refine((params) => params.direction !== 'into_view' || (params.ref !== undefined && params.amount === undefined), 'into_view needs a ref and takes no amount'),
+  /** `until` (relay contract 2): a condition the page itself watches for. */
+  wait: z.union([
+    z.object({ tab, ms: z.number().int().min(0).max(WAIT_MAX_MS) }).strict(),
+    z.object({ tab, text: needle }).strict(),
+    z.object({ tab, until: z.enum(['text', 'text_gone', 'url_contains']), text: needle }).strict(),
+    z.object({ tab, until: z.enum(['ref_visible', 'ref_gone']), ref, generation }).strict(),
+    z.object({ tab, until: z.literal('dom_idle') }).strict(),
+  ]),
   close: z.object({ tab }).strict(),
   screenshot: z.object({ tab }).strict(),
   webmcp_discover: z.object({ tab }).strict(),
@@ -271,6 +346,28 @@ export const actionParamsSchemas = {
       postconditions: z.array(z.unknown()).max(RECIPE_MAX_STEPS).refine(jsonWithin(POSTCONDITION_MAX_BYTES * 4), 'postconditions are too large').optional(),
     })
     .strict(),
+  /** Chooses one option of a `<select>` or an ARIA listbox/combobox, by its value or by its visible label. */
+  select: z
+    .object({ tab, ref, generation, value: z.string().max(NEEDLE_MAX).optional(), label: needle.optional(), return_snapshot: returnSnapshot })
+    .strict()
+    .refine((params) => (params.value === undefined) !== (params.label === undefined), 'exactly one of value and label'),
+  hover: z.object({ tab, ref, generation }).strict(),
+  history: z.object({ tab, op: z.enum(HISTORY_OPS) }).strict(),
+  /**
+   * Reads one element: its text, the table it is, sits in or holds, its links, or one allowlisted
+   * attribute. `ref` may be a landmark's.
+   */
+  extract: z
+    .object({
+      tab,
+      ref,
+      generation,
+      kind: z.enum(EXTRACT_KINDS),
+      attr: z.enum(EXTRACT_ATTRS).optional(),
+      max_chars: z.number().int().min(1).max(EXTRACT_MAX_CHARS).optional(),
+    })
+    .strict()
+    .refine((params) => (params.kind === 'attr') === (params.attr !== undefined), 'attr goes with kind "attr" only'),
 } satisfies Record<BrowserAction, z.ZodType>;
 
 export type ActionParams = { [A in BrowserAction]: z.infer<(typeof actionParamsSchemas)[A]> };
@@ -301,10 +398,25 @@ export type BrowserCommand = { [A in BrowserAction]: Omit<CommandEnvelope, 'acti
 
 export type ParsedCommand = { ok: true; command: BrowserCommand } | { ok: false; commandId?: string; code: 'invalid_params' };
 
-/** The command uses a field of relay contract 2 (a snapshot mode, scope or viewport, or an inline snapshot). */
+/**
+ * The command needs relay contract 2: one of its actions, a snapshot mode, scope or viewport, an
+ * inline snapshot, a key with modifiers, a scroll by ref or sideways, or a wait `until`. Asked per
+ * action, because `ref` and `generation` are contract 1 fields of `click` and `type`.
+ */
 export function usesRelayV2(command: BrowserCommand): boolean {
+  if (RELAY_V2_ACTIONS.includes(command.action)) return true;
   const params = command.params as Record<string, unknown>;
-  return ['mode', 'scope', 'viewport_only', 'return_snapshot'].some((name) => params[name] !== undefined);
+  if (['mode', 'scope', 'viewport_only', 'return_snapshot'].some((name) => params[name] !== undefined)) return true;
+  switch (command.action) {
+    case 'press':
+      return params.modifiers !== undefined;
+    case 'scroll':
+      return params.ref !== undefined || !['up', 'down'].includes(command.params.direction);
+    case 'wait':
+      return params.until !== undefined;
+    default:
+      return false;
+  }
 }
 
 /** The command exists only under the visual contract. */
@@ -426,7 +538,15 @@ export const methodParamsSchemas = {
   'browser.command.result': z.union([
     // `qgp`: the verification report (qgp/contract.ts), only for a command that asked for one on a connection that negotiated it.
     z.object({ command_id: uuid, ok: z.literal(true), result: z.record(z.string(), z.unknown()), qgp: z.record(z.string(), z.unknown()).optional() }).strict(),
-    z.object({ command_id: uuid, ok: z.literal(false), error: z.object({ code: errorCodeSchema, message: z.string().max(500) }).strict(), qgp: z.record(z.string(), z.unknown()).optional() }).strict(),
+    // `details`: relay contract 2 only. A contract 1 Gateway decodes the result strictly and would refuse the whole of it.
+    z
+      .object({
+        command_id: uuid,
+        ok: z.literal(false),
+        error: z.object({ code: errorCodeSchema, message: z.string().max(500), details: errorDetailsSchema.optional() }).strict(),
+        qgp: z.record(z.string(), z.unknown()).optional(),
+      })
+      .strict(),
   ]),
   'browser.control.state': z.object({ device_id: uuid, state: z.enum(['active', 'paused', 'stopped']) }).strict(),
 } as const;
@@ -632,6 +752,28 @@ export const actionResultSchemas = {
         })
         .strict()
         .optional(),
+    })
+    .strict(),
+  /** value: the label of the option now selected (clipped). */
+  select: z.object({ ...pageShape, ...inlineSnapshot, value: z.string().max(TYPED_VALUE_MAX).optional() }).strict(),
+  hover: z.object({ tab }).strict(),
+  history: z.object(pageShape).strict(),
+  /**
+   * One of `text`, `rows`, `links` and `value`, by `kind`. Sensitive fields are written as
+   * `[redacted]`. `truncated`: the element held more than the limits return.
+   */
+  extract: z
+    .object({
+      tab,
+      url,
+      title: z.string(),
+      generation,
+      kind: z.enum(EXTRACT_KINDS),
+      text: z.string().max(EXTRACT_MAX_CHARS).optional(),
+      rows: z.array(z.array(z.string().max(EXTRACT_CELL_MAX)).max(EXTRACT_MAX_COLS)).max(EXTRACT_MAX_ROWS).optional(),
+      links: z.array(z.object({ text: z.string().max(EXTRACT_CELL_MAX), href: z.string().max(EXTRACT_HREF_MAX) }).strict()).max(EXTRACT_MAX_LINKS).optional(),
+      value: z.string().max(EXTRACT_HREF_MAX).nullable().optional(),
+      truncated: z.boolean(),
     })
     .strict(),
 } satisfies Record<BrowserAction, z.ZodType>;

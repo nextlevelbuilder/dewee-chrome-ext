@@ -50,6 +50,7 @@ function setup(options: { expiresInSeconds?: number } = {}) {
       if (request.op === 'snapshot') return { ok: true, op: 'snapshot', text: '[e1] textbox "Password"', url: `${ORIGIN}/`, title: 'Shop' };
       return { ok: true, op: request.op } as DriverResponse;
     },
+    history: async () => false,
     hasHostPermission: async () => permitted,
   };
   const focused: number[] = [];

@@ -4,7 +4,8 @@ import { RelayError } from '@/browser/transport';
 import { DEVICE_ID, NOW, payload } from './fixtures';
 import { flush } from './fake-socket';
 
-function setup(execute: RunnerDeps['execute'], ack: () => Promise<unknown> = async () => ({})) {
+function setup(execute: RunnerDeps['execute'], ack: () => Promise<unknown> = async () => ({}), relayContract?: 1 | 2) {
+  const finished: Array<{ ok: boolean; code?: string }> = [];
   const log: string[] = [];
   const results: Array<Record<string, unknown>> = [];
   const deps: RunnerDeps = {
@@ -21,10 +22,12 @@ function setup(execute: RunnerDeps['execute'], ack: () => Promise<unknown> = asy
       return execute(command, signal, context);
     },
     deviceId: () => DEVICE_ID,
+    onFinished: (_command, outcome) => finished.push(outcome),
+    ...(relayContract ? { relayContract: () => relayContract } : {}),
     now: () => NOW,
   };
   const runner = new CommandRunner(deps);
-  return { runner, log, results };
+  return { runner, log, results, finished };
 }
 
 /** Resolves when the signal aborts, rejecting with its reason (like a real step would). */
@@ -84,6 +87,77 @@ describe('CommandRunner', () => {
     });
     await runner.handle(payload('snapshot', { tab: 't1' }));
     expect(results[0]).toMatchObject({ ok: false, error: { code: 'origin_not_granted', message: 'This site is not in the grant' } });
+  });
+
+  describe('error hints', () => {
+    const obscured = async () => {
+      throw new CommandError('element_obscured', undefined, { obscured_by_role: 'dialog' });
+    };
+
+    it('adds what covers the element and the next step under contract 2', async () => {
+      const { runner, results, finished } = setup(obscured, undefined, 2);
+      const raw = payload('click', { tab: 't1', ref: 'e1', generation: 1 });
+      await runner.handle(raw);
+      expect(results).toEqual([
+        {
+          command_id: raw.command_id,
+          ok: false,
+          error: { code: 'element_obscured', message: 'Another element covers this one; close or dismiss it, then take a new snapshot', details: { obscured_by_role: 'dialog', next_step: 'dismiss_overlay' } },
+        },
+      ]);
+      expect(finished).toEqual([{ ok: false, code: 'element_obscured' }]);
+    });
+
+    it('sends the code contract 1 knows and no details to a Gateway on contract 1', async () => {
+      const { runner, results, finished } = setup(obscured, undefined, 1);
+      const raw = payload('click', { tab: 't1', ref: 'e1', generation: 1 });
+      await runner.handle(raw);
+      expect(results).toEqual([{ command_id: raw.command_id, ok: false, error: { code: 'element_not_interactable', message: 'Another element covers this one; close or dismiss it, then take a new snapshot' } }]);
+      // The side panel still shows what really happened.
+      expect(finished).toEqual([{ ok: false, code: 'element_obscured' }]);
+    });
+
+    it.each([
+      ['stale_ref', 'snapshot'],
+      ['element_not_found', 'snapshot'],
+      ['element_not_visible', 'scroll_into_view'],
+      ['element_disabled', 'wait_and_retry'],
+      ['sensitive_field', 'ask_person'],
+    ] as const)('names the next step after %s', async (code, next_step) => {
+      const failing = async () => {
+        throw new CommandError(code);
+      };
+      const v2 = setup(failing, undefined, 2);
+      await v2.runner.handle(payload('click', { tab: 't1', ref: 'e1', generation: 1 }));
+      expect(v2.results[0]).toMatchObject({ ok: false, error: { code, details: { next_step } } });
+      const v1 = setup(failing, undefined, 1);
+      await v1.runner.handle(payload('click', { tab: 't1', ref: 'e1', generation: 1 }));
+      expect((v1.results[0]?.error as Record<string, unknown>).details).toBeUndefined();
+    });
+
+    it('says why the person has to step in', async () => {
+      const { runner, results } = setup(
+        async () => {
+          throw new CommandError('human_step_required', undefined, { reason: 'captcha_detected' });
+        },
+        undefined,
+        2,
+      );
+      await runner.handle(payload('click', { tab: 't1', ref: 'e1', generation: 1 }));
+      expect(results[0]).toMatchObject({ error: { code: 'human_step_required', message: 'The person has to finish a step on this page before the agent can continue', details: { reason: 'captcha_detected', next_step: 'ask_person' } } });
+    });
+
+    it('adds no details to an error that has no hint', async () => {
+      const { runner, results } = setup(
+        async () => {
+          throw new CommandError('origin_not_granted');
+        },
+        undefined,
+        2,
+      );
+      await runner.handle(payload('snapshot', { tab: 't1' }));
+      expect(results[0]?.error).toEqual({ code: 'origin_not_granted', message: 'origin_not_granted' });
+    });
   });
 
   it('turns an unexpected error into internal and never leaks its message', async () => {

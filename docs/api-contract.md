@@ -20,6 +20,13 @@ For legacy self-hosted Gateways only, the extension retries once without the
 field when the Gateway returns the exact unsupported-field refusal. Cloud
 connections and all other errors never use this compatibility retry.
 
+Attachments also send `relay_contract:2`. A Gateway that accepts the field agrees to contract 2
+(a lower `relay_contract` in its attach result wins); one that refuses the field by name gets one
+retry without it and the socket stays on contract 1. Contract 2 actions, parameters, error codes
+and error details are used only on a contract 2 socket; on a contract 1 socket such a command fails
+with `unsupported_capability`. See
+[connected-browser-relay-contract.md](connected-browser-relay-contract.md#contract-2-action-primitives).
+
 - JSON bodies use `snake_case`. Requests carry `Authorization: Bearer <token>` and `Content-Type: application/json`. Cookies are never used or accepted by these routes.
 - Errors use one envelope and an HTTP status:
 

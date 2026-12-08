@@ -1,7 +1,9 @@
 /**
  * The Connected Browser Relay contract as the Dewee Gateway declares it (vendored by
  * `scripts/sync-dewee-contract.mjs --contract relay`) against what this extension accepts and
- * reports. A difference means one side changed the contract without the other.
+ * reports under relay contract 1 (what it speaks to a Gateway that did not negotiate contract 2;
+ * see relay-v2-primitives.contract.test.ts for that one). A difference means one side changed the contract
+ * without the other.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +12,7 @@ import {
   ACTION_CLASS,
   ACTIONS,
   CAPABILITIES,
-  ERROR_CODES,
+  ERROR_CODES_V1,
   GRANT_MAX_AGENTS,
   GRANT_MAX_ORIGINS,
   GRANT_TTL,
@@ -19,6 +21,7 @@ import {
   SNAPSHOT_DEFAULT_CHARS,
   SNAPSHOT_MAX_CHARS,
   TYPE_MAX_CHARS,
+  RELAY_V2_ACTIONS,
   WAIT_MAX_MS,
   VISUAL_ACTIONS,
 } from '@/browser/protocol';
@@ -40,15 +43,16 @@ const sorted = (values: readonly string[]): string[] => [...values].sort();
 
 describe('Connected Browser Relay contract (Dewee Gateway)', () => {
   it('reports exactly the error codes the Gateway accepts from a device', () => {
-    expect(sorted(ERROR_CODES)).toEqual(sorted(contract.error_codes));
+    expect(sorted(ERROR_CODES_V1)).toEqual(sorted(contract.error_codes));
     // Management codes never appear in a command result.
-    for (const code of contract.management_codes) expect(ERROR_CODES).not.toContain(code);
+    for (const code of contract.management_codes) expect(ERROR_CODES_V1).not.toContain(code);
   });
 
   it('knows exactly the Gateway actions, with the same class', () => {
     // `resolve_visual` exists only under the visual contract (see visual.contract.test.ts): a contract 1 Gateway never sends it.
     // `recipe_run` belongs to the recipe contract, negotiated in its own field (recipes.contract.test.ts).
-    const actions = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !(action in recipes.actions));
+    // The contract 2 primitives are in their own fixture (relay-v2-primitives.contract.test.ts).
+    const actions = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !(action in recipes.actions) && !(RELAY_V2_ACTIONS as readonly string[]).includes(action));
     expect(sorted(actions)).toEqual(sorted(Object.keys(contract.actions)));
     for (const action of actions) expect({ action, class: ACTION_CLASS[action] }).toEqual({ action, class: contract.actions[action]?.class });
   });

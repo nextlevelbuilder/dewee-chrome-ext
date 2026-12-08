@@ -91,7 +91,7 @@ export function ApprovalCards({ approvals, call }: { approvals: PanelState['appr
           </p>
           {approval.preview !== undefined ? (
             <blockquote className="browser-approval-preview small" data-testid="browser-approval-preview">
-              <span className="muted">{t('browser.approval.preview')}</span> {approval.preview || t('browser.approval.previewEmpty')}
+              <span className="muted">{t(approval.action === 'select' ? 'browser.approval.previewSelect' : 'browser.approval.preview')}</span> {approval.preview || t('browser.approval.previewEmpty')}
             </blockquote>
           ) : null}
           {approval.recipe ? <RecipeSteps recipe={approval.recipe} /> : null}

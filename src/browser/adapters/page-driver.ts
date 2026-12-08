@@ -12,7 +12,7 @@
  * was already allowed, and refuse rather than guess.
  */
 import type { BrowserErrorCode } from '../protocol';
-import type { PageRequest, PageResponse } from '../snapshot';
+import type { PageErrorDetails, PageRequest, PageResponse } from '../snapshot';
 import type { EdgeBox, PixelRect, Size, ViewportMetrics } from '../visual/geometry';
 import type { WebMcpDriverRequest, WebMcpDriverResponse } from '../webmcp';
 
@@ -57,6 +57,10 @@ export type DriverErrorCode = Extract<
   | 'stale_ref'
   | 'element_not_found'
   | 'element_not_interactable'
+  | 'element_obscured'
+  | 'element_disabled'
+  | 'element_not_visible'
+  | 'human_step_required'
   | 'sensitive_field'
   | 'origin_not_granted'
   | 'restricted_page'
@@ -87,8 +91,9 @@ export type DriverResponse =
    * `outcome_unknown` instead of the code, so the agent does not simply repeat the action.
    * `message`: a fixed explanation written by the adapter (never page content or Chrome's text).
    * `refOnly`: with `stale_ref`, only the ref that was used is out of date; the generation stays.
+   * `details`: enumerated words about what is in the way (never page content either).
    */
-  | { ok: false; code: DriverErrorCode; effect?: 'maybe'; message?: string; refOnly?: true };
+  | { ok: false; code: DriverErrorCode; effect?: 'maybe'; message?: string; refOnly?: true; details?: PageErrorDetails };
 
 export interface PageDriver {
   /** `signal` ends the work between steps once the command is cancelled or reaches its deadline. */

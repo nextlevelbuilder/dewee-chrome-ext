@@ -36,6 +36,10 @@ const COPY = {
     screenshot: 'Taking a screenshot',
     tool: 'Using a tool of this page',
     recipe: 'Running a recipe',
+    select: 'Choosing an option',
+    selectTarget: 'Choosing in “{target}”',
+    hover: 'Pointing at an element',
+    history: 'Moving through the tab’s history',
   },
   vi: {
     title: 'Dewee · AI đang điều khiển tab này',
@@ -61,6 +65,10 @@ const COPY = {
     screenshot: 'Đang chụp màn hình',
     tool: 'Đang dùng công cụ của trang',
     recipe: 'Đang chạy một công thức',
+    select: 'Đang chọn một mục',
+    selectTarget: 'Đang chọn trong “{target}”',
+    hover: 'Đang trỏ vào một phần tử',
+    history: 'Đang chuyển trang trong lịch sử của tab',
   },
 } as const satisfies Record<Lang, Record<string, string>>;
 
@@ -81,6 +89,10 @@ const ACTION_KEYS: Record<string, CopyKey> = {
   screenshot: 'screenshot',
   webmcp_invoke: 'tool',
   recipe_run: 'recipe',
+  select: 'select',
+  hover: 'hover',
+  history: 'history',
+  extract: 'read',
 };
 
 const TARGET_MAX = 40;
@@ -104,7 +116,7 @@ export function actionText(action: string, target: string | undefined, vi: boole
   const key = ACTION_KEYS[action];
   if (!key) return undefined;
   const copy = COPY[vi ? 'vi' : 'en'];
-  if (target && (key === 'click' || key === 'type')) return copy[`${key}Target`].replace('{target}', target);
+  if (target && (key === 'click' || key === 'type' || key === 'select')) return copy[`${key}Target`].replace('{target}', target);
   return copy[key];
 }
 

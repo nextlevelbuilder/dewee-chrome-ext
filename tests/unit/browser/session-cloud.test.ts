@@ -50,6 +50,7 @@ function setup(options: { advanced?: boolean } = {}) {
     removeTab: async () => undefined,
     getTab: vi.fn(async (id: number) => tabs.get(id) ?? null),
     run: async () => ({ ok: false, code: 'internal' }),
+    history: async () => false,
     hasHostPermission: async () => true,
   };
   const ticket = vi.fn(async (): Promise<RelayTicket> => {

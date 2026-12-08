@@ -176,6 +176,7 @@ export class BrowserSession {
       execute: (command, signal, context) => executor.execute(command, signal, context) as Promise<Record<string, unknown>>,
       deviceId: () => s.device?.device_id ?? null,
       onFinished: (command, outcome, report) => s.panel.onFinished(command, outcome, report),
+      relayContract: () => s.relay.relayContract,
       // Both must hold when the command arrives: the Gateway agreed at attach, and the person still has checks on.
       qgp: () => (s.relay.qgpContract && s.qgp.activation === 'on' ? s.qgp : null),
       now: s.now,

@@ -12,13 +12,14 @@ import {
   ACTIONS,
   actionParamsSchemas,
   actionResultSchemas,
-  ERROR_CODES,
+  ERROR_CODES_V1,
   methodParamsSchemas,
   parseCommand,
   PRESS_KEYS,
   RELAY_CONTRACT,
   usesRelayV2,
   usesVisual,
+  RELAY_V2_ACTIONS,
   VISUAL_ACTIONS,
   VISUAL_CONTRACT,
   VISUAL_MAX_MASKS,
@@ -66,9 +67,10 @@ describe('Connected Browser visual contract 1', () => {
 
   it('adds one read-class action and nothing else: no error code, no key, no debugger command', () => {
     expect([...VISUAL_ACTIONS]).toEqual(Object.keys(contract.actions));
-    expect(ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !RECIPE_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
+    // The contract 2 primitives are negotiated by relay_contract (relay-v2-primitives.contract.test.ts).
+    expect(ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !RECIPE_ACTIONS.includes(action) && !RELAY_V2_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
     for (const [action, kind] of Object.entries(contract.actions)) expect(ACTION_CLASS[action as Action]).toBe(kind);
-    expect([...ERROR_CODES].sort()).toEqual([...v1.error_codes].sort());
+    expect([...ERROR_CODES_V1].sort()).toEqual([...v1.error_codes].sort());
     expect([...PRESS_KEYS]).toEqual(v1.press_keys);
     for (const method of CDP_METHODS) expect(method).not.toMatch(/^(Runtime|Network|Storage|Target|Fetch|Browser)\.|[Cc]ookie/);
   });

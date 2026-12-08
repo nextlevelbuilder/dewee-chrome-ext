@@ -17,7 +17,7 @@
  */
 import { CommandError, type ExecutionContext } from './executor';
 import { RelayError } from './transport';
-import { ACTION_CLASS, actionResultSchemas, parseCommand, type BrowserCommand, type BrowserErrorCode, type MethodParams } from './protocol';
+import { ACTION_CLASS, actionResultSchemas, parseCommand, wireErrorCode, type BrowserCommand, type BrowserErrorCode, type ErrorDetails, type MethodParams, type NextStep } from './protocol';
 import { explainQgp, parseQgp, qgpReportSchema, splitQgp, type QgpReport } from './qgp/contract';
 import { narrowForCommand, type QgpPolicy } from './qgp/policy';
 import { failureReport } from './qgp/verifier';
@@ -43,6 +43,11 @@ export interface RunnerDeps {
    * null otherwise. A command that carries `qgp` is then refused whole, before its ack.
    */
   qgp?(): QgpPolicy | null;
+  /**
+   * The relay contract the Gateway agreed to at attach; 1 when it was not said. Errors go out as
+   * that contract knows them: under contract 1 no newer code and no `details`.
+   */
+  relayContract?(): number;
   now?(): number;
 }
 
@@ -65,6 +70,22 @@ const MESSAGES: Partial<Record<BrowserErrorCode, string>> = {
   permission_denied: 'The command is for another device',
   internal: 'The command failed in the extension',
   unsupported_capability: 'This connection did not negotiate action checks (qgp_contract)',
+  element_obscured: 'Another element covers this one; close or dismiss it, then take a new snapshot',
+  element_disabled: 'This element is disabled; wait until the page enables it',
+  element_not_visible: 'This element is not shown on the page; scroll it into view or take a new snapshot',
+  human_step_required: 'The person has to finish a step on this page before the agent can continue',
+};
+
+/** What to do after an error, for relay contract 2: a fixed word per code, never anything from the page. */
+const NEXT_STEP: Partial<Record<BrowserErrorCode, NextStep>> = {
+  stale_ref: 'snapshot',
+  element_not_found: 'snapshot',
+  outcome_unknown: 'snapshot',
+  element_obscured: 'dismiss_overlay',
+  element_not_visible: 'scroll_into_view',
+  element_disabled: 'wait_and_retry',
+  sensitive_field: 'ask_person',
+  human_step_required: 'ask_person',
 };
 
 export class CommandRunner {
@@ -192,9 +213,16 @@ export class CommandRunner {
 
   private async fail(commandId: string, code: BrowserErrorCode, error?: unknown, report?: QgpReport): Promise<void> {
     // Messages are fixed text per code: page content, typed text and element names never go in them.
-    const own = error instanceof CommandError && error.code === code && error.message !== code ? error.message : undefined;
+    const raised = error instanceof CommandError && error.code === code ? error : undefined;
+    const own = raised && raised.message !== code ? raised.message : undefined;
     const message = own ?? MESSAGES[code] ?? code;
-    await this.deps.result({ command_id: commandId, ok: false, error: { code, message: message.slice(0, 500) }, ...(report ? { qgp: report } : {}) }).catch(() => undefined);
+    const contract = this.deps.relayContract?.() ?? 1;
+    // Details are enumerated words; a contract 1 Gateway refuses a result that carries them.
+    const nextStep = NEXT_STEP[code];
+    const details: ErrorDetails | undefined = contract >= 2 && (raised?.details || nextStep) ? { ...raised?.details, ...(nextStep ? { next_step: nextStep } : {}) } : undefined;
+    await this.deps
+      .result({ command_id: commandId, ok: false, error: { code: wireErrorCode(code, contract), message: message.slice(0, 500), ...(details ? { details } : {}) }, ...(report ? { qgp: report } : {}) })
+      .catch(() => undefined);
   }
 
   private remember(commandId: string): boolean {
