@@ -8,10 +8,9 @@
  * Where an item sits on screen is not known from the tree; the adapter measures the items that
  * carry a `node` when a mode needs it.
  */
-import { OVERLAY_HOST_ID } from '../../indicator/overlay-view';
 import { contextHint, CONTEXT_MAX, iconFromClass, iconFromValue, ownHint, shortHref } from '../../outline/hints';
 import { BLOCK_TAGS, BOILERPLATE, LANDMARK_ROLES, type OutlineItem } from '../../outline/items';
-import { fieldState, FORM_CONTROLS, INTERACTIVE_ROLES, isSensitiveNode, isTextEntryNode, property, roleOf, shownName, type AXNode, type DomInfo } from './cdp-outline';
+import { fieldState, FORM_CONTROLS, INTERACTIVE_ROLES, isOwnIndicator, isSensitiveNode, isTextEntryNode, property, roleOf, shownName, type AXNode, type DomInfo } from './cdp-outline';
 
 export interface ItemsInput {
   /** Accessibility trees by frame id; the main frame's must be present. */
@@ -169,9 +168,8 @@ export function collectAxItems(input: ItemsInput): OutlineItem[] {
     const children = (inside: Env) => {
       for (const id of node.childIds ?? []) walk(map, map.get(id), frame, inside);
     };
-    // The extension's own indicator (its status, Pause and Stop) is for the person, as in the v1
-    // outline: the accessibility tree sees into its closed shadow root, so no ref is handed out for it.
-    if (info?.attrs.get('id') === OVERLAY_HOST_ID && info.frame === input.mainFrame) return;
+    // The same rule as the v1 outline: no ref is handed out for the extension's own indicator.
+    if (isOwnIndicator(info, input.mainFrame)) return;
     // Before anything else, ignored or not: nothing below a secret field is read, whatever role Chrome
     // gives it (the accessibility tree lists a field's text as its children).
     if (info !== undefined && isSensitiveNode(info, collapse(node.name?.value))) {
