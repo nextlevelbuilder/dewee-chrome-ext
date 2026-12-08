@@ -55,6 +55,18 @@ describe('ActionCard', () => {
     expect(screen.getByText('dewee agents list')).toBeTruthy();
   });
 
+  it('points a support report review to Dewee without rendering the report or a Send button', () => {
+    const example = JSON.parse(readFileSync(join(__dirname, '../../contract-fixtures/ui-action-v1/examples/support_ticket_review.json'), 'utf8'));
+    example.expires_at = '2999-01-01T00:00:00Z';
+    example.payload.body_markdown = '### Summary\n\n<img src=x onerror=alert(1)> **secret-looking**';
+    const review = parseUiAction(example) as UiActionCard;
+    const { container } = render(<ActionCard card={review} respond={respond} deweeUrl="https://app.dewee.test/" />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).not.toContain('secret-looking');
+    expect(container.querySelector('button')).toBeNull();
+    expect(screen.getByRole('link', { name: /Dewee/ }).getAttribute('href')).toBe('https://app.dewee.test/');
+  });
+
   it('shows setup progress as a labelled progress element', () => {
     const progress = {
       ...fixture,

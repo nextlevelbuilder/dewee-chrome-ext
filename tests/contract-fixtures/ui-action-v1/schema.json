@@ -22,7 +22,8 @@
         "connection_test",
         "command_preview",
         "setup_progress",
-        "handoff"
+        "handoff",
+        "support_ticket_review"
       ]
     },
     "status": {
@@ -234,6 +235,12 @@
         "server_id": {
           "type": "string"
         },
+        "user_scoped": {
+          "type": "boolean"
+        },
+        "hosted": {
+          "type": "boolean"
+        },
         "scopes": {
           "type": [
             "null",
@@ -416,6 +423,47 @@
       ],
       "additionalProperties": false
     },
+    "payload.support_ticket_review": {
+      "type": "object",
+      "properties": {
+        "proposal_id": {
+          "type": "string"
+        },
+        "destination": {
+          "type": "string",
+          "enum": [
+            "dewee_support",
+            "dewee_feedback"
+          ]
+        },
+        "report_kind": {
+          "type": "string",
+          "enum": [
+            "bug",
+            "feature_request",
+            "integration_request"
+          ]
+        },
+        "report_title": {
+          "type": "string"
+        },
+        "body_markdown": {
+          "type": "string"
+        },
+        "redaction_count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "proposal_id",
+        "destination",
+        "report_kind",
+        "report_title",
+        "body_markdown",
+        "redaction_count"
+      ],
+      "additionalProperties": false
+    },
     "payload.upload_request": {
       "type": "object",
       "properties": {
@@ -513,6 +561,22 @@
           }
         }
       },
+      "additionalProperties": false
+    },
+    "response.support_ticket_review": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string",
+          "enum": [
+            "submit",
+            "cancel"
+          ]
+        }
+      },
+      "required": [
+        "decision"
+      ],
       "additionalProperties": false
     },
     "response.upload_request": {
@@ -727,6 +791,37 @@
       "required": [
         "completed",
         "total"
+      ],
+      "additionalProperties": false
+    },
+    "result.support_ticket_review": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "ticket_id": {
+          "type": "string"
+        },
+        "issue_url": {
+          "type": "string"
+        },
+        "tracking_url": {
+          "type": "string"
+        },
+        "fallback_url": {
+          "type": "string"
+        },
+        "error_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "status"
       ],
       "additionalProperties": false
     },
@@ -967,6 +1062,25 @@
         "properties": {
           "payload": {
             "$ref": "#/$defs/payload.handoff"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "support_ticket_review"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/payload.support_ticket_review"
           }
         }
       }

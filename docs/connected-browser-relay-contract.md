@@ -6,6 +6,16 @@ extension. The design decisions and threat model are in
 [adr-026-connected-browser.md](https://github.com/nextlevelbuilder/dewee/blob/dev/docs/adr/adr-026-connected-browser.md). This file is the
 contract both repositories build against; change it in both places together.
 
+**How this copy relates to the Gateway's.** The Gateway keeps contract 1 in
+[`docs/connected-browser-relay-contract.md`](https://github.com/nextlevelbuilder/dewee/blob/dev/docs/connected-browser-relay-contract.md).
+This file is a full copy of it, last compared line by line at Dewee `44c75bf` (the file and
+`internal/browserrelay` are unchanged since `bfc19c8`, the commit in
+`tests/contract-fixtures/connected-browser-relay-v1/SOURCE.json`). It stays a full copy rather than
+a link because it also carries what has no Gateway text yet: relay contract 2, visual contract 1,
+action checks and recipes, which the extension implements behind negotiated attach fields. Where
+it says more than the Gateway's copy about contract 1, the addition describes what this extension
+does (the ack order, how `open` loads its first page, how refs stay valid), never a looser rule.
+
 Two relay extensions on top of relay contract 2, structured observations (`observe`) and
 micro-batches (`batch`), are proposed by the extension and negotiated per attach
 (`observation_contract`, `batch_contract`, sent before `visual_contract` and dropped with
@@ -19,7 +29,8 @@ nothing here. A Gateway that does not know them never sees them in use.
   actions bundled in the extension. It never runs JavaScript, CDP methods or
   selectors that arrive over the wire as code.
 - Identity comes only from the authenticated WebSocket connection: an
-  owner-bound personal API key (self-hosted) whose owner is the principal. A
+  owner-bound personal API key (self-hosted) or a short-lived `browser.relay`
+  key minted for a Dewee Cloud user (see below), whose owner is the principal. A
   device id, tenant id or user id sent by the client is a lookup key, never proof.
 - Enrolling a device grants nothing. A **grant** is created only from the
   device's own authenticated connection after the person approves it in the
@@ -41,9 +52,31 @@ loopback) and sends the standard first frame:
 ```
 
 Only API keys with `operator.write` that are bound to one user by credential may
-use the `browser.*` relay methods. The gateway master token, unbound keys,
+use the `browser.*` relay methods.
+
+Dewee Cloud users get a relay key instead: the Cloud BFF calls the Gateway's signed
+provisioning route `POST /internal/v1/provision/workspace-browser/relay-key` and hands
+the extension the raw key, which it sends as `token`. That key carries only the
+`browser.relay` scope, is bound to the same user id Cloud chat runs use, and
+expires within 10 minutes (the extension reconnects with a fresh key; at most 3
+live relay keys per person, older ones are revoked on mint). It reaches the
+`browser.device.*`, `browser.grant.*`, `browser.command.ack`,
+`browser.command.result` and `browser.control.state` methods only: every other
+method is refused with `UNAUTHORIZED`, the socket receives no Gateway bus
+events, and every HTTP route treats the key as unauthenticated. On the extension side the key
+comes in a workspace ticket from the BFF (`ws_url` and key, see
+[api-contract.md](api-contract.md#cloud-browser-routes)), is fetched before every socket and
+renewed a minute before it expires, and lives only in service-worker memory: never in storage,
+panel state or logs.
+
+The gateway master token, unbound keys,
 pairing-code connections and customer principals are refused with
 `UNAUTHORIZED` (the Gateway protocol's code for a caller that is not allowed).
+One server-side exception names no new extension behavior: a Workspace MCP call
+(`/mcp/workspace`, scope `customer.browser.manage`) reaches
+`browser.device.list|rename|revoke` and `browser.grant.list|revoke` for the user
+its verified credential binds, with the same owner boundary and payloads. It never reaches
+enrolment, attachment, grant creation, heartbeat or the command channel.
 When the tenant has not enabled the feature, `browser.device.enroll`,
 `browser.device.attach`, `browser.device.heartbeat` and `browser.grant.create`
 return `FAILED_PRECONDITION`; listing, renaming and revoking devices and grants,
@@ -53,7 +86,11 @@ device or grant is `NOT_FOUND`, and limits are `RESOURCE_EXHAUSTED`.
 
 Frame size: the Gateway reads frames of at most 512 KB until
 `browser.device.attach` succeeds on the socket, then at most 2.2 MB (room for a
-1.5 MB screenshot as base64). A new `connect` on the same socket restores 512 KB.
+1.5 MB screenshot as base64). The limit returns to 512 KB when a new `connect`
+or a new `browser.device.attach` starts on the same socket; the attach handler
+raises it again on success, or restores it on refusal only when the same
+authenticated owner and socket still hold a live attached device in the hub
+(detached, unattached, or wrong-owner sockets stay at 512 KB).
 
 Keepalive: the extension sends `browser.device.heartbeat` every 20 s (this also
 keeps the MV3 worker alive, Chrome 116+). A device is offline 45 s after its last
@@ -64,27 +101,32 @@ heartbeat or when its socket closes. Reconnect uses exponential backoff
 
 All params are strict objects; unknown fields are rejected.
 
-The extension first sends `shared_tab_contract:1` and `webmcp_contract:1` on every attach. A legacy
-self-hosted Gateway that returns `INVALID_REQUEST` with exactly
+The extension sends `shared_tab_contract:1` and `webmcp_contract:1` on every attach, then the newer
+fields in this order: `relay_contract:2`, `recipe_contract:1`, `qgp_contract:1` (only while the
+person has action checks on), `observation_contract:2` and `batch_contract:1` (only while the person
+has them on) and `visual_contract:1` (only in an attach that announces `advanced`). A Gateway decodes
+the params strictly and names the first field it does not know, so the oldest unknown field is the
+one it refuses. A legacy self-hosted Gateway that returns `INVALID_REQUEST` with exactly
 `params must be an object with only the documented fields: json: unknown field "webmcp_contract"`
-or `params must be an object with only the documented fields: json: unknown field "shared_tab_contract"`
-gets a fallback retry without the unsupported field(s) for its existing agent-owned browser support.
-Cloud connections and other errors never use this retry. The extension also offers `relay_contract:2`
-(see [Relay contract 2](#relay-contract-2)); a Gateway that refuses that field, Cloud included, gets one
-retry without it and is served contract 1 unchanged. While Advanced mode is on it offers
-`visual_contract:1` after that, in the same way (see [Visual contract 1](#visual-contract-1)). A current Gateway still
-requires `shared_tab_contract:1` before dispatching shared-tab commands and `webmcp_contract:1`
-before dispatching WebMCP commands (`unsupported_capability` otherwise).
+gets a retry with `shared_tab_contract:1` only, and one that names `shared_tab_contract` a retry with
+no contract field at all, for its existing agent-owned browser support: a Gateway that does not know
+an older field knows none of the newer ones either. Cloud connections and other errors never use
+this retry. The newer fields are dropped by name on self-hosted and Cloud connections alike, as
+[Relay contract 2](#relay-contract-2), [Recipes](#recipes-proposed),
+[Action checks](#action-checks-qgp-contract-1-proposed), [Visual contract 1](#visual-contract-1) and
+[structured-observation-and-batching.md](structured-observation-and-batching.md) describe. A current
+Gateway still requires `shared_tab_contract:1` before dispatching shared-tab commands and
+`webmcp_contract:1` before dispatching WebMCP commands (`unsupported_capability` otherwise).
 
 | Method | Params | Result |
 |---|---|---|
 | `browser.device.enroll` | `{name, platform, capabilities:["standard"] \| ["standard","advanced"]}` | `{device_id}` (server-generated, random) |
-| `browser.device.attach` | `{device_id, capabilities, shared_tab_contract?:1, webmcp_contract?:1, relay_contract?:2, visual_contract?:1}` | `{device_id, grants:[Grant], relay_contract?}`. Binds this socket as the device's live connection. The extension enrolls with what its build can do and sends on every attach what is usable now (`advanced` only while the person has Advanced mode on); it re-attaches on the same socket when that changes. `shared_tab_contract:1` announces exact shared-tab and current-origin enforcement before side effects; `webmcp_contract:1` announces isolated-world WebMCP support (`webmcp_discover` / `webmcp_invoke`). Refused (`NOT_FOUND`) unless the device belongs to the authenticated principal and tenant and is not revoked. A newer attach replaces an older socket. |
+| `browser.device.attach` | `{device_id, capabilities, shared_tab_contract?:1, webmcp_contract?:1, relay_contract?:2, recipe_contract?:1, qgp_contract?:1, observation_contract?:2, batch_contract?:1, visual_contract?:1}` | `{device_id, grants:[Grant], relay_contract?, recipe_contract?, qgp_contract?, observation_contract?, batch_contract?}`. Binds this socket as the device's live connection. The extension enrolls with what its build can do and sends on every attach what is usable now (`advanced` only while the person has Advanced mode on); it re-attaches on the same socket when that changes. `shared_tab_contract:1` announces exact shared-tab and current-origin enforcement before side effects; `webmcp_contract:1` announces isolated-world WebMCP support (`webmcp_discover` / `webmcp_invoke`). Refused (`NOT_FOUND`) unless the device belongs to the authenticated principal and tenant and is not revoked. A newer attach replaces an older socket. |
 | `browser.device.heartbeat` | `{device_id}` | `{}` |
 | `browser.device.list` | `{}` | `{devices:[Device]}` (the principal's devices in this tenant) |
 | `browser.device.rename` | `{device_id, name}` | `{device}` |
 | `browser.device.revoke` | `{device_id}` | `{}`; revokes its grants, cancels in-flight commands, closes its socket. |
-| `browser.grant.create` | `{device_id, agent_ids:[uuid,...], origins:["https://example.com",...], capabilities:["browser.read"] \| ["browser.read","browser.control"], ttl_seconds}` | `{grant}` |
+| `browser.grant.create` | `{device_id, agent_ids:[uuid,...], origins:["https://example.com",...], capabilities:["browser.read"] \| ["browser.read","browser.control"], ttl_seconds, tab?}` | `{grant}`. With `tab` (a device tab handle, `[A-Za-z0-9_-]{1,32}`) the grant is a **shared-tab grant**: exactly one origin, `ttl_seconds` at most 3600. |
 | `browser.grant.list` | `{device_id}` | `{grants:[Grant]}` |
 | `browser.grant.revoke` | `{grant_id}` | `{}`; in-flight commands under it are cancelled. |
 | `browser.command.ack` | `{command_id}` | `{}`; the extension accepted the command. It starts executing only after this response; an error response (`NOT_FOUND` once the Gateway already finished the command) means it must not run. |
@@ -95,8 +137,60 @@ Limits: `ttl_seconds` 60–28800 (default 3600); ≤ 20 origins and ≤ 20 agent
 grant; origins are exact canonical `scheme://host[:port]`: lowercase, https (or
 http only for loopback), no default port, path, trailing slash or wildcard, no
 repeats. Internationalized hosts are sent in punycode (`xn--...`, the form
-`URL.origin` gives); a trailing dot or a host over 253 characters is refused.
-A non-canonical origin is refused (`INVALID_REQUEST`), never rewritten.
+`URL.origin` gives). Hosts are converted the way Chrome does (non-strict
+UTS #46), so `_` and `--` inside a label are accepted (`foo_bar.example.com`,
+`r3---sn-x.googlevideo.com`); every label must be non-empty and use only
+`a-z`, `0-9`, `_` and `-` after conversion, and an `xn--` label must decode to
+an internationalized label. A host containing a hidden or default-ignorable
+character (soft hyphen, zero-width characters, variation selectors), a trailing
+dot or more than 253 characters is refused.
+A non-canonical origin is refused (`INVALID_REQUEST`), never rewritten. The extension
+sends only origins that `URL.origin` gives back unchanged, so it never sends a host
+the Gateway would refuse as non-canonical.
+
+Shared-tab grants: the person shares one existing tab with an agent ("Let the agent use this
+tab"). Commands on that tab run under the grant whoever opened it; the grant authorizes no other
+tab (any other tab is `tab_not_owned`, even on the same origin), never opens a
+new tab (`open` is `tab_not_owned`), and navigation off its one origin is
+`origin_not_granted`. Commands under a shared-tab grant carry `grant_tab` and
+`grant_origin` (below), and every one of them, `tabs` included, carries
+`params.tab` equal to `grant_tab`. The extension must:
+
+- refuse a command whose `params.tab` differs from `grant_tab`, and a command whose `grant_tab`
+  does not match the grant's own `tab` (a `grant_tab` under an origin grant included);
+- answer `tabs` under a shared-tab grant with only that tab;
+- check that the tab's current origin equals `grant_origin` **before** performing
+  any action (`snapshot`, `click`, `type`, `press`, `scroll`, `navigate` and every
+  other), and otherwise refuse with `origin_not_allowed` without acting. The
+  Gateway also withholds results from other origins, but that check runs only
+  after the action.
+
+The extension also refuses `close` on a shared tab (`tab_not_owned`): the tab stays open for the
+person.
+
+The Gateway revalidates the live key, tenant and owner membership before connect,
+relay requests, maintenance sweeps and every server-pushed command. Cloud relay
+keys also require a fresh signed CCP authorization of their exact key, user and
+tenant against an issued ledger row and an active, browser-consented OAuth family.
+No positive authorization is cached. Missing configuration or an unreachable CCP
+refuses dispatch. Revoking the family denies subsequent commands even when physical
+Gateway key revocation must be retried. Personal self-hosted keys use the same live
+Gateway authority checks without CCP introspection.
+
+Shared tab handles are generated by the extension: random and unguessable (`s_` plus 22
+base64url characters), unique per device and never reused, and never a Chrome
+`tabId` (those restart after a browser restart). The extension revokes the grant
+when the shared tab closes, and also on Stop, navigation to another origin, sign-out and a
+profile or workspace switch. The Gateway stores the handle as given and does not
+bind it to a device connection, so handle uniqueness is the extension's duty.
+A call without a tab (`tabs`) runs under an origin grant when the agent holds
+one. Origin grants (no `tab`) behave as before.
+
+Rate caps (per device, Gateway memory): at most 120 commands per minute with a
+burst of 30; a command over the cap fails with `busy` before anything is sent to
+the device. At most 30 `browser.device.attach` calls per minute with a burst of
+10; an attach over the cap is refused with `RESOURCE_EXHAUSTED` and the device's
+current socket stays attached. One device reaching a cap does not affect another.
 At most 10 devices per user and 20 active grants per device.
 `browser.grant.create` is accepted only from the device's own attached socket,
 and fails (`NOT_FOUND`) once the device is revoked. Every `agent_ids` entry must
@@ -111,7 +205,7 @@ Object shapes (every field always present unless marked optional):
 ```json
 Grant  {"id":"<uuid>", "device_id":"<uuid>", "agent_ids":["<uuid>"],
         "origins":["https://example.com"], "capabilities":["browser.read"],
-        "created_at":"<RFC3339>", "expires_at":"<RFC3339>"}
+        "created_at":"<RFC3339>", "expires_at":"<RFC3339>", "tab?":"<handle>"}
 Device {"id":"<uuid>", "name":"...", "platform":"...", "capabilities":["standard"],
         "created_at":"<RFC3339>", "last_seen_at?":"<RFC3339>", "online":true,
         "state?":"active|paused|stopped"}
@@ -129,9 +223,13 @@ the person approved.
   "command_id":"<uuid>", "device_id":"<uuid>", "grant_id":"<uuid>",
   "agent_id":"<uuid>", "agent_name":"Super Agent", "channel":"telegram",
   "action":"snapshot", "params":{...}, "class":"read",
-  "deadline":"2026-10-14T15:00:00Z"
+  "deadline":"2026-10-14T15:00:00Z", "grant_tab?":"<handle>",
+  "grant_origin?":"https://example.com"
 }}
 ```
+
+`grant_tab` and `grant_origin` (the shared-tab grant's single origin) are present only when the
+command runs under a shared-tab grant.
 
 Events `browser.command.cancel` `{command_id}` and `browser.grant.revoked`
 `{grant_id}` and `browser.device.revoked` `{device_id}` are also sent.
@@ -147,18 +245,26 @@ command before it runs. After `ack`, a missing result by the deadline yields
 `outcome_unknown` for `interact` actions and `timeout` for reads.
 The extension does not queue results across reconnects: when the socket drops
 after `ack`, the Gateway reports `outcome_unknown` (interact) or `cancelled`
-(read) and never re-sends the command. `agent_name` carries the agent key.
+(read) and never re-sends the command. `agent_name` is the agent's display
+name, sanitized (Unicode control and format characters, variation selectors,
+default-ignorable and blank-rendering characters removed, whitespace collapsed,
+at most 100 bytes), falling back to the agent key when nothing displayable is
+left. The extension shows it as plain text only.
 Command deadlines default to 30 s and are capped at 120 s.
 
 ## Actions
 
-`tab` is an opaque tab handle issued by the extension (`t1`, `t2`, ...), scoped
-to the device session. Raw `chrome.tabs` ids never leave the extension. Only tabs
-the agent opened under the grant ("owned tabs") can be driven; `tabs` lists only
-owned tabs. The Gateway also binds each tab handle to the grant whose `open`
-returned it (kept across reconnects until `close` or device revocation) and
-sends later commands on that tab under that grant only; a tab no grant opened is
-`tab_not_owned`.
+`tab` is an opaque tab handle issued by the extension (`t1`, `t2`, ... for tabs an agent
+opened; `s_...` for a shared tab, see above), scoped to the device session. Raw `chrome.tabs` ids
+never leave the extension. Only tabs opened under the grant ("owned tabs") and, under a shared-tab
+grant, the one shared tab can be driven; `tabs` lists only those. The Gateway also binds each tab
+handle to the grant whose `open` returned it (kept across reconnects until `close` or device
+revocation) and sends later commands on that tab under that grant only; a tab no grant opened is
+`tab_not_owned`. Tab ownership is grant-scoped rather than per-agent: any agent
+listed on a tab's grant may drive it. The Gateway's rules also cover a tab whose `open` returned
+`about:blank` (bound provisionally until its first `navigate` pins it to a grant); this extension
+never returns `about:blank` from `open` (see below), so its tabs are bound to the opening grant
+from the start.
 
 | Action | Class | Params | Result |
 |---|---|---|---|
@@ -177,14 +283,17 @@ sends later commands on that tab under that grant only; a tab no grant opened is
 | `webmcp_discover` | read | `{tab}` — requires `webmcp_contract: 1` & Gateway dark flag `webmcp_connected_consumer` | `{tab, url, title, generation, available, tools:[{name, description, input_schema, output_schema?, schema_hash, annotations}]}` |
 | `webmcp_invoke` | interact | `{tab, tool, schema_hash, generation, arguments}` — requires `webmcp_contract: 1` & Gateway dark flag `webmcp_connected_consumer` | `{tab, url, title, output, is_error?}` |
 
-Every `url` (requested and after navigation/redirect) must match a grant origin;
-otherwise `origin_not_granted`. `url` is required in the `open`, `navigate`,
+Every `url` (requested and after navigation/redirect) must match a grant origin
+after Chrome/WHATWG host canonicalization (the Gateway also canonicalizes IPv4 shorthand such as
+`127.1`, `0x7f.0.0.1`, `0177.0.0.1` and `2130706433` to `127.0.0.1`); otherwise
+`origin_not_granted`. `url` is required in the `open`, `navigate`,
 `snapshot`, `click`, `type`, `screenshot`, `webmcp_discover` and `webmcp_invoke` results; the Gateway withholds a
 result without it (`internal`). Only `http:` and `https:` pages are driven. Every
 other scheme (`chrome://`, `chrome-extension://`, `file:`, `data:`, `javascript:`,
 every `about:` page including `about:blank`), a URL with credentials, and the
 Chrome Web Store (`chromewebstore.google.com`, `chrome.google.com/webstore`) are
-always refused (`restricted_page`). For `open`, the extension
+always refused (`restricted_page`). The Gateway's own list is the same except that it accepts
+`about:blank` as the page of a tab being opened; the extension is stricter. For `open`, the extension
 creates the tab blank, waits until Chrome holds the rules that keep that tab inside the grant, and
 only then navigates it to the granted URL; the blank page is never read or driven (`about:blank` is always refused) and is never a
 command's result, and a
@@ -196,11 +305,14 @@ redirect that leaves the grant never reaches the other site; the command still a
 WebMCP actions run strictly in the top-level document's default **isolated content-script world**
 (`chrome.scripting.executeScript` with `frameIds: [0]`, after `lockLocalStorage()`; the bundled
 `webmcp-runtime.js` file plus a fixed dispatcher that passes data only) — never via
-`chrome.debugger`, `world: "MAIN"`, or `Runtime.evaluate`. Every `webmcp_invoke` requires explicit
+`chrome.debugger`, `world: "MAIN"`, or `Runtime.evaluate`. `webmcp_discover` inspects
+`document.modelContext.getTools()` (Chrome 152+) and returns at most 64 sanitized tools with
+canonical SHA-256 `schema_hash` digests; the Gateway binds opaque handles (`wmcp_...`) to
+`(tenant, user, agent, device, tab, generation, origin, schema_hash)`. Every `webmcp_invoke` requires explicit
 per-action side-panel user confirmation (denied if no panel is open), re-verifies grant, origin,
 host permission, `generation`, and live canonical `schema_hash` after confirmation immediately
-before invoking `document.modelContext.executeTool`, and reports `outcome_unknown` on post-dispatch
-loss without replay.
+before invoking `document.modelContext.executeTool`, reports `outcome_unknown` on post-dispatch
+loss without replay, and redacts sensitive output keys.
 
 Snapshot text is a compact accessibility outline, one element per line:
 `[e12] button "Sign in"`, `[e13] textbox "Email" value=""`. Refs are valid only
@@ -245,12 +357,15 @@ extension's tests run against `tests/contract-fixtures/connected-browser-relay-v
 from that contract.
 
 **Negotiation.** The extension sends `relay_contract: 2` as the last field of
-`browser.device.attach` (followed only by `recipe_contract`, by `qgp_contract` while the person has action checks on
-and by `visual_contract` while Advanced mode is on; see below). A Gateway that accepts the field agrees to contract 2; it may also answer
+`browser.device.attach` (followed only by `recipe_contract`, by `qgp_contract` while the person has action checks on,
+by `observation_contract` and `batch_contract` while the person has them on, and by `visual_contract` while Advanced
+mode is on; see below). A Gateway that accepts the field agrees to contract 2; it may also answer
 with `relay_contract` in the result, and the extension then uses that version (never above 2). A
 Gateway that refuses the field with `INVALID_REQUEST` and
 `params must be an object with only the documented fields: json: unknown field "relay_contract"`
 gets one retry without it, on self-hosted and Cloud connections alike, and nothing below applies.
+The fields that build on contract 2 (`recipe_contract`, `observation_contract`, `batch_contract`,
+`visual_contract`) are left out of that retry too; `qgp_contract` is kept.
 The negotiation is repeated on every reconnect. A command that carries a contract 2 parameter on a
 connection that settled on contract 1 fails with `unsupported_capability`; it is never half-served.
 
@@ -403,12 +518,14 @@ the extension's tests run against `tests/contract-fixtures/connected-browser-vis
 hand from that issue.
 
 **Negotiation.** The extension sends `visual_contract: 1` as the last field of
-`browser.device.attach`, after `relay_contract`, `recipe_contract` and (when action checks are on) `qgp_contract`, and only in an attach that announces the
+`browser.device.attach`, after `relay_contract`, `recipe_contract`, (when action checks are on) `qgp_contract` and (when
+the person has them on) `observation_contract` and `batch_contract`, and only in an attach that announces the
 `advanced` capability (the Advanced build with the person's opt-in on). A Gateway that accepts the
 field agrees to the contract. A Gateway that refuses it with `INVALID_REQUEST` and
 `params must be an object with only the documented fields: json: unknown field "visual_contract"`
 gets one retry without it, on self-hosted and Cloud connections alike. A Gateway that names
-`relay_contract` or an older field instead gets its retry without `visual_contract` as well: the
+`relay_contract` instead gets its retry without `visual_contract` as well, and so does a
+self-hosted Gateway that names an older field (see [Methods](#methods-extension--gateway)): the
 field builds on relay contract 2, so a Gateway that does not know an older one does not know it
 either. `qgp_contract` is negotiated on its own and is kept when `visual_contract` is dropped. The
 negotiation is repeated on every attach; turning Advanced mode off re-attaches without the field.
@@ -558,8 +675,8 @@ both fields. On a connection that did not negotiate `recipe_contract: 1`, `recip
 - `steps`: 1 to 30, from the allowlist `navigate`, `click`, `type` (`submit?`), `select`, `press`
   (`key`, the `press` keys), `wait` (`ms` or `text`) and `extract`. Unknown step fields are refused
   (`invalid_params`). `select` steps are accepted by the schema but a recipe that holds one is
-  refused whole with `unsupported_capability` before anything runs, until the `select` page
-  operation exists in this extension.
+  refused whole with `unsupported_capability` before anything runs, until the recipe runner
+  supports `select` steps.
 - `origin`: one exact origin, which must be in the grant (`origin_not_granted` otherwise). Every
   step except `navigate` runs only while the tab shows it; a `navigate` must stay on it.
 - `params`: values for one run, at most 30. A `type` step names its value by `param`; a `navigate`
@@ -631,7 +748,10 @@ scroll is an `act` with `request.direction` and no kind, so the managed `kind`
 enum stays unchanged; the Gateway should offer the contract 2 actions only on a contract 2 connection), plus an optional `device` name/id when the principal has
 more than one online device. `evaluate`, `console`, cookies and raw CDP are never
 available on `connected`. Connected browsing is off unless the tenant enables it
-with the builtin tool setting `browser` → `{"connected": true}` (feature flag).
+with the builtin tool setting `browser` → `{"connected": true}` (feature flag),
+either via `PUT /v1/tools/builtin/browser/tenant-config` or
+`printf '{"connected":true}\n' | dewee --tenant <tenant> tools builtin config set browser --settings-file -`
+(shallow-merges top-level keys by default; `dewee tools builtin config get|reset browser` inspects or removes the override).
 On a Gateway without the managed browser the tool is connected-only: offered only
 to agents of tenants with the flag on, its schema lists only connected actions,
 and a call without `target:"connected"` returns "managed browser not enabled".
@@ -660,3 +780,9 @@ extension also requires the current page to be granted.
   extension's high-risk list) need a per-action local confirmation; denial or
   closing the panel returns `approval_denied`. The extension applies this; the
   Gateway forwards `class` so UIs can show it.
+
+## Evals
+
+The release gates for this contract (out-of-grant blocking, no duplicate irreversible action,
+redaction, command success, reconnect time) are checked by the Gateway's eval harness described in
+[browser-use-evals.md](https://github.com/nextlevelbuilder/dewee/blob/dev/docs/browser-use-evals.md).
