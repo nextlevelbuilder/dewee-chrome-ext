@@ -469,6 +469,18 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   <h1>Slow</h1>
   <button type="button" onmousedown="const end = Date.now() + 12000; while (Date.now() < end) {} this.textContent = 'Slow done'">Slow button</button>
 </body></html>`;
+  // `/below` keeps its field and button far below the fold, each a window or more below what comes
+  // before it, so reaching either one scrolls the page and the hit test runs on a scrolled page.
+  const below = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E Below</title></head>
+<body>
+  <h1>Below the fold</h1>
+  <div style="height:2400px"></div>
+  <label for="note">Note</label> <input id="note" type="text" autocomplete="off">
+  <div style="height:2400px"></div>
+  <button type="button" onclick="document.getElementById('saved').textContent = 'Saved: ' + document.getElementById('note').value">Save note</button>
+  <p id="saved">Not saved</p>
+</body></html>`;
   // `/app` is a longer page: navigation, a table of look-alike buttons, a form with a Vietnamese
   // password field, a menu, a dialog, a feed that rewrites itself, a link to another site and a
   // long article that pushes the footer off screen.
@@ -585,6 +597,7 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
     if (req.url === '/shadow-frame') return void html(shadowFrame(port));
     if (req.url === '/blank-editor') return void html(blankEditor);
     if (req.url === '/slow') return void html(slow);
+    if (req.url === '/below') return void html(below);
     const primitive = PRIMITIVE_PAGES[req.url ?? ''];
     if (primitive) return void html(primitive);
     if (req.url === '/app') return void html(app(port));
