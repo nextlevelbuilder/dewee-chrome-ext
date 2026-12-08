@@ -14,6 +14,8 @@ const EXTENSION_PATHS = {
 export interface ExtensionFixtures {
   /** Which build to load; a spec picks Advanced with `test.use({ buildProfile: 'advanced' })`. */
   buildProfile: keyof typeof EXTENSION_PATHS;
+  /** More Chromium switches, e.g. the site isolation desktop Chrome turns on and headless Playwright does not. */
+  chromeArgs: string[];
   context: BrowserContext;
   serviceWorker: Worker;
   openPanel(): Promise<Page>;
@@ -22,13 +24,14 @@ export interface ExtensionFixtures {
 
 export const test = base.extend<ExtensionFixtures>({
   buildProfile: ['standard', { option: true }],
-  context: async ({ buildProfile }, use) => {
+  chromeArgs: [[], { option: true }],
+  context: async ({ buildProfile, chromeArgs }, use) => {
     const extensionPath = EXTENSION_PATHS[buildProfile];
     const userDataDir = mkdtempSync(path.join(tmpdir(), 'dewee-e2e-'));
     const context = await chromium.launchPersistentContext(userDataDir, {
       channel: 'chromium',
       locale: 'en-US',
-      args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+      args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`, ...chromeArgs],
     });
     await use(context);
     await context.close();

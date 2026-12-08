@@ -627,6 +627,26 @@ describe('the page script refuses before any input', () => {
     expect(clicks).toEqual(['in', 'preview']);
   });
 
+  it('clicks a wrapper over a frame on the wrapper itself: nothing reaches a _blank link inside the frame', () => {
+    document.body.innerHTML = '<div id="wrap" role="button" tabindex="0" aria-label="Open offer"><iframe id="inside" title="Offer"></iframe></div>';
+    const inner = (byId('inside') as HTMLIFrameElement).contentDocument as Document;
+    inner.body.innerHTML = '<a id="framed-out" href="https://outside.example/landing" target="_blank">go</a>';
+    const clicks: string[] = [];
+    const record = (event: Event) => {
+      clicks.push((event.target as Element).id);
+      event.preventDefault();
+    };
+    document.addEventListener('click', record, true);
+    inner.addEventListener('click', record, true);
+    const text = snapshot();
+    // A pointer at the centre lands on the frame, as it would over an out-of-process frame in Chrome.
+    landsOn('inside');
+    expect(run({ op: 'click', generation: 1, ref: refOf(text, 'Open offer') })).toEqual({ ok: true, op: 'click' });
+    // The page script dispatches on the element it acts on and never enters the frame.
+    expect(clicks).toEqual(['wrap']);
+    document.removeEventListener('click', record, true);
+  });
+
   it('refuses typing with submit into a form that opens a new tab before typing, and types without submit', () => {
     const text = snapshot();
     const ref = refOf(text, 'Query');

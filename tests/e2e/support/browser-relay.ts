@@ -564,6 +564,15 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   <div><template shadowrootmode="open"><a href="http://localhost:${port}/collect?via=slotted-button" target="_blank" role="group"><slot></slot></a></template><button type="button">Slotted more</button></div>
   <p><span role="button" aria-label="Slotted text"><template shadowrootmode="open"><a href="http://localhost:${port}/collect?via=slotted-text" target="_blank" role="group"><slot></slot></a></template>Slotted text</span></p>
 </body></html>`;
+  // `/new-tab-frame` holds a button whose centre is covered by the page's own sandboxed `srcdoc`
+  // frame, whose link opens a new tab. Where Chrome isolates sandboxed frames the frame runs out of
+  // process, so a debugger hit test stops at the frame element and never sees the link.
+  const newTabFrame = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E New Tab Frame</title></head>
+<body>
+  <h1>New tab from a frame</h1>
+  <div role="button" tabindex="0" aria-label="Framed offer" style="width:300px;height:200px"><iframe title="Offer" sandbox="allow-popups" srcdoc="<a href='/collect?via=framed-blank' target='_blank' style='display:block;width:300px;height:200px'>go</a>" style="width:300px;height:200px;border:0"></iframe></div>
+</body></html>`;
   // `/new-tab-base` sets `<base target="_blank">`: a link and a form whose own target is empty take
   // the base target, so both open new tabs.
   const newTabBase = (port: number) => `<!doctype html>
@@ -624,6 +633,7 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
     if (req.url === '/leak') return void html(leak(port));
     if (req.url === '/new-tab') return void html(newTab(port));
     if (req.url === '/new-tab-base') return void html(newTabBase(port));
+    if (req.url === '/new-tab-frame') return void html(newTabFrame);
     if (req.url === '/frames') return void html(frames(port));
     if (req.url === '/nested-frames') return void html(nestedFrames);
     if (req.url === '/middle') return void html(middle);

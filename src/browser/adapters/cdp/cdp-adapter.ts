@@ -213,6 +213,25 @@ function ownsReadableFrame(info: DomInfo, frames: Frames, mainOrigin: string | n
   return info.contentIndexed === true && origin !== null && origin === mainOrigin && origins.includes(origin);
 }
 
+/**
+ * A press at the point would go into a document this session never read: what the hit test landed
+ * on (or an element between it and the ref) owns a frame whose document is not indexed. Chrome's
+ * hit test descends only into frames in this process, so over an out-of-process frame (cross-site,
+ * or sandboxed when Chrome isolates sandboxed frames) it stops at the owner, while the trusted press
+ * itself is routed into that frame, where a `target=_blank` link no check here can see would open
+ * a new tab. `<object>`/`<embed>` without a document Chrome returned count too.
+ */
+function pressEntersUnreadDocument(index: Map<number, DomInfo>, hit: number, ref: number): boolean {
+  for (let node: number | undefined = hit, depth = 0; node !== undefined && depth < 512; node = index.get(node)?.parent, depth += 1) {
+    const info = index.get(node);
+    // A node the document does not list cannot be shown to hold no frame.
+    if (info === undefined) return true;
+    if (isFrameOwner(info) && info.contentIndexed !== true) return true;
+    if (node === ref) return false;
+  }
+  return false;
+}
+
 /** URLs of a document that takes its origin from the page that put it there (HTML's origin inheritance), not from the URL. */
 const INHERITING_URLS = new Set(['about:blank', 'about:srcdoc']);
 /** Blank frames nested inside each other that are followed up to a frame with an origin of its own. */
@@ -644,13 +663,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    */
   private async click(tabId: number, target: RefTarget): Promise<void> {
     const point = await this.reachable(tabId, target);
-    if (await this.pressOpens(tabId, point.hit)) throw new CdpFailure('origin_not_granted', false);
+    if (await this.pressOpens(tabId, point.hit, target.backend)) throw new CdpFailure('origin_not_granted', false);
     await this.hideHighlight(tabId);
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
     const hit = await this.hitAt(tabId, point.at);
     if (hit === undefined) throw new CdpFailure('element_not_visible', false);
     if (hit !== point.hit) {
-      if (await this.pressOpens(tabId, hit)) throw new CdpFailure('origin_not_granted', false);
+      if (await this.pressOpens(tabId, hit, target.backend)) throw new CdpFailure('origin_not_granted', false);
       const dom = await this.document(tabId, (await this.frames(tabId)).main);
       if (hit !== target.backend && !this.covers(dom, hit, target.backend)) throw await this.blocked(tabId, dom, hit, target.backend);
     }
@@ -659,10 +678,15 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 });
   }
 
-  /** A press on the node, wherever its release lands, would open a new tab or window, which the navigation fence cannot hold (new-context.ts). */
-  private async pressOpens(tabId: number, backend: number): Promise<boolean> {
+  /**
+   * A press on `hit` (for the ref `ref`), wherever its release lands, would open a new tab or window,
+   * which the navigation fence cannot hold (new-context.ts), or would go into a frame whose document
+   * was never read, so nothing could tell.
+   */
+  private async pressOpens(tabId: number, hit: number, ref: number): Promise<boolean> {
     const frames = await this.frames(tabId);
-    return pressOpensNewContext(indexActivationView(await this.document(tabId, frames.main)), backend);
+    const index = await this.document(tabId, frames.main);
+    return pressEntersUnreadDocument(index, hit, ref) || pressOpensNewContext(indexActivationView(index), hit);
   }
 
   /**

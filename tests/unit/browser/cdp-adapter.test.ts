@@ -2232,4 +2232,51 @@ describe('CdpAdapter: activations that would open a new tab or window', () => {
     await expect(later.adapter.run(1, { op: 'press', origins, key: 'Enter', modifiers: ['Shift'] })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
     expect(later.inputs()).toEqual([]);
   });
+
+  /** The Next button (7) becomes `<div role=button>` holding `owner`, which the pointer lands on; any other node 9 is taken out. */
+  const frameUnder = (t: ReturnType<typeof setup>, owner: DomNode) =>
+    rewrite(t, (children) => children.filter((n) => n.backendNodeId !== 9 && n.backendNodeId !== owner.backendNodeId).map((n) => (n.backendNodeId === 7 ? { ...n, nodeName: 'DIV', attributes: ['role', 'button', 'tabindex', '0'], children: [owner] } : n)));
+
+  it('refuses a press the hit test leaves on a frame whose document was never read (out of process), before any input', async () => {
+    const owners: Array<[string, DomNode]> = [
+      ['a cross-site iframe', el(9, 'IFRAME', ['src', `${ADS}/banner`], { frameId: 'F3' })],
+      ['a cross-site object', el(9, 'OBJECT', ['data', `${ADS}/banner`, 'type', 'text/html'], { frameId: 'F3' })],
+      ['an embed without a frame', el(9, 'EMBED', ['src', `${ADS}/banner`])],
+      // Chrome isolates sandboxed frames: the page's own srcdoc runs out of process and its document is not returned.
+      ['the page\'s own sandboxed srcdoc frame', el(9, 'IFRAME', ['sandbox', 'allow-popups', 'srcdoc', "<a href='/next' target='_blank'>go</a>"], { frameId: 'F9' })],
+    ];
+    for (const [name, owner] of owners) {
+      const t = setup({ hit: (target) => (target === 7 ? 9 : target) });
+      frameUnder(t, owner);
+      await snapshot(t);
+      await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' }), name).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+      expect(t.inputs(), name).toEqual([]);
+    }
+  });
+
+  it('hit-tests again once the pointer is there: a frame never read that a hover style puts under it stops the press', async () => {
+    let moved = false;
+    const t = setup({ hit: (target) => (moved ? 9 : target), onSend: (method) => void (moved ||= method === 'Input.dispatchMouseEvent') });
+    frameUnder(t, el(9, 'IFRAME', ['src', `${ADS}/banner`], { frameId: 'F3' }));
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved']);
+  });
+
+  it('presses into a frame of this process, whose document was read and checked like the page', async () => {
+    /** The same-origin coupons frame (8), its document (20) holding `inside`. */
+    const coupons = (inside: DomNode[]) => el(8, 'IFRAME', ['title', 'Coupons'], { frameId: 'F2', contentDocument: { nodeId: 20, backendNodeId: 20, nodeType: 9, nodeName: '#document', children: inside } });
+    const calm = setup({ hit: (target) => (target === 7 ? 21 : target) });
+    frameUnder(calm, coupons([el(21, 'BUTTON')]));
+    await snapshot(calm);
+    await expect(calm.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+    expect(calm.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+
+    // The hit test went into the frame, so the link there is in the index and its target is checked.
+    const opening = setup({ hit: (target) => (target === 7 ? 41 : target) });
+    frameUnder(opening, coupons([el(41, 'A', ['href', '/next', 'target', '_blank'])]));
+    await snapshot(opening);
+    await expect(opening.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(opening.inputs()).toEqual([]);
+  });
 });
