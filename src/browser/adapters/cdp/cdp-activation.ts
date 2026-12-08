@@ -184,6 +184,11 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
       const frames = framesFrom(node);
       return [...index.values()].some((owner) => (owner.tag === 'IFRAME' || owner.tag === 'FRAME') && owner.childFrame !== undefined && frames.has(owner.frame) && owner.attrs.get('name') === name);
     },
+    documentElements: (node) => {
+      const frame = info(node)?.frame;
+      if (frame === undefined) return [];
+      return [...index].flatMap(([backend, candidate]) => (candidate.frame === frame && !candidate.tag.startsWith('#') ? [backend] : []));
+    },
   };
   return view;
 }

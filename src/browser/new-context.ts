@@ -12,7 +12,10 @@
  * one reading (which `<base target>` applies, a target name carrying a line break, which button
  * Enter submits through) an activation is refused if any reading opens a new context. Over-refusal
  * is acceptable: the agent can `open` an address of its grant instead. One function serves both
- * adapters: the page script walks DOM elements, the debugger adapter walks its DOM index. A page's
+ * adapters: the page script walks DOM elements, the debugger adapter walks its DOM index. The
+ * debugger adapter also checks what its trusted press lands on with `pressOpensNewContext`, which is
+ * stricter than the page script's `el.click()` needs: hover and `:active` styles can move what is
+ * under a real pointer between press and release, so nothing on the path consumes that click. A page's
  * own script (`window.open` in a click handler) is not seen here: it is the granted site's code,
  * like its `fetch` and beacons (ADR-004).
  *
@@ -66,6 +69,8 @@ export interface ActivationView<N> {
    * that only a sibling, parent or cousin frame carries counts as a new window.
    */
   hasFrame(node: N, name: string): boolean;
+  /** Every element of the node's document: light DOM, shadow trees and foreign (SVG) elements alike. */
+  documentElements(node: N): N[];
 }
 
 const SAME_CONTEXT = new Set(['_self', '_parent', '_top']);
@@ -97,6 +102,32 @@ function isLink<N>(view: ActivationView<N>, node: N): boolean {
  */
 function isForeignLink<N>(view: ActivationView<N>, node: N): boolean {
   return view.tag(node) === 'A' && view.foreign(node);
+}
+
+/**
+ * An SVG `<use>` whose instance may hold a link. A press on a `<use>` lands in the clone Chrome
+ * renders for it, so a link cloned there acts, though it is not on the path either view walks. The
+ * clone is not resolved: SMIL can retarget the reference and a file elsewhere cannot be read. A
+ * `<use>` is let through only when every reference is a `#fragment` of this document and the
+ * document has no link inside SVG (an SVG `<a>`, or an HTML one in `foreignObject`) and no
+ * animation of an `href`, so a sprite icon in a button still clicks.
+ */
+function isRiskyUse<N>(view: ActivationView<N>, node: N): boolean {
+  if (view.tag(node) !== 'USE' || !view.foreign(node)) return false;
+  for (const name of ['href', 'xlink:href']) {
+    const ref = view.attr(node, name);
+    if (ref !== null && !ref.trim().startsWith('#')) return true;
+  }
+  return view.documentElements(node).some((el) => {
+    const tag = view.tag(el);
+    // The DOM keeps SVG's `attributeName` as written; the debugger index lower-cases every name.
+    if (tag === 'SET' || tag === 'ANIMATE') return (view.attr(el, 'attributeName') ?? view.attr(el, 'attributename') ?? '').toLowerCase().includes('href');
+    if (tag !== 'A') return false;
+    for (let up: N | null = el, steps = 0; up !== null && steps < MAX_DEPTH; up = view.parent(up), steps += 1) {
+      if (view.foreign(up)) return true;
+    }
+    return false;
+  });
 }
 
 /**
@@ -145,17 +176,37 @@ function submissionOpens<N>(view: ActivationView<N>, form: N, submitter: N | nul
  * Clicking `el` would open a new tab or window. `modified`: a modifier key is held (Shift, Control
  * or Meta), which sends any link or form submission to a new tab or window whatever its target.
  */
-export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified = false, depth = 0): boolean {
+export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified = false): boolean {
+  return activationOpens(view, el, modified, 0, true);
+}
+
+/**
+ * A trusted press on `hit` (the node a pointer lands on) followed by a release would open a new tab
+ * or window. The release can land elsewhere (an `:active` style moves what is under the pointer),
+ * and the click then goes to the nearest node the press and release share, which is `hit` or any
+ * node above it. So no node on the path consumes the click here: every link, every submitter whose
+ * form opens one and every label whose control does, anywhere from `hit` up, refuses the press.
+ * That refuses a submit button inside a `target="_blank"` link, which Chrome would not follow.
+ */
+export function pressOpensNewContext<N>(view: ActivationView<N>, hit: N): boolean {
+  return activationOpens(view, hit, false, 0, false);
+}
+
+/** `consume`: a submitter with a form or a label that forwards the click ends the walk (see above). */
+function activationOpens<N>(view: ActivationView<N>, el: N, modified: boolean, depth: number, consume: boolean): boolean {
   // A host whose text is slotted: the press may land on that text, whose path runs through the slot.
-  if (view.textSlots(el).some((slot) => clickOpensNewContext(view, slot, modified, depth))) return true;
+  if (view.textSlots(el).some((slot) => activationOpens(view, slot, modified, depth, consume))) return true;
   // Checked over the whole path first: a submitter or label below the link must not hide it.
   for (let node: N | null = el, steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
-    if (isForeignLink(view, node)) return true;
+    if (isForeignLink(view, node) || isRiskyUse(view, node)) return true;
   }
   const passed: N[] = [];
   let node: N | null = el;
   for (let steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
-    if (isLink(view, node)) return modified || linkOpens(view, node);
+    if (isLink(view, node)) {
+      if (modified || linkOpens(view, node)) return true;
+      if (consume) return false;
+    }
     // Chrome lets a click go on to an enclosing link unless an element on the way consumed it. Only
     // a submitter with a form and a label that forwards the click are taken to consume it: any other
     // button or input (`type=button`, a submitter with no form, a text field, a checkbox) and a label
@@ -166,15 +217,16 @@ export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified
       if (forms.some((form) => modified || submissionOpens(view, form, node))) return true;
       // Only a form the submitter surely has consumes the click; one the parser may have tied it to
       // does not, so a link around the submitter is still checked.
-      if (definite) return false;
+      if (definite && consume) return false;
     } else if (view.tag(node) === 'LABEL' && depth === 0) {
       // A label on the path of the click it forwarded ignores that click, so it is walked past there.
       const control = view.labelControl(node);
       if (control !== null) {
-        if (clickOpensNewContext(view, control, modified, depth + 1)) return true;
+        // The label sends a click of its own to the control, which nothing moves.
+        if (activationOpens(view, control, modified, depth + 1, true)) return true;
         // A label leaves alone a click that landed on its control or on interactive content inside
         // it: that click goes on to a link around the label, so the walk does too.
-        if (!passed.some((seen) => seen === control || isInteractive(view, seen))) return false;
+        if (consume && !passed.some((seen) => seen === control || isInteractive(view, seen))) return false;
       }
     }
     passed.push(node);
@@ -266,7 +318,7 @@ const HTML_NS = 'http://www.w3.org/1999/xhtml';
 /**
  * Chrome reports the form the parser tied an element to in `.form`, but this view still takes
  * every form of the element's tree as a possible owner when `.form` is null, as the debugger view
- * (which cannot ask) does: both adapters then refuse the same activations.
+ * (which cannot ask) does: both views then refuse the same activations of an element.
  */
 function parserOwners(el: Element): Element[] {
   if (el.namespaceURI !== HTML_NS || !FORM_CONTROLS.has(el.tagName.toUpperCase()) || el.hasAttribute('form') || (el as HTMLButtonElement).form) return [];
@@ -319,6 +371,7 @@ export function domActivationView(): ActivationView<Element> {
       if (known === undefined) names.set(doc, (known = frameNames(doc, new Set())));
       return known.has(name);
     },
+    documentElements: (el) => all(el.ownerDocument),
   };
 }
 

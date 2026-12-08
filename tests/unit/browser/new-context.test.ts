@@ -1,6 +1,6 @@
 import { indexActivationView } from '@/browser/adapters/cdp/cdp-activation';
 import { indexDom, type DomNode } from '@/browser/adapters/cdp/cdp-outline';
-import { clickOpensNewContext, domActivationView, enterOpensNewContext, submitOpensNewContext, targetOpensNewContext } from '@/browser/new-context';
+import { clickOpensNewContext, domActivationView, enterOpensNewContext, pressOpensNewContext, submitOpensNewContext, targetOpensNewContext } from '@/browser/new-context';
 import { pageRun, type PageRequest } from '@/browser/snapshot';
 
 const STATE_KEY = '__deweeBrowserControl';
@@ -104,6 +104,7 @@ interface Decide {
   click(el: Element, modified: boolean): boolean;
   submit(el: Element, modified: boolean): boolean;
   enter(el: Element, shift: boolean): boolean;
+  press(el: Element): boolean;
 }
 
 function indexDecide(slots = true): Decide {
@@ -124,6 +125,10 @@ function indexDecide(slots = true): Decide {
       const { v, id } = at(el);
       return enterOpensNewContext(v, id, shift);
     },
+    press: (el) => {
+      const { v, id } = at(el);
+      return pressOpensNewContext(v, id);
+    },
   };
 }
 
@@ -135,6 +140,7 @@ const VIEWS: Array<[string, Decide]> = [
       click: (el, modified) => clickOpensNewContext(view(), el, modified),
       submit: (el, modified) => submitOpensNewContext(view(), el, modified),
       enter: (el, shift) => enterOpensNewContext(view(), el, shift),
+      press: (el) => pressOpensNewContext(view(), el),
     },
   ],
   ['the debugger adapter (DOM index)', indexDecide()],
@@ -521,6 +527,46 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     expect(clickOf(inner.getElementById('sibling') as Element)).toBe(true);
     expect(clickOf(inner.getElementById('sibling-form') as Element)).toBe(true);
     expect(clickOf(inner.getElementById('down') as Element)).toBe(false);
+  });
+
+  it('lets nothing consume a trusted press: an enclosing link or opening form refuses it wherever the release lands', () => {
+    document.body.innerHTML = `
+      <form id="f" action="/saved"></form>
+      <div role="button"><a href="https://outside.example/c" target="_blank"><button id="sub" form="f">Go</button><label id="lab"><input id="box" type="checkbox"></label></a></div>
+      <form target="_blank"><div><button id="inner-sub" form="f">Save</button></div></form>
+      <a href="/here"><button id="same" form="f">Stay</button></a>
+      <button id="plain" type="button">Plain</button>`;
+    // The element's own click: the submitter and the label consume it.
+    expect(opens('sub')).toBe(false);
+    // A press: the click may go to any node above the one pressed.
+    expect(decide.press(byId('sub'))).toBe(true);
+    expect(decide.press(byId('lab'))).toBe(true);
+    expect(decide.press(byId('box'))).toBe(true);
+    // A form on the path is not a submitter: a click that ends on it submits nothing.
+    expect(decide.press(byId('inner-sub'))).toBe(false);
+    expect(decide.press(byId('same'))).toBe(false);
+    expect(decide.press(byId('plain'))).toBe(false);
+  });
+
+  it('refuses an SVG <use> that may clone a link, and lets a sprite icon through', () => {
+    const button = (use: string, defs: string) => `<button type="button" id="b">Save<svg><defs>${defs}</defs>${use}</svg></button>`;
+    const clonerOf = () => byId('b').querySelector('use') as Element;
+    const cases: Array<[string, string, string, boolean]> = [
+      ['a local link', '<use href="#x"></use>', '<a id="x" href="https://outside.example/c" target="_blank"><rect></rect></a>', true],
+      ['a link elsewhere in the document', '<use href="#i"></use>', '<symbol id="i"><rect></rect></symbol><a href="/same"><rect></rect></a>', true],
+      ['an HTML link in a foreignObject', '<use href="#s"></use>', '<symbol id="s"><foreignObject><a href="https://outside.example/c" target="_blank">x</a></foreignObject></symbol>', true],
+      ['an href SMIL can retarget', '<use href="#i"><set attributeName="href" to="#x"></set></use>', '<symbol id="i"><rect></rect></symbol>', true],
+      ['a file elsewhere', '<use href="/sprite.svg#i"></use>', '', true],
+      ['an old xlink:href elsewhere', '<use href="#i" xlink:href="/sprite.svg#i"></use>', '<symbol id="i"><rect></rect></symbol>', true],
+      ['a sprite icon', '<use href="#i"></use>', '<symbol id="i"><rect></rect></symbol>', false],
+    ];
+    for (const [name, use, defs, refused] of cases) {
+      document.body.innerHTML = button(use, defs);
+      expect(decide.press(clonerOf()), name).toBe(refused);
+      expect(clickOf(clonerOf()), name).toBe(refused);
+      // The button's own click is not dispatched through the clone.
+      expect(opens('b'), name).toBe(false);
+    }
   });
 });
 
