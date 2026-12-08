@@ -59,6 +59,11 @@ export interface DomInfo {
   frame: string;
   /** For `<iframe>`/`<frame>` owners: the frame they hold. */
   childFrame?: string;
+  /**
+   * An element Chrome names in lower case: outside the HTML namespace (`<svg><input>`), or in a
+   * document that is not HTML. Chrome gives HTML elements of an HTML document upper-case names.
+   */
+  foreign?: boolean;
   /** For frame owners: Chrome returned the frame's document here (an in-process frame), so its fields are indexed. */
   contentIndexed?: boolean;
   /** For an editable element that is not a form control: what names it (see field-hints.ts). */
@@ -119,6 +124,7 @@ export function indexDom(root: DomNode, mainFrame: string): Map<number, DomInfo>
       parent,
       frame,
       childFrame: held || undefined,
+      ...(node.nodeType === 1 && node.nodeName !== node.nodeName.toUpperCase() ? { foreign: true } : {}),
       ...(owner ? { contentIndexed: node.contentDocument !== undefined } : {}),
     });
     for (const child of node.children ?? []) visit(child, node.backendNodeId, frame, node.nodeType === 9);

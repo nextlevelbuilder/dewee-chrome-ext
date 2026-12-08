@@ -7,7 +7,6 @@ const STATE_KEY = '__deweeBrowserControl';
 const origins = () => [location.origin];
 const view = () => domActivationView(document);
 const byId = (id: string) => document.getElementById(id) as Element;
-const opens = (id: string, modified = false) => clickOpensNewContext(view(), byId(id), modified);
 
 beforeEach(() => {
   delete (globalThis as Record<string, unknown>)[STATE_KEY];
@@ -35,7 +34,73 @@ describe('targetOpensNewContext', () => {
   });
 });
 
-describe('clickOpensNewContext in the page', () => {
+/**
+ * The document as `DOM.getDocument({ depth: -1, pierce: true })` returns it: element names as the
+ * DOM gives them (upper case for HTML), open shadow roots, and frame documents with frame ids.
+ */
+function cdpIndex(doc: Document): { index: ReturnType<typeof indexDom>; ids: Map<Node, number> } {
+  const ids = new Map<Node, number>();
+  let next = 1000;
+  let frames = 1;
+  const convert = (n: Node, frame: string, documentElement = false): DomNode => {
+    next += 1;
+    ids.set(n, next);
+    const base = { nodeId: next, backendNodeId: next };
+    const children = () => Array.from(n.childNodes).filter((c) => c.nodeType === 1).map((c) => convert(c, frame));
+    if (n.nodeType === 9) {
+      const root = (n as Document).documentElement;
+      return { ...base, nodeType: 9, nodeName: '#document', children: root ? [convert(root, frame, true)] : [] };
+    }
+    if (n.nodeType === 11) return { ...base, nodeType: 11, nodeName: '#document-fragment', children: children() };
+    const el = n as Element;
+    const out: DomNode = { ...base, nodeType: 1, nodeName: el.nodeName, attributes: Array.from(el.attributes).flatMap((a) => [a.name, a.value]), children: children() };
+    if (documentElement) out.frameId = frame;
+    if (el.shadowRoot) out.shadowRoots = [convert(el.shadowRoot, frame)];
+    if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+      frames += 1;
+      out.frameId = `F${frames}`;
+      const inner = (el as HTMLIFrameElement).contentDocument;
+      if (inner) out.contentDocument = convert(inner, out.frameId);
+    }
+    return out;
+  };
+  return { index: indexDom(convert(doc, 'F1'), 'F1'), ids };
+}
+
+/** One adapter's decision for an element of the test document. */
+interface Decide {
+  click(el: Element, modified: boolean): boolean;
+  submit(el: Element, modified: boolean): boolean;
+}
+
+function indexDecide(): Decide {
+  const at = (el: Element) => {
+    const { index, ids } = cdpIndex(document);
+    return { v: indexActivationView(index), id: ids.get(el) as number };
+  };
+  return {
+    click: (el, modified) => {
+      const { v, id } = at(el);
+      return clickOpensNewContext(v, id, modified);
+    },
+    submit: (el, modified) => {
+      const { v, id } = at(el);
+      return submitOpensNewContext(v, id, modified);
+    },
+  };
+}
+
+/** Both adapters decide through their own view of the same document: every case below runs through each, so they cannot drift. */
+const VIEWS: Array<[string, Decide]> = [
+  ['the page script (live DOM)', { click: (el, modified) => clickOpensNewContext(view(), el, modified), submit: (el, modified) => submitOpensNewContext(view(), el, modified) }],
+  ['the debugger adapter (DOM index)', indexDecide()],
+];
+
+describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
+  const clickOf = (el: Element, modified = false) => decide.click(el, modified);
+  const opens = (id: string, modified = false) => clickOf(byId(id), modified);
+  const submits = (id: string, modified = false) => decide.submit(byId(id), modified);
+
   it('follows links: their own target, then <base target>', () => {
     document.body.innerHTML = `
       <a id="blank" href="https://outside.example/collect" target="_blank">Out</a>
@@ -61,7 +126,7 @@ describe('clickOpensNewContext in the page', () => {
     const shadow = byId('card').attachShadow({ mode: 'open' });
     shadow.innerHTML = '<b id="deep">Deep</b>';
     expect(opens('child')).toBe(true);
-    expect(clickOpensNewContext(view(), shadow.getElementById('deep') as Element)).toBe(true);
+    expect(clickOf(shadow.getElementById('deep') as Element)).toBe(true);
   });
 
   it('walks past a control that does not consume the click to the link around it', () => {
@@ -136,6 +201,69 @@ describe('clickOpensNewContext in the page', () => {
     expect(opens('text')).toBe(false);
   });
 
+  it('sends any link or submission to a new window with a modifier held', () => {
+    document.body.innerHTML = '<a id="link" href="/x">Next</a><form><button id="go">Go</button></form><button id="plain" type="button">Plain</button>';
+    expect(opens('link', true)).toBe(true);
+    expect(opens('go', true)).toBe(true);
+    expect(opens('plain', true)).toBe(false);
+  });
+
+  it('walks past a label whose control is a hidden input, which is not labelable', () => {
+    document.body.innerHTML = `
+      <a href="https://outside.example/collect" target="_blank">
+        <label for="h"><span id="for-hidden">Open</span></label>
+        <label><span id="holds-hidden">Open</span><input type="hidden"></label>
+      </a>
+      <input type="hidden" id="h">
+      <form target="_blank"><label><input type="hidden"><span id="past-hidden">Go</span><input type="submit"></label></form>`;
+    expect(opens('for-hidden')).toBe(true);
+    expect(opens('holds-hidden')).toBe(true);
+    // The first labelable descendant is the submit button after the hidden input.
+    expect(opens('past-hidden')).toBe(true);
+  });
+
+  it('walks past a label whose control is outside the HTML namespace', () => {
+    document.body.innerHTML = `
+      <a href="https://outside.example/collect" target="_blank"><label for="s"><span id="for-svg">Open</span></label></a>
+      <svg><input id="s"></input></svg>`;
+    expect(opens('for-svg')).toBe(true);
+  });
+
+  it('resolves label for= and form= in the tree of the element, not across shadow roots', () => {
+    document.body.innerHTML = `
+      <a href="https://outside.example/collect" target="_blank"><x-card id="card"></x-card><label for="d"><span id="light">Open</span></label></a>
+      <input id="c"><x-box id="box"></x-box>
+      <form id="f" target="_blank"></form><x-form id="host"></x-form>`;
+    const card = byId('card').attachShadow({ mode: 'open' });
+    card.innerHTML = '<label for="c"><span id="shadow">Open</span></label>';
+    byId('box').attachShadow({ mode: 'open' }).innerHTML = '<input id="d">';
+    const host = byId('host').attachShadow({ mode: 'open' });
+    host.innerHTML = '<button id="remote" form="f">Send</button>';
+    // Neither label finds its control in its own tree, so the click goes on to the link.
+    expect(clickOf(card.getElementById('shadow') as Element)).toBe(true);
+    expect(opens('light')).toBe(true);
+    // A form named from inside a shadow root is not the document's form: the button submits nothing.
+    expect(clickOf(host.getElementById('remote') as Element)).toBe(false);
+  });
+
+  it('checks the form target and the default button implicit submission would use', () => {
+    document.body.innerHTML = `
+      <form target="_blank"><input id="a"></form>
+      <form><input id="b"><button type="button">Plain</button><button formtarget="_blank">Default</button></form>
+      <form><input id="c"><button>Here</button></form>
+      <input id="d">`;
+    expect(submits('a')).toBe(true);
+    expect(submits('b')).toBe(true);
+    expect(submits('c')).toBe(false);
+    expect(submits('c', true)).toBe(true);
+    expect(submits('d')).toBe(false);
+  });
+});
+
+describe('clickOpensNewContext in the page', () => {
+  // The page script asks each frame its current name; the debugger view reads `name` attributes (tested above).
+  const opens = (id: string) => clickOpensNewContext(view(), byId(id));
+
   it('keeps a target that names a frame of the tab, by the name the frame has now', () => {
     document.body.innerHTML = '<iframe id="sink" name="sink"></iframe><a id="framed" href="/x" target="sink">Framed</a><a id="elsewhere" href="/x" target="nowhere">Elsewhere</a>';
     // A browser names the frame's window after the attribute; jsdom leaves it empty.
@@ -145,29 +273,6 @@ describe('clickOpensNewContext in the page', () => {
     // The frame renamed itself: the target no longer finds it and would open a window.
     (byId('sink') as HTMLIFrameElement).contentWindow!.name = 'renamed';
     expect(opens('framed')).toBe(true);
-  });
-
-  it('sends any link or submission to a new window with a modifier held', () => {
-    document.body.innerHTML = '<a id="link" href="/x">Next</a><form><button id="go">Go</button></form><button id="plain" type="button">Plain</button>';
-    expect(opens('link', true)).toBe(true);
-    expect(opens('go', true)).toBe(true);
-    expect(opens('plain', true)).toBe(false);
-  });
-});
-
-describe('submitOpensNewContext in the page', () => {
-  it('checks the form target and the default button implicit submission would use', () => {
-    document.body.innerHTML = `
-      <form target="_blank"><input id="a"></form>
-      <form><input id="b"><button type="button">Plain</button><button formtarget="_blank">Default</button></form>
-      <form><input id="c"><button>Here</button></form>
-      <input id="d">`;
-    const submits = (id: string, modified = false) => submitOpensNewContext(view(), byId(id), modified);
-    expect(submits('a')).toBe(true);
-    expect(submits('b')).toBe(true);
-    expect(submits('c')).toBe(false);
-    expect(submits('c', true)).toBe(true);
-    expect(submits('d')).toBe(false);
   });
 });
 
