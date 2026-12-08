@@ -264,7 +264,8 @@ Without any of them the result is the v1 outline, byte for byte.
   `[e4] nav "Primary"`) so they can be used as a scope. A landmark ref names a region, never a
   control: it is accepted as a `scope` and by `extract`, `scroll` and `wait` `until`, and `click`,
   `type`, `select` or `hover` on one fails with `element_not_interactable` before any input.
-  `interactive` leaves out a landmark that holds nothing to use; `full` keeps it.
+  `interactive` leaves out a landmark that holds nothing to use (a region with only a table or text
+  gets no line there); `full` keeps it, so take a `full` snapshot to reach such a region.
 - `viewport_only: true` keeps only what is on screen now.
 - When the text does not fit `max_chars`, whole lines are left out in this order: site chrome off
   screen, the rest of the page off screen, the main content off screen, site chrome on screen,
@@ -332,8 +333,8 @@ script) and in Advanced mode (the debugger adapter, with the same fixed CDP meth
 | `extract` | read | `{tab, ref, generation, kind:"text"\|"table"\|"links"\|"attr", attr?, max_chars?}` (`attr` with `kind:"attr"` only; `max_chars` default 20000, max 60000) | `{tab, url, title, generation, kind, text? \| rows? \| links? \| value?, truncated}` |
 
 - **`select`** chooses one option of a native `<select>` or an ARIA listbox/combobox, matching
-  `value` exactly, else `label` exactly, then `label` whatever the case. A missing or disabled option
-  is `element_not_found` and nothing changes. A dropdown that is a sensitive field is
+  `value` exactly, else `label` exactly, then `label` whatever the case. A missing option is
+  `element_not_found` and a disabled one `element_disabled`; nothing changes. A dropdown that is a sensitive field is
   `sensitive_field`. An option whose label (or the dropdown's name) reads as a high-risk action asks
   the person in the side panel first, like `click`; in Advanced mode no key is sent when the
   keyboard would pass such an option on the way.
@@ -343,7 +344,7 @@ script) and in Advanced mode (the debugger adapter, with the same fixed CDP meth
   `invalid_params`. The landing page is checked against the grant like any navigation
   (`origin_not_granted`), and the generation is bumped.
 - **`extract`** reads one element without the rest of the page: its visible text (one line per
-  block), the table it is, sits in or (for a landmark ref) holds as rows of cells (at most 200 rows,
+  block), the table it is or sits in, or the first shown table a landmark's region holds, as rows of cells (at most 200 rows,
   50 cells, 300 characters a cell), its visible `http(s)` links resolved (at most 200), or one
   allowlisted attribute (`href`, `title`, `aria-label`, `alt`, `placeholder`, `role`; an address only
   when it is `http(s)`, else `null`). Hidden content, scripts and frames inside the element are left
@@ -620,7 +621,7 @@ The existing `browser` tool gains an optional `target` parameter:
 `"managed"` (default, unchanged behaviour) or `"connected"`. With `connected` it
 accepts only the actions above (`act` kinds map to click/type/press/wait; a
 scroll is an `act` with `request.direction` and no kind, so the managed `kind`
-enum stays unchanged), plus an optional `device` name/id when the principal has
+enum stays unchanged; the Gateway should offer the contract 2 actions only on a contract 2 connection), plus an optional `device` name/id when the principal has
 more than one online device. `evaluate`, `console`, cookies and raw CDP are never
 available on `connected`. Connected browsing is off unless the tenant enables it
 with the builtin tool setting `browser` → `{"connected": true}` (feature flag).
