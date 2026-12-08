@@ -26,13 +26,20 @@
  *   `about:blank` or `srcdoc` has no origin of its own in the frame tree: it is neither read nor
  *   driven, and only counts as part of the granted page when a key has no visible focus to go to
  *   (see `holdsNoUnseenFocus`).
+ * - hover, scroll by ref, select, extract and a wait on a ref use the same methods: the pointer is
+ *   moved or the wheel turned at the element's centre, an option is pressed or typed to, and
+ *   `extract` reads the accessibility tree (cdp-read.ts). A landmark ref names a region: it can be
+ *   read and scrolled, never pressed. Nothing is evaluated in the page.
  */
+import { humanStepReason, obscuredByRole, type BlockerNode } from '../../blockers';
+import { REDACTED, tidyLines, webAddress } from '../../extract-shape';
 import type { Box } from '../../indicator/overlay-view';
-import { TYPED_VALUE_MAX } from '../../limits';
-import type { PressKey } from '../../protocol';
+import { isAllowedKeyPress, isSelectAll, type AnyPressKey, type PressModifier } from '../../keys';
+import { EXTRACT_HREF_MAX, TYPED_VALUE_MAX } from '../../limits';
 import { urlOrigin } from '../../policy';
 import { OBSERVED_VALUE_MAX, type ObserveItem, type Observation } from '../../qgp/observe';
-import { isHighRiskTarget, riskRole } from '../../risk';
+import { choiceNeedsApproval, isHighRiskName, isHighRiskTarget, riskRole } from '../../risk';
+import type { PageErrorDetails, PageRequest } from '../../snapshot';
 import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
 import { addHints } from '../../outline/hints';
@@ -40,6 +47,7 @@ import { overflows, type OutlineItem, type OutlineMode } from '../../outline/ite
 import { locate, type Locator } from '../../recipes/locator';
 import { render, type Baseline } from '../../outline/render';
 import { collectAxItems } from './cdp-items';
+import { ariaOptions, axLinks, axTable, axText, indexAx, nativeOptions, pickOption, type AxIndex } from './cdp-read';
 import { formatOutline, indexDom, isEditableNode, isSensitiveNode, isTextEntryNode, nameOf, property, roleOf, shownName, titleOf, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
 import { clipBox, cssToNormalized, isPlainViewport, measurePixelRatio, pickTarget, quadsBounds, sameViewport, type EdgeBox, type ViewportMetrics } from '../../visual/geometry';
 import { bytesToBase64, fitScreenshotStep, quadsToRects, scaledRects, sha256Hex, type DecodedImage, type ImageCodec } from './screenshot';
@@ -96,6 +104,8 @@ interface Frames {
   parents: Map<string, string>;
   /** Listed frames whose document is `about:blank` or `srcdoc`: they have no origin of their own here. */
   blank: Set<string>;
+  /** The address of each frame's document: what its relative links resolve against. */
+  urls: Map<string, string>;
 }
 
 /** The command running on a tab: its cancellation, and whether input already went out. */
@@ -130,7 +140,43 @@ interface RefBox {
   box: EdgeBox;
 }
 
-const KEYS: Record<PressKey, { key: string; code: string; keyCode: number; text?: string }> = {
+/** Chrome's modifier bits for input events. */
+const MODIFIER_BITS: Record<PressModifier, number> = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
+/** How often a wait on a ref and an opened dropdown are looked at again. */
+const POLL_MS = 150;
+/** How long a custom dropdown gets to show its options after it was opened. */
+const OPTIONS_WAIT_MS = 1_500;
+/** Elements of a covering subtree looked at for a step only the person can do, and how many of them are measured. */
+const BLOCKER_SCAN_MAX = 2_000;
+const BLOCKER_MEASURE_MAX = 8;
+/** The least a wheel step is measured against, so a small target still scrolls its list. */
+const WHEEL_SPAN_MIN = 120;
+const SELECT_VALUE_MAX = 200;
+/** Most arrow presses spent stepping a native dropdown from where typing stopped to the wanted option. */
+const SELECT_MAX_STEPS = 300;
+
+/**
+ * A refusal that also says what is in the way (enumerated words only, never page content). The
+ * client's own failure type is left as it is; this one only travels inside the adapter.
+ */
+class BlockedFailure extends CdpFailure {
+  constructor(
+    code: 'element_obscured' | 'human_step_required',
+    readonly details: PageErrorDetails,
+  ) {
+    super(code, false);
+  }
+}
+
+/**
+ * What a ref is wanted for: `act` gets input and must be enabled; `point` gets the pointer only
+ * (a disabled element still shows its tooltip); `read` reads or scrolls it, and also takes a
+ * landmark ref, which names a region.
+ */
+type Need = 'act' | 'point' | 'read';
+
+const KEYS: Record<AnyPressKey, { key: string; code: string; keyCode: number; text?: string }> = {
+  a: { key: 'a', code: 'KeyA', keyCode: 65 },
   Enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
   Tab: { key: 'Tab', code: 'Tab', keyCode: 9 },
   Escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
@@ -215,6 +261,8 @@ function holdsNoUnseenFocus(info: DomInfo, frames: Frames, mainOrigin: string | 
 }
 
 const fail = (code: DriverErrorCode): DriverResponse => ({ ok: false, code });
+const flatten = (text: string): string => text.split(/\s+/).filter(Boolean).join(' ');
+const cut = (text: string, max: number): string => (text.length > max ? text.slice(0, max - 1) + '…' : text);
 
 /** Chrome's message for a node id that no longer resolves. */
 const GONE = /No node|Could not find node|does not exist|not found/i;
@@ -303,7 +351,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       // Once input went out, a failure does not mean nothing happened.
       if (state.effect) return { ok: false, code, effect: 'maybe' };
       const reason = error instanceof CdpFailure ? error.reason : undefined;
-      return reason ? { ok: false, code, message: reason } : fail(code);
+      const details = error instanceof BlockedFailure ? error.details : undefined;
+      return { ok: false, code, ...(reason ? { message: reason } : {}), ...(details ? { details } : {}) };
     } finally {
       if (this.runs.get(tabId) === state) this.runs.delete(tabId);
     }
@@ -346,6 +395,22 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         await this.click(tabId, target);
         return { ok: true, op: 'click' };
       }
+      case 'hover': {
+        const target = await this.target(tabId, request.origins, request.generation, request.ref);
+        await this.axNode(tabId, target, 'point');
+        const point = await this.reachable(tabId, target);
+        await this.hideHighlight(tabId);
+        await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+        return { ok: true, op: 'hover' };
+      }
+      case 'scroll':
+        return this.scroll(tabId, request);
+      case 'select':
+        return this.select(tabId, request);
+      case 'extract':
+        return this.extract(tabId, request);
+      case 'waitFor':
+        return this.waitRef(tabId, request);
       case 'type': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         const ax = await this.axNode(tabId, target);
@@ -371,9 +436,20 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         return { ok: true, op: 'type', ...(await this.typed(tabId, target, dom, request, this.inForm(index, target.backend))) };
       }
       case 'press': {
+        const modifiers = request.modifiers ?? [];
+        // The schema already refused anything else; this holds even against a request built another way.
+        if (!isAllowedKeyPress(request.key, modifiers)) return fail('internal');
         const frames = await this.frames(tabId);
-        await this.keyTarget(tabId, request.origins, frames);
-        await this.key(tabId, KEYS[request.key]);
+        const focused = await this.keyTarget(tabId, request.origins, frames);
+        if (isSelectAll(request.key, modifiers)) {
+          // Select all only in a field the agent may type into, through the editing command (the
+          // same on every platform), never as a page shortcut.
+          const info = focused === undefined ? undefined : (await this.document(tabId, frames.main)).get(focused);
+          if (!isEditableNode(info)) return fail('element_not_interactable');
+          await this.key(tabId, KEYS.a, ['selectAll'], modifiers);
+        } else {
+          await this.key(tabId, KEYS[request.key], undefined, modifiers);
+        }
         return { ok: true, op: 'press' };
       }
       case 'screenshot':
@@ -383,7 +459,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       case 'qgpObserve':
         return this.observe(tabId, request.origins, request.generation, request.items);
       default:
-        // Scrolling, waiting for text, the focused element and the input watcher stay with the page script.
+        // Scrolling the window, waiting for text, the focused element and the input watcher stay with the page script.
         return fail('internal');
     }
   }
@@ -428,14 +504,17 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     return fresh;
   }
 
-  /** Resolves a ref of this generation and checks the page and the element's frame are in the grant. */
-  private async target(tabId: number, origins: string[], generation: number, ref: string): Promise<ActionTarget> {
+  /**
+   * Resolves a ref of this generation and checks the page and the element's frame are in the grant.
+   * Only `read` takes a landmark: input at a region's centre would land on whatever it holds there.
+   */
+  private async target(tabId: number, origins: string[], generation: number, ref: string, need: Need = 'act'): Promise<ActionTarget> {
     const state = this.refs.get(tabId);
     if (!state || state.generation !== generation) throw new CdpFailure('stale_ref', false);
     const target = state.byRef.get(ref);
     if (!target) throw new CdpFailure('element_not_found', false);
-    // A landmark's ref only names what a snapshot is scoped to.
-    if (target.container) throw new CdpFailure('element_not_interactable', false);
+    // A landmark's ref names a region: a snapshot scope, something to read or scroll.
+    if (target.container && need !== 'read') throw new CdpFailure('element_not_interactable', false);
     const frames = await this.frames(tabId);
     if (!origins.includes(frames.origins.get(frames.main) ?? '')) throw new CdpFailure('origin_not_granted', false);
     // The frame the element lives in must still exist and still show a granted origin.
@@ -448,8 +527,10 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     const origins = new Map<string, string | null>();
     const parents = new Map<string, string>();
     const blank = new Set<string>();
+    const urls = new Map<string, string>();
     const visit = (node: FrameTreeNode, parent?: string) => {
       origins.set(node.frame.id, urlOrigin(node.frame.url));
+      urls.set(node.frame.id, node.frame.url);
       if (parent !== undefined) {
         parents.set(node.frame.id, parent);
         // Only a child frame inherits; a blank main page has no granted origin at all.
@@ -458,7 +539,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       for (const child of node.childFrames ?? []) visit(child, node.frame.id);
     };
     visit(frameTree);
-    return { main: frameTree.frame.id, mainUrl: frameTree.frame.url + (frameTree.frame.urlFragment ?? ''), origins, parents, blank };
+    return { main: frameTree.frame.id, mainUrl: frameTree.frame.url + (frameTree.frame.urlFragment ?? ''), origins, parents, blank, urls };
   }
 
   private async document(tabId: number, mainFrame: string): Promise<Map<number, DomInfo>> {
@@ -466,8 +547,11 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     return indexDom(root, mainFrame);
   }
 
-  /** The element's accessibility node: it must still exist, be rendered and not disabled. */
-  private async axNode(tabId: number, target: RefTarget): Promise<AXNode> {
+  /**
+   * The element's accessibility node: it must still exist and be rendered and, for `act` (it is
+   * about to get input), not be disabled.
+   */
+  private async axNode(tabId: number, target: RefTarget, need: Need = 'act'): Promise<AXNode> {
     let nodes: AXNode[];
     try {
       ({ nodes } = await this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getPartialAXTree', { backendNodeId: target.backend, fetchRelatives: false }));
@@ -476,7 +560,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     }
     const node = nodes.find((n) => n.backendDOMNodeId === target.backend) ?? nodes[0];
     if (!node) throw new CdpFailure('element_not_found', false);
-    if (node.ignored || property(node, 'disabled') === true || property(node, 'hidden') === true) throw new CdpFailure('element_not_interactable', false);
+    if (node.ignored || property(node, 'hidden') === true) throw new CdpFailure('element_not_visible', false);
+    if (need === 'act' && property(node, 'disabled') === true) throw new CdpFailure('element_disabled', false);
     return node;
   }
 
@@ -695,9 +780,31 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   /**
    * Scrolls the element into view (unless `scroll` is false) and checks that its centre is inside
    * the viewport and that a pointer there lands on the element itself (or a label for it), as the
-   * Standard adapter does.
+   * Standard adapter does. Something else there is named (`blocked`).
    */
   private async reachable(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number }> {
+    const { x, y, viewport } = await this.centre(tabId, target, scroll);
+    let hit: number | undefined;
+    try {
+      // The quads are relative to the viewport; Chrome's hit test takes a point of the document, so the scroll offset is added.
+      const at = { x: Math.round(x + (viewport.pageX ?? 0)), y: Math.round(y + (viewport.pageY ?? 0)) };
+      ({ backendNodeId: hit } = await this.send<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', { ...at, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false }));
+    } catch (error) {
+      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
+      hit = undefined;
+    }
+    // Nothing is at its centre: it lies outside what the window shows.
+    if (hit === undefined) throw new CdpFailure('element_not_visible', false);
+    if (hit !== target.backend) {
+      const frames = await this.frames(tabId);
+      const dom = await this.document(tabId, frames.main);
+      if (!this.covers(dom, hit, target.backend)) throw await this.blocked(tabId, dom, hit, target.backend);
+    }
+    return { x, y };
+  }
+
+  /** Scrolls the element into view (unless `scroll` is false) and returns the centre of its box, which must be inside the viewport. */
+  private async centre(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number; width: number; height: number; viewport: { clientWidth: number; clientHeight: number; pageX?: number; pageY?: number } }> {
     let quads: number[][];
     try {
       // Looking a box of a screenshot up must leave the page as that screenshot showed it.
@@ -707,27 +814,58 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       throw this.nodeError(error);
     }
     const quad = quads.find((q) => q.length >= 8 && Math.abs((q[4] as number) - (q[0] as number)) * Math.abs((q[5] as number) - (q[1] as number)) >= 1);
-    if (!quad) throw new CdpFailure('element_not_interactable', false);
+    // No box: the element is not rendered.
+    if (!quad) throw new CdpFailure('element_not_visible', false);
     const x = ((quad[0] as number) + (quad[2] as number) + (quad[4] as number) + (quad[6] as number)) / 4;
     const y = ((quad[1] as number) + (quad[3] as number) + (quad[5] as number) + (quad[7] as number)) / 4;
-    const { cssLayoutViewport } = await this.send<{ cssLayoutViewport: { clientWidth: number; clientHeight: number; pageX?: number; pageY?: number } }>(tabId, 'Page.getLayoutMetrics');
-    if (x < 0 || y < 0 || x > cssLayoutViewport.clientWidth || y > cssLayoutViewport.clientHeight) throw new CdpFailure('element_not_interactable', false);
-    let hit: number | undefined;
-    try {
-      // The quads are relative to the viewport; Chrome's hit test takes a point of the document, so the scroll offset is added.
-      const at = { x: Math.round(x + (cssLayoutViewport.pageX ?? 0)), y: Math.round(y + (cssLayoutViewport.pageY ?? 0)) };
-      ({ backendNodeId: hit } = await this.send<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', { ...at, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false }));
-    } catch (error) {
-      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
-      hit = undefined;
+    const { cssLayoutViewport: viewport } = await this.send<{ cssLayoutViewport: { clientWidth: number; clientHeight: number; pageX?: number; pageY?: number } }>(tabId, 'Page.getLayoutMetrics');
+    if (x < 0 || y < 0 || x > viewport.clientWidth || y > viewport.clientHeight) throw new CdpFailure('element_not_visible', false);
+    return { x, y, width: Math.abs((quad[4] as number) - (quad[0] as number)), height: Math.abs((quad[5] as number) - (quad[1] as number)), viewport };
+  }
+
+  /**
+   * Why a pointer at the element's centre lands on `hit` instead: what covers the element, or the
+   * step only the person can do when what covers it shows one (blockers.ts). Only tag names and
+   * attributes are read. A candidate for such a step counts only when Chrome gives it a box.
+   */
+  private async blocked(tabId: number, dom: Map<number, DomInfo>, hit: number, target: number): Promise<CdpFailure> {
+    const above = new Set<number>();
+    for (let node: number | undefined = target, depth = 0; node !== undefined && depth < 512; node = dom.get(node)?.parent, depth += 1) above.add(node);
+    // The pointer lands on something around the element: the element itself takes no pointer input.
+    if (above.has(hit)) return new CdpFailure('element_not_interactable', false);
+    const chain: number[] = [];
+    for (let node: number | undefined = hit, depth = 0; node !== undefined && !above.has(node) && depth < 512; node = dom.get(node)?.parent, depth += 1) chain.push(node);
+    const nodeOf = (id: number): BlockerNode => {
+      const info = dom.get(id);
+      return { tag: info?.tag ?? '', attr: (name) => info?.attrs.get(name) ?? null };
+    };
+    // The covering subtree: everything below the highest node of the chain.
+    const children = new Map<number, number[]>();
+    for (const [id, info] of dom) {
+      if (info.parent === undefined) continue;
+      const list = children.get(info.parent);
+      if (list) list.push(id);
+      else children.set(info.parent, [id]);
     }
-    if (hit === undefined) throw new CdpFailure('element_not_interactable', false);
-    if (hit !== target.backend) {
-      const frames = await this.frames(tabId);
-      const dom = await this.document(tabId, frames.main);
-      if (!this.covers(dom, hit, target.backend)) throw new CdpFailure('element_not_interactable', false);
+    const inside: number[] = [];
+    for (let queue = [chain[chain.length - 1] as number]; queue.length > 0 && inside.length < BLOCKER_SCAN_MAX; ) {
+      const id = queue.shift() as number;
+      inside.push(id);
+      queue.push(...(children.get(id) ?? []));
     }
-    return { x, y };
+    const shown: number[] = [];
+    for (const id of inside.filter((node) => humanStepReason([nodeOf(node)]) !== undefined).slice(0, BLOCKER_MEASURE_MAX)) {
+      try {
+        const { quads } = await this.send<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: id });
+        if (quads.length > 0) shown.push(id);
+      } catch (error) {
+        // Not rendered, or gone: it is not what the person would have to deal with.
+        if (!(error instanceof CdpFailure) || error.code !== 'internal') throw error;
+      }
+    }
+    const reason = humanStepReason(shown.map(nodeOf));
+    if (reason) return new BlockedFailure('human_step_required', { reason });
+    return new BlockedFailure('element_obscured', { obscured_by_role: obscuredByRole(chain.map(nodeOf)) });
   }
 
   /** The node at the point is the element, inside it, or a label naming or wrapping it. */
@@ -855,14 +993,262 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
 
   // ---------- Input ----------
 
-  private async key(tabId: number, key: { key: string; code: string; keyCode: number; text?: string }, commands?: string[]): Promise<void> {
-    const base = { key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode, nativeVirtualKeyCode: key.keyCode };
+  private async key(tabId: number, key: { key: string; code: string; keyCode: number; text?: string }, commands?: string[], modifiers: readonly PressModifier[] = []): Promise<void> {
+    const bits = modifiers.reduce((sum, modifier) => sum | MODIFIER_BITS[modifier], 0);
+    const base = { key: key.key, code: key.code, windowsVirtualKeyCode: key.keyCode, nativeVirtualKeyCode: key.keyCode, ...(bits ? { modifiers: bits } : {}) };
     await this.dispatch(tabId, 'Input.dispatchKeyEvent', { ...base, type: key.text ? 'keyDown' : 'rawKeyDown', ...(key.text ? { text: key.text, unmodifiedText: key.text } : {}), ...(commands ? { commands } : {}) });
     await this.dispatch(tabId, 'Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
   }
 
   private async hideHighlight(tabId: number): Promise<void> {
     if (this.overlay.has(tabId)) await this.send(tabId, 'Overlay.hideHighlight').catch(() => undefined);
+  }
+
+  // ---------- Scroll, select, extract, wait ----------
+
+  /**
+   * Turns the wheel at the element's centre, so the list or panel it sits in scrolls (a landmark
+   * ref scrolls its region); `into_view` only brings it into view.
+   */
+  private async scroll(tabId: number, request: Extract<PageRequest, { op: 'scroll' }>): Promise<DriverResponse> {
+    // Scrolling the window is the page script's.
+    if (request.ref === undefined || request.generation === undefined) return fail('internal');
+    const target = await this.target(tabId, request.origins, request.generation, request.ref, 'read');
+    await this.axNode(tabId, target, 'read');
+    if (request.direction === 'into_view') {
+      try {
+        await this.send(tabId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: target.backend });
+      } catch (error) {
+        throw this.nodeError(error);
+      }
+      return { ok: true, op: 'scroll' };
+    }
+    const at = await this.centre(tabId, target);
+    const share = request.amount === 'half' ? 0.5 : 0.9;
+    const sign = request.direction === 'down' || request.direction === 'right' ? 1 : -1;
+    const sideways = request.direction === 'left' || request.direction === 'right';
+    // The scrolling container's size is not known here: a step never exceeds the target's own
+    // size (the window's at most), so content is not skipped.
+    const span = Math.max(WHEEL_SPAN_MIN, Math.min(sideways ? at.width : at.height, sideways ? at.viewport.clientWidth : at.viewport.clientHeight));
+    const delta = Math.round(span * share * sign);
+    await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX: sideways ? delta : 0, deltaY: sideways ? 0 : delta });
+    return { ok: true, op: 'scroll' };
+  }
+
+  /** The accessibility tree of one frame, indexed. */
+  private async tree(tabId: number, frame: string, frames: Frames): Promise<AxIndex> {
+    const { nodes } = await this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getFullAXTree', frame === frames.main ? {} : { frameId: frame });
+    return indexAx(nodes);
+  }
+
+  private async extract(tabId: number, request: Extract<PageRequest, { op: 'extract' }>): Promise<DriverResponse> {
+    const target = await this.target(tabId, request.origins, request.generation, request.ref, 'read');
+    const shown = await this.axNode(tabId, target, 'read');
+    const dom = await this.domIndex(tabId, target);
+    const frames = await this.frames(tabId);
+    const info = dom.get(target.backend);
+    const ax = await this.tree(tabId, target.frame, frames);
+    const node = ax.byBackend.get(target.backend);
+    if (info === undefined || node === undefined) return fail('element_not_found');
+    const mainRoot = target.frame === frames.main ? ax.root : (await this.tree(tabId, frames.main, frames)).root;
+    const base = { ok: true as const, op: 'extract' as const, kind: request.kind, url: frames.mainUrl, title: nameOf({ name: mainRoot?.name }) };
+    const maxChars = Math.max(1, request.maxChars);
+    const secret = isSensitiveNode(info, nameOf(shown));
+    const frameUrl = frames.urls.get(target.frame) ?? frames.mainUrl;
+    let response: DriverResponse;
+    switch (request.kind) {
+      case 'text':
+        response = secret ? { ...base, text: REDACTED, truncated: false } : { ...base, ...tidyLines(axText(ax, node, dom, true), maxChars) };
+        break;
+      case 'table': {
+        // A field in a cell answers for the table it sits in (its own cell reads as redacted); a
+        // table inside a secret editable is part of that field's value.
+        const table = info.secretEditable ? { rows: [], truncated: false } : axTable(ax, node, dom, maxChars);
+        // No table here: the same answer as for an element that is not there.
+        if (!table) return fail('element_not_found');
+        response = { ...base, ...table };
+        break;
+      }
+      case 'links':
+        response = secret ? { ...base, links: [], truncated: false } : { ...base, ...axLinks(ax, node, dom, frameUrl, maxChars) };
+        break;
+      case 'attr': {
+        // The schema pairs `attr` with this kind; anything else is a request built another way.
+        if (!request.attr) return fail('internal');
+        const raw = info.attrs.get(request.attr);
+        if (request.attr === 'href') {
+          response = { ...base, value: webAddress(raw, frameUrl), truncated: false };
+          break;
+        }
+        const value = raw === undefined ? null : flatten(raw);
+        const limit = Math.min(maxChars, EXTRACT_HREF_MAX);
+        response = { ...base, value: value === null ? null : cut(value, limit), truncated: value !== null && value.length > limit };
+        break;
+      }
+    }
+    // The page must not have moved to another site while it was read.
+    const after = await this.frames(tabId);
+    if (after.main !== frames.main || !request.origins.includes(after.origins.get(after.main) ?? '')) return fail('origin_not_granted');
+    return response;
+  }
+
+  private async select(tabId: number, request: Extract<PageRequest, { op: 'select' }>): Promise<DriverResponse> {
+    const target = await this.target(tabId, request.origins, request.generation, request.ref);
+    const ax = await this.axNode(tabId, target);
+    const index = await this.domIndex(tabId, target);
+    const dom = index.get(target.backend);
+    if (dom === undefined || isSensitiveNode(dom, nameOf(ax))) return fail('sensitive_field');
+    if (dom.tag === 'SELECT') return this.selectNative(tabId, request, target, dom);
+    const role = roleOf(ax);
+    if (role !== 'combobox' && role !== 'listbox') return fail('element_not_interactable');
+    const frames = await this.frames(tabId);
+    const look = async () => {
+      const tree = await this.tree(tabId, target.frame, frames);
+      const node = tree.byBackend.get(target.backend);
+      return node ? ariaOptions(tree, node, dom, await this.document(tabId, frames.main)) : [];
+    };
+    let options = await look();
+    const opened = options.length === 0;
+    if (opened) {
+      // Opening is a click on the dropdown: where every choice here waits for the person, so does that.
+      if (request.confirm === true && request.approved === undefined) return { ok: true, op: 'select', needApproval: true };
+      // Closed: open it the way a person does, then give its options a moment to appear.
+      await this.click(tabId, target);
+      for (const until = this.now() + OPTIONS_WAIT_MS; ; ) {
+        options = await look();
+        if (pickOption(options, request) || this.now() >= until) break;
+        await this.pause(tabId, POLL_MS);
+      }
+    }
+    const option = pickOption(options, request);
+    if (!option) return fail('element_not_found');
+    if (option.disabled) return fail('element_disabled');
+    const value = cut(option.label, SELECT_VALUE_MAX);
+    // Not pressed: the person is asked about the label the option really carries.
+    if (choiceNeedsApproval(option.label, value, request)) return { ok: true, op: 'select', needApproval: true, label: value, ...(opened ? { opened } : {}) };
+    await this.click(tabId, { backend: option.backend, frame: target.frame });
+    return { ok: true, op: 'select', value };
+  }
+
+  /**
+   * A native `<select>`. A list box shows its options, so the option is clicked. A dropdown draws
+   * its options outside the page, where no pointer event reaches: the option's label is typed
+   * while the dropdown has focus, which is how a person jumps to an option. Where typing stops on
+   * another option (one label starts like another), the arrow keys step from there to the wanted
+   * one. The value Chrome reports afterwards must be that option, or the outcome is reported as
+   * unknown. Chrome reports the label only, so an option whose label another option shares
+   * cannot be told apart and is refused before any key.
+   *
+   * The keys choose every option they stop on, and the page hears each as a change. So a
+   * dropdown that holds another option named like a high-risk action is refused before any key:
+   * the person was asked about the wanted option only. The wanted option itself is judged by its
+   * own label before any click or key, however the agent named it.
+   */
+  private async selectNative(tabId: number, request: Extract<PageRequest, { op: 'select' }>, target: ActionTarget, dom: DomInfo): Promise<DriverResponse> {
+    let subtree: DomNode;
+    try {
+      ({ node: subtree } = await this.send<{ node: DomNode }>(tabId, 'DOM.describeNode', { backendNodeId: target.backend, depth: -1 }));
+    } catch (error) {
+      throw this.nodeError(error);
+    }
+    const options = nativeOptions(subtree);
+    const option = pickOption(options, request);
+    if (!option) return fail('element_not_found');
+    if (option.disabled) return fail('element_disabled');
+    const value = cut(option.label, SELECT_VALUE_MAX);
+    const waits = choiceNeedsApproval(option.label, value, request);
+    if (dom.attrs.has('multiple') || Number(dom.attrs.get('size') ?? 0) > 1) {
+      if (waits) return { ok: true, op: 'select', needApproval: true, label: value };
+      await this.click(tabId, { backend: option.backend, frame: target.frame });
+      return { ok: true, op: 'select', value };
+    }
+    const chosen = async (): Promise<string | undefined> => {
+      const { nodes } = await this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getPartialAXTree', { backendNodeId: target.backend, fetchRelatives: false });
+      const held = nodes.find((n) => n.backendDOMNodeId === target.backend)?.value?.value;
+      return typeof held === 'string' ? flatten(held) : undefined;
+    };
+    // The keys skip disabled options, as they do for a person.
+    const steps = options.filter((item) => !item.disabled);
+    const stepOf = (label: string | undefined) => {
+      const at = steps.findIndex((item) => item.label === label);
+      return at >= 0 && steps.findIndex((item, i) => i !== at && item.label === label) < 0 ? at : -1;
+    };
+    const wanted = stepOf(option.label);
+    if (wanted < 0 || steps[wanted] !== option) {
+      throw new CdpFailure('element_not_interactable', false, '', 'Another option of this dropdown has the same label, so the debugger cannot tell which one is chosen');
+    }
+    if ((await chosen()) === option.label) return { ok: true, op: 'select', value };
+    if (waits) return { ok: true, op: 'select', needApproval: true, label: value };
+    if (steps.some((item) => item !== option && isHighRiskName(item.label))) {
+      throw new CdpFailure('element_not_interactable', false, '', 'The keyboard would pass an option of this dropdown that needs the person’s confirmation; ask the person to choose');
+    }
+    await this.reachable(tabId, target);
+    // Focusing a dropdown in a same-site frame moves focus out of the top document; the input
+    // watcher must not take that for the person stepping into the frame.
+    if (target.childFrame) this.dispatching.set(tabId, this.now() + DISPATCH_GRACE_MS);
+    await this.send(tabId, 'DOM.focus', { backendNodeId: target.backend });
+    for (const char of Array.from(option.label)) {
+      // Every key goes to the dropdown itself, or not at all.
+      await this.expectFocus(tabId, request.origins, target, dom);
+      await this.dispatch(tabId, 'Input.dispatchKeyEvent', { type: 'char', text: char, unmodifiedText: char });
+    }
+    // Another option may share the start of this label: only the value Chrome reports counts.
+    let held = await chosen();
+    if (held !== option.label) {
+      const from = stepOf(held);
+      if (from < 0 || Math.abs(wanted - from) > SELECT_MAX_STEPS) throw new CdpFailure('internal', false, 'the dropdown did not settle on the option');
+      const arrow = wanted > from ? KEYS.ArrowDown : KEYS.ArrowUp;
+      for (let step = Math.abs(wanted - from); step > 0; step -= 1) {
+        await this.expectFocus(tabId, request.origins, target, dom);
+        await this.key(tabId, arrow);
+      }
+      held = await chosen();
+    }
+    if (held !== option.label) throw new CdpFailure('internal', false, 'the dropdown did not settle on the option');
+    return { ok: true, op: 'select', value };
+  }
+
+  /**
+   * Waits for an element of a debugger snapshot to become visible or to go away, by asking Chrome
+   * for its accessibility node again until the time is up. The text and quiet-page conditions are
+   * the page script's.
+   */
+  private async waitRef(tabId: number, request: Extract<PageRequest, { op: 'waitFor' }>): Promise<DriverResponse> {
+    if (request.ref === undefined || request.generation === undefined || (request.until !== 'ref_visible' && request.until !== 'ref_gone')) return fail('internal');
+    const until = this.now() + request.timeoutMs;
+    for (;;) {
+      const target = await this.target(tabId, request.origins, request.generation, request.ref, 'read');
+      let visible: boolean;
+      try {
+        const { nodes } = await this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getPartialAXTree', { backendNodeId: target.backend, fetchRelatives: false });
+        const node = nodes.find((n) => n.backendDOMNodeId === target.backend);
+        visible = node !== undefined && !node.ignored && property(node, 'hidden') !== true;
+      } catch (error) {
+        // A refusal, a timeout or a cancellation ends the wait; a node Chrome no longer knows is gone.
+        if (!(error instanceof CdpFailure) || error.code !== 'internal') throw error;
+        visible = false;
+      }
+      if (visible === (request.until === 'ref_visible')) return { ok: true, op: 'waitFor', met: true };
+      if (this.now() >= until) return { ok: true, op: 'waitFor', met: false };
+      await this.pause(tabId, Math.min(POLL_MS, Math.max(0, until - this.now())));
+    }
+  }
+
+  /** A short wait between two looks at the page, ended at once when the command is cancelled. */
+  private pause(tabId: number, ms: number): Promise<void> {
+    const signal = this.runs.get(tabId)?.signal;
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(new CdpFailure('timeout', false, 'command aborted'));
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new CdpFailure('timeout', false, 'command aborted'));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   // ---------- Snapshot ----------
@@ -1137,7 +1523,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     if (picked.outcome !== 'resolved') return refuse(picked.outcome);
     const refused = (error: unknown, outcome: LocateRefusal): DriverResponse => {
       if (!(error instanceof CdpFailure)) throw error;
-      if (error.code === 'element_not_interactable') return refuse(outcome);
+      if (error.code === 'element_not_interactable' || error.code === 'element_disabled' || error.code === 'element_not_visible' || error.code === 'element_obscured' || error.code === 'human_step_required') return refuse(outcome);
       if (error.code === 'element_not_found') return refuse('stale_capture');
       throw error;
     };

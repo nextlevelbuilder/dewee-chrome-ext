@@ -35,6 +35,7 @@ function setup() {
     removeTab: async () => undefined,
     getTab: async () => null,
     run: async () => ({ ok: false, code: 'internal' }),
+    history: async () => false,
     hasHostPermission: async () => true,
   };
   const ticket = vi.fn<CloudRelayApi['ticket']>(async (): Promise<RelayTicket> => {

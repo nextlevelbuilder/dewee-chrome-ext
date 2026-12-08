@@ -21,6 +21,7 @@ import {
   RECIPE_MAX_STEPS,
   RECIPE_NAME_MAX,
   RECIPE_STEP_ACTIONS,
+  RELAY_V2_ACTIONS,
   VISUAL_ACTIONS,
 } from '@/browser/protocol';
 import { CANDIDATE_HINT_MAX, CANDIDATE_NAME_MAX, MAX_CANDIDATES } from '@/browser/recipes/locator';
@@ -59,7 +60,8 @@ const relay = JSON.parse(readFileSync(join(dir, 'connected-browser-relay-v1/cont
 describe('Recipe contract (proposed for dewee#3765)', () => {
   it('adds exactly the listed actions to the relay contract, as interact actions', () => {
     // `resolve_visual` belongs to the visual contract, negotiated in its own field (visual.contract.test.ts).
-    const added = ACTIONS.filter((action) => !(action in relay.actions) && !VISUAL_ACTIONS.includes(action));
+    // The contract 2 primitives belong to relay contract 2 (relay-v2-primitives.contract.test.ts).
+    const added = ACTIONS.filter((action) => !(action in relay.actions) && !VISUAL_ACTIONS.includes(action) && !RELAY_V2_ACTIONS.includes(action));
     expect([...added].sort()).toEqual(Object.keys(contract.actions).sort());
     for (const action of added) expect({ action, class: ACTION_CLASS[action] }).toEqual({ action, class: contract.actions[action]?.class });
   });

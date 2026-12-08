@@ -95,7 +95,7 @@ export const panelStateSchema = z.object({
       id: z.string(),
       agentName: z.string(),
       channel: z.string(),
-      action: z.enum(['click', 'type', 'press', 'webmcp_invoke', 'recipe_run']),
+      action: z.enum(['click', 'type', 'press', 'select', 'webmcp_invoke', 'recipe_run']),
       domain: z.string(),
       target: z.string(),
       submit: z.boolean(),

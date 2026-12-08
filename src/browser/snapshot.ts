@@ -22,9 +22,20 @@
  * With a `mode` (relay contract 2) the snapshot is written from outline items instead
  * (page-walk.ts, outline/): interactive only, a delta against the last one, the main text, or the
  * headings. Without one the text is the v1 outline, line for line.
+ *
+ * The action primitives of relay contract 2 (select, hover, a scroll or wait on a ref, extract)
+ * live in the page-*.ts modules and use the refs through `PageKit`: they never hand out a ref.
  */
+import { blocked } from './page-blocked';
+import { extract } from './page-extract';
+import { comboDefault } from './page-keys';
+import type { Need, PageKit, Reach, RefPresence, Resolved } from './page-kit';
+import { hover, scrollElement } from './page-pointer';
+import { selectOption } from './page-select';
+import { waitCancel, waitFor } from './page-wait';
+import { isAllowedKeyPress, isSelectAll, type AnyPressKey, type PressKey, type PressModifier } from './keys';
 import { TYPED_VALUE_MAX } from './limits';
-import type { PressKey } from './protocol';
+import type { ErrorDetails, ExtractAttr, ExtractKind, ScrollDirection, WaitUntil } from './protocol';
 import { editorText, replaceEditableText, setValue } from './editable-write';
 import type { Box } from './indicator/overlay-view';
 import { markAgentInput, watchInput } from './input-watch';
@@ -61,9 +72,28 @@ export type PageRequest =
   /** `ms`: how long the outline stays (Watch mode holds it until the action that follows). */
   | { op: 'highlight'; origins: string[]; generation: number; ref: string; ms?: number }
   | { op: 'type'; origins: string[]; generation: number; ref: string; text: string; submit: boolean }
-  | { op: 'press'; origins: string[]; key: PressKey }
-  | { op: 'scroll'; origins: string[]; direction: 'up' | 'down'; amount: 'page' | 'half' }
-  | { op: 'findText'; origins: string[]; text: string }
+  /** `modifiers`: one of the combinations keys.ts allows; anything else is refused. */
+  | { op: 'press'; origins: string[]; key: AnyPressKey; modifiers?: PressModifier[] }
+  /**
+   * With `ref`: scrolls the nearest scrollable container of that element, or brings it into view.
+   * The ref may be a landmark's: scrolling it names a region, it sends no input to an element.
+   */
+  | { op: 'scroll'; origins: string[]; direction: ScrollDirection; amount: 'page' | 'half'; ref?: string; generation?: number }
+  | { op: 'hover'; origins: string[]; generation: number; ref: string }
+  /**
+   * Exactly one of `value` and `label` names the option. `confirm`: any choice here needs the
+   * person's confirmation. `approved`: the text of the confirmation the person last accepted; the
+   * option is chosen only when its label is exactly that (see `choiceNeedsApproval`).
+   */
+  | { op: 'select'; origins: string[]; generation: number; ref: string; value?: string; label?: string; confirm?: boolean; approved?: string }
+  /** The ref may be a landmark's: reading a region is what it names. */
+  | { op: 'extract'; origins: string[]; generation: number; ref: string; kind: ExtractKind; attr?: ExtractAttr; maxChars: number }
+  /**
+   * Waits inside the page (a MutationObserver wakes the check, the worker does not poll) until the
+   * condition holds or `timeoutMs` passed. `id` names the wait so `waitCancel` can end it early.
+   */
+  | { op: 'waitFor'; origins: string[]; id: string; until: Exclude<WaitUntil, 'url_contains'>; text?: string; ref?: string; generation?: number; timeoutMs: number }
+  | { op: 'waitCancel'; origins: string[]; id: string }
   /**
    * Postcondition checks (qgp/): what the page shows right now, read without touching it. No input
    * is sent, no ref is created or moved, and the comparison a `delta` snapshot is made against stays as it was.
@@ -94,21 +124,54 @@ export type RecordResponse =
   /** Nothing to record: a sensitive field, no control there, or a control only its content would name. */
   | { ok: false; op: 'locatorOf'; skipped: 'sensitive' | 'not_control' | 'unnamed' };
 
-export type PageErrorCode = 'stale_ref' | 'element_not_found' | 'element_not_interactable' | 'sensitive_field' | 'origin_not_granted' | 'internal';
+/** Requests answered once something happened in the page; every other one is answered at once. */
+export type AsyncPageRequest = Extract<PageRequest, { op: 'waitFor' | 'select' }>;
+export type SyncPageRequest = Exclude<PageRequest, AsyncPageRequest>;
+
+/**
+ * `element_obscured`, `element_disabled`, `element_not_visible` and `human_step_required` refine
+ * `element_not_interactable`; a contract 1 Gateway is sent that one instead (`wireErrorCode`).
+ */
+export type PageErrorCode =
+  | 'stale_ref'
+  | 'element_not_found'
+  | 'element_not_interactable'
+  | 'element_obscured'
+  | 'element_disabled'
+  | 'element_not_visible'
+  | 'human_step_required'
+  | 'sensitive_field'
+  | 'origin_not_granted'
+  | 'cancelled'
+  | 'internal';
+
+/** Enumerated words only (what covers the element, which step the person has to do): never page text. */
+export type PageErrorDetails = Pick<ErrorDetails, 'obscured_by_role' | 'reason'>;
 
 export type PageResponse =
   /** `mode`: the mode the text is in, when one was asked for. `deltaFallback`: a delta was asked for and the whole interactive outline is returned. */
   | { ok: true; op: 'snapshot'; text: string; url: string; title: string; mode?: OutlineMode; deltaFallback?: boolean }
   | { ok: true; op: 'probe'; webmcp: boolean }
   | { ok: true; op: 'describe'; role: string; name: string; sensitive: boolean; editable: boolean }
-  | { ok: true; op: 'click' | 'press' | 'scroll' | 'watch' }
+  | { ok: true; op: 'click' | 'press' | 'scroll' | 'watch' | 'hover' | 'waitCancel' }
+  /** value: the label of the option now selected, clipped. */
+  | { ok: true; op: 'select'; value: string }
+  /**
+   * Nothing was chosen: the person must confirm first. `label`: the label of the option the
+   * request resolves to, clipped (absent while a closed dropdown has not been opened, so its
+   * options are not known). `opened`: the dropdown was opened to find the option.
+   */
+  | { ok: true; op: 'select'; needApproval: true; label?: string; opened?: boolean }
+  /** One of `text`, `rows`, `links` and `value`, by `kind`; sensitive fields are written as `[redacted]`. */
+  | { ok: true; op: 'extract'; kind: ExtractKind; url: string; title: string; text?: string; rows?: string[][]; links?: Array<{ text: string; href: string }>; value?: string | null; truncated: boolean }
+  /** `met: false`: the time ran out first. */
+  | { ok: true; op: 'waitFor'; met: boolean }
   /** box: where the element is in the top page's viewport, for the indicator's pointer. It never leaves the extension. */
   | { ok: true; op: 'highlight'; box?: Box }
   /** `needApproval: false`: the element was clicked. `true`: nothing was clicked, the person must confirm first. */
   | { ok: true; op: 'clickOrDescribe'; needApproval: boolean; role: string; name: string; sensitive: boolean; editable: boolean }
   /** value: the field's text afterwards, clipped; submitted: a form submit was requested (a synthetic Enter is not one). */
   | { ok: true; op: 'type'; value?: string; submitted?: boolean }
-  | { ok: true; op: 'findText'; found: boolean }
   /** `layout`: a hash of the scroll position and viewport size, to tell whether the view moved. */
   | { ok: true; op: 'qgpObserve'; url: string; layout: string; observations: Observation[] }
   /** `role`, `name`, `state`: the control as the outline prints it (a sensitive field is never located). */
@@ -119,12 +182,17 @@ export type PageResponse =
   /**
    * `refOnly`: with `stale_ref`, only this ref is out of date (its element is no longer what the
    * snapshot showed); the other refs of the generation still hold.
+   * `details`: enumerated words about what is in the way (never page content).
    */
-  | { ok: false; code: PageErrorCode; effect?: 'maybe'; refOnly?: true };
+  | { ok: false; code: PageErrorCode; effect?: 'maybe'; refOnly?: true; details?: PageErrorDetails };
+
+export type PageFailure = Extract<PageResponse, { ok: false }>;
 
 export function pageRun(request: RecordRequest): RecordResponse;
-export function pageRun(request: PageRequest, byPerson?: (event: Event) => boolean): PageResponse;
-export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: Event) => boolean = (event) => event.isTrusted): PageResponse | RecordResponse {
+export function pageRun(request: SyncPageRequest, byPerson?: (event: Event) => boolean): PageResponse;
+export function pageRun(request: AsyncPageRequest, byPerson?: (event: Event) => boolean): Promise<PageResponse>;
+export function pageRun(request: PageRequest, byPerson?: (event: Event) => boolean): PageResponse | Promise<PageResponse>;
+export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: Event) => boolean = (event) => event.isTrusted): PageResponse | Promise<PageResponse> | RecordResponse {
   const STATE_KEY = '__deweeBrowserControl';
   /** Set right before the first event reaches the page; a failure after it may have had an effect. */
   let acted = false;
@@ -591,49 +659,73 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
     return { ok: true, op: 'snapshot', text: written.text, url, title, mode: written.mode, ...(written.deltaFallback ? { deltaFallback: true } : {}) };
   }
 
-  type Resolved = { ok: true; el: Element } | { ok: false; code: PageErrorCode; refOnly?: true };
+  /** Shown on the page: neither it nor anything around it is hidden, and it has a box. */
+  function shown(el: Element): boolean {
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      if (!isVisible(node)) return false;
+    }
+    return hasArea(el);
+  }
+
+  /** The element is still what the snapshot showed. A landmark is printed with its label alone, so its name is not compared. */
+  function sameAsShown(entry: RefEntry, el: Element): boolean {
+    const now = fingerprint(el, entry.container ? entry.seen.name : clip(nameOf(el), TEXT_LINE_MAX));
+    const seen = entry.seen;
+    return now.role === seen.role && now.name === seen.name && now.sensitive === seen.sensitive && now.editable === seen.editable && now.frameOrigin === seen.frameOrigin;
+  }
 
   /**
    * The element a ref of this generation names, when it is still what the snapshot showed. A ref
    * whose element was rebuilt into something else (another role or name, now sensitive or no
    * longer editable, in a frame from another origin) is refused by itself; the other refs hold.
+   *
+   * `act`: the element is about to get input, so it must be shown and enabled. `point`: the pointer
+   * goes over it without input (hover); shown is enough. Both refuse a landmark's ref, which only
+   * names a region. `read`: reading it or scrolling it; shown is enough, and a landmark's ref names
+   * the region to read or scroll.
    */
-  function resolve(ref: string, generation: number): Resolved {
+  function resolve(ref: string, generation: number, need: Need = 'act'): Resolved {
     const state = currentState();
     if (!state || state.generation !== generation || mostlyGone(state)) return { ok: false, code: 'stale_ref' };
     const entry = state.refs.get(ref);
     const el = entry?.el.deref();
     if (!entry || !el || !el.isConnected) return { ok: false, code: 'element_not_found' };
     if (!request.origins.includes(pageOrigin(el.ownerDocument))) return { ok: false, code: 'origin_not_granted' };
-    // A landmark's ref only names what a snapshot is scoped to. It is refused before the
-    // fingerprint is compared: a landmark is printed with its label alone, so it has no name
-    // to compare, and whatever the page made of it since, it takes no input.
-    if (entry.container) return { ok: false, code: 'element_not_interactable' };
-    const now = fingerprint(el, clip(nameOf(el), TEXT_LINE_MAX));
-    const seen = entry.seen;
-    if (now.role !== seen.role || now.name !== seen.name || now.sensitive !== seen.sensitive || now.editable !== seen.editable || now.frameOrigin !== seen.frameOrigin) {
-      return { ok: false, code: 'stale_ref', refOnly: true };
-    }
-    for (let node: Element | null = el; node; node = node.parentElement) {
-      if (!isVisible(node)) return { ok: false, code: 'element_not_interactable' };
-    }
-    if (!hasArea(el) || isDisabled(el)) return { ok: false, code: 'element_not_interactable' };
+    // Refused before the fingerprint is compared: whatever the page made of a landmark since, it takes no input.
+    if (entry.container && need !== 'read') return { ok: false, code: 'element_not_interactable' };
+    if (!sameAsShown(entry, el)) return { ok: false, code: 'stale_ref', refOnly: true };
+    if (!shown(el)) return { ok: false, code: 'element_not_visible' };
+    if (need === 'act' && isDisabled(el)) return { ok: false, code: 'element_disabled' };
     return { ok: true, el };
   }
 
-  /** Scrolls the element into view and checks that a click at its centre would land on it. */
-  function reachable(el: Element): { x: number; y: number } | null {
+  /**
+   * Where a ref of this generation stands now, for a wait. An element that is gone, left the
+   * grant or is no longer what the snapshot showed counts as gone: the ref no longer names it.
+   */
+  function presence(ref: string, generation: number): RefPresence {
+    const state = currentState();
+    const entry = state && state.generation === generation ? state.refs.get(ref) : undefined;
+    if (!entry) return 'stale';
+    const el = entry.el.deref();
+    if (!el || !el.isConnected || !request.origins.includes(pageOrigin(el.ownerDocument)) || !sameAsShown(entry, el)) return 'gone';
+    return shown(el) ? 'visible' : 'hidden';
+  }
+
+  /** Scrolls the element into view and checks that a click at its centre would land on it, or says what is in the way. */
+  function reachable(el: Element): Reach {
     el.scrollIntoView({ block: 'center', inline: 'center' });
     const rect = el.getBoundingClientRect();
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
     const hit = el.ownerDocument.elementFromPoint(x, y);
-    if (!hit) return null;
-    if (hit === el || el.contains(hit)) return { x, y };
+    // Nothing is at its centre: it lies outside what the window shows, even after scrolling.
+    if (!hit) return { ok: false, code: 'element_not_visible' };
+    if (hit === el || el.contains(hit)) return { ok: true, x, y };
     // A label wrapping or naming the control receives the click on its behalf.
     const labels = (el as HTMLInputElement).labels;
-    if (labels && [...labels].some((label) => label === hit || label.contains(hit))) return { x, y };
-    return null;
+    if (labels && [...labels].some((label) => label === hit || label.contains(hit))) return { ok: true, x, y };
+    return blocked(kit, el, hit);
   }
 
   function pointer(el: Element, x: number, y: number) {
@@ -647,9 +739,10 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
     el.dispatchEvent(new view.MouseEvent('mouseup', init));
   }
 
-  function key(target: Element, name: string, type: 'keydown' | 'keyup'): boolean {
+  function key(target: Element, name: string, type: 'keydown' | 'keyup', modifiers: readonly PressModifier[] = []): boolean {
     const view = target.ownerDocument.defaultView ?? window;
-    return target.dispatchEvent(new view.KeyboardEvent(type, { key: name, code: name, bubbles: true, cancelable: true, composed: true }));
+    const init = { key: name, code: name === 'a' ? 'KeyA' : name, bubbles: true, cancelable: true, composed: true, shiftKey: modifiers.includes('Shift'), ctrlKey: modifiers.includes('Control'), metaKey: modifiers.includes('Meta') };
+    return target.dispatchEvent(new view.KeyboardEvent(type, init));
   }
 
   const isFrameOwner = (el: Element) => tagOf(el) === 'IFRAME' || tagOf(el) === 'FRAME';
@@ -741,9 +834,9 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
   }
 
   /** Presses the element where a pointer at its centre lands on it. Marks `acted` before the first event. */
-  function press(el: Element): PageResponse | null {
+  function press(el: Element): PageFailure | null {
     const point = reachable(el);
-    if (!point) return { ok: false, code: 'element_not_interactable' };
+    if (!point.ok) return point;
     // The outline goes up first and stays a moment after the click, so the person sees what was pressed.
     outline(el, OUTLINE_MS);
     acted = true;
@@ -845,10 +938,32 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
     return { kind: 'target', found, visible, enabled: !isDisabled(el), checked, expanded };
   }
 
+  /** What the primitives in the page-*.ts modules use of this call: its grant, its refs and its rules. */
+  const kit: PageKit = {
+    origins: request.origins,
+    roleOf,
+    nameOf,
+    isVisible,
+    isShown: shown,
+    isDisabled,
+    isEditable,
+    skipped: (el) => SKIP_TAGS.has(el.tagName) || SKIP_TAGS.has(tagOf(el)),
+    pageOrigin,
+    resolve,
+    presence,
+    reachable,
+    outline: (el) => outline(el, OUTLINE_MS),
+    acting: () => {
+      acted = true;
+    },
+    acted: () => acted,
+    click: press,
+  };
+
   try {
     if (!topGranted()) return request.op === 'locatorOf' ? { ok: false, op: 'locatorOf', skipped: 'not_control' } : { ok: false, code: 'origin_not_granted' };
     // Focus this step moves into a same-site frame is the agent's, not the person taking the tab back.
-    if (request.op === 'click' || request.op === 'clickOrDescribe' || request.op === 'type' || request.op === 'press') markAgentInput();
+    if (['click', 'clickOrDescribe', 'type', 'press', 'select', 'hover'].includes(request.op)) markAgentInput();
     switch (request.op) {
       case 'locateControl':
         return locateStep(request.generation, request.locator);
@@ -902,7 +1017,9 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
         if (!found.ok) return found;
         const el = found.el;
         if (isSensitive(el)) return { ok: false, code: 'sensitive_field' };
-        if (!isEditable(el) || !reachable(el)) return { ok: false, code: 'element_not_interactable' };
+        if (!isEditable(el)) return { ok: false, code: 'element_not_interactable' };
+        const reach = reachable(el);
+        if (!reach.ok) return reach;
         (el as HTMLElement).focus({ preventScroll: true });
         acted = true;
         const tag = tagOf(el);
@@ -938,42 +1055,52 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
         // Keys never go into a frame (this script cannot see what has focus there) or a secret field.
         if (isFrameOwner(target)) return { ok: false, code: 'origin_not_granted' };
         if (isSensitive(target)) return { ok: false, code: 'sensitive_field' };
+        const modifiers = request.modifiers ?? [];
+        // The schema already refused anything else; this holds even against a request built another way.
+        if (!isAllowedKeyPress(request.key, modifiers)) return { ok: false, code: 'internal' };
+        // Select all only makes sense, and is only allowed, in a field the agent may type into.
+        if (isSelectAll(request.key, modifiers) && !isEditable(target)) return { ok: false, code: 'element_not_interactable' };
         acted = true;
-        const proceed = key(target, request.key, 'keydown');
+        const proceed = key(target, request.key, 'keydown', modifiers);
         // Synthetic key events have no default action, so the harmless ones are applied here. Enter and
         // Escape are only dispatched: activating a focused control could skip the high-risk confirmation.
-        if (proceed) {
+        if (proceed && modifiers.length > 0) {
+          comboDefault(target, request.key, modifiers, focusables(doc));
+        } else if (proceed) {
+          const plain = request.key as PressKey;
           const editing = isEditable(target);
           const page = window.innerHeight * 0.9;
-          if (request.key === 'Tab') {
+          if (plain === 'Tab') {
             const list = focusables(doc);
             const next = list[(list.indexOf(target as HTMLElement) + 1) % Math.max(1, list.length)];
             next?.focus();
-          } else if (request.key === 'Backspace' && editing && (tagOf(target) === 'INPUT' || tagOf(target) === 'TEXTAREA')) {
+          } else if (plain === 'Backspace' && editing && (tagOf(target) === 'INPUT' || tagOf(target) === 'TEXTAREA')) {
             if (!isSensitive(target)) setValue(target, (target as HTMLInputElement).value.slice(0, -1));
-          } else if (request.key === 'Backspace' && editing) {
+          } else if (plain === 'Backspace' && editing) {
             // Rich editors (contenteditable) delete through their own input handling.
             if (typeof target.ownerDocument.execCommand === 'function') target.ownerDocument.execCommand('delete');
           } else if (!editing) {
             const delta: Partial<Record<PressKey, number>> = { PageDown: page, PageUp: -page, ArrowDown: 40, ArrowUp: -40, ArrowRight: 0, ArrowLeft: 0 };
-            if (request.key === 'Home') window.scrollTo({ top: 0 });
-            else if (request.key === 'End') window.scrollTo({ top: doc.documentElement.scrollHeight });
-            else if (delta[request.key]) window.scrollBy({ top: delta[request.key] });
+            if (plain === 'Home') window.scrollTo({ top: 0 });
+            else if (plain === 'End') window.scrollTo({ top: doc.documentElement.scrollHeight });
+            else if (delta[plain]) window.scrollBy({ top: delta[plain] });
           }
         }
-        key(target, request.key, 'keyup');
+        key(target, request.key, 'keyup', modifiers);
         return { ok: true, op: 'press' };
       }
-      case 'scroll': {
-        const distance = window.innerHeight * (request.amount === 'half' ? 0.5 : 0.9);
-        window.scrollBy({ top: request.direction === 'down' ? distance : -distance });
-        return { ok: true, op: 'scroll' };
-      }
-      case 'findText': {
-        const body = document.body;
-        const text = body ? ((body as HTMLElement).innerText ?? body.textContent ?? '') : '';
-        return { ok: true, op: 'findText', found: text.includes(request.text) };
-      }
+      case 'scroll':
+        return scrollElement(kit, request);
+      case 'hover':
+        return hover(kit, request);
+      case 'select':
+        return selectOption(kit, request);
+      case 'extract':
+        return extract(kit, request);
+      case 'waitFor':
+        return waitFor(kit, request);
+      case 'waitCancel':
+        return waitCancel(request);
       case 'qgpObserve':
         return {
           ok: true,

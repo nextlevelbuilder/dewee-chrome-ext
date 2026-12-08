@@ -16,7 +16,8 @@
     "navigate": ["return_snapshot"],
     "click": ["return_snapshot"],
     "type": ["return_snapshot"],
-    "press": ["return_snapshot"]
+    "press": ["return_snapshot"],
+    "select": ["return_snapshot"]
   },
   "result_fields": {
     "snapshot": ["mode", "delta_fallback"],
@@ -24,10 +25,13 @@
     "navigate": ["generation", "snapshot_text", "snapshot_mode", "delta_fallback", "webmcp_available"],
     "click": ["generation", "snapshot_text", "snapshot_mode", "delta_fallback"],
     "type": ["generation", "snapshot_text", "snapshot_mode", "delta_fallback"],
-    "press": ["url", "title", "generation", "snapshot_text", "snapshot_mode", "delta_fallback"]
+    "press": ["url", "title", "generation", "snapshot_text", "snapshot_mode", "delta_fallback"],
+    "select": ["generation", "snapshot_text", "snapshot_mode", "delta_fallback"],
+    "extract": ["generation"]
   },
   "limits": { "snapshot_text_max_chars": 60000, "inline_snapshot_chars": 20000, "hint_max_chars": 60, "delta_max_share": 0.7 },
-  "unchanged_from_v1": ["error_codes", "actions", "press_keys", "grant_capabilities", "device_capabilities"],
+  "unchanged_from_v1": ["grant_capabilities", "device_capabilities"],
+  "changed_in_action_primitives": ["error_codes", "actions", "press_keys"],
   "examples": {
     "commands": [
       { "action": "snapshot", "params": { "tab": "t1", "mode": "interactive" } },

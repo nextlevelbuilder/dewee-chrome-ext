@@ -9,6 +9,8 @@
 import { MAX_SCREENSHOT_BYTES, type DriverRequest, type DriverResponse, type ScreenshotGeometry } from './adapters/page-driver';
 import { approvalPreview, type ApprovalBroker, type ApprovalRequest } from './approvals';
 import type { BrowserApi } from './chrome-api';
+import { isSelectAll } from './keys';
+import { EXTRACT_DEFAULT_CHARS } from './limits';
 import { actionTarget } from './indicator/indicator-text';
 import type { Box } from './indicator/overlay-view';
 import { isHighRiskName, isRestrictedUrl, LocalGuard, urlOrigin, type ControlState, type GuardResult } from './policy';
@@ -17,17 +19,22 @@ import {
   SNAPSHOT_DEFAULT_CHARS,
   usesRelayV2,
   usesVisual,
+  wireErrorCode,
   VISUAL_MAX_MASKS,
   VISUAL_NAME_MAX,
   VISUAL_REFUSALS,
+  WAIT_MAX_MS,
+  type ActionParams,
   type ActionResult,
   type BrowserCommand,
   type BrowserErrorCode,
   type Capture,
+  type ErrorDetails,
   type Grant,
   type ReturnSnapshotMode,
   type SnapshotMode,
   type VisualRefusal,
+  type WaitUntil,
 } from './protocol';
 import { runRecipe, type ShownStep } from './recipes/recipe-runner';
 import type { OwnedTab, TabRegistry } from './tabs';
@@ -40,6 +47,8 @@ export class CommandError extends Error {
   constructor(
     readonly code: BrowserErrorCode,
     message: string = code,
+    /** Contract 2 error details: enumerated values only (see `errorDetailsSchema`). */
+    readonly details?: ErrorDetails,
   ) {
     super(message);
     this.name = 'CommandError';
@@ -124,7 +133,23 @@ const NAVIGATION_GRACE_MS = 100;
 const SETTLE_GRACE_MS = 60;
 /** While a page loads, the tab is read again this often in case a status event was missed. */
 const LOAD_RECHECK_MS = 500;
-const WAIT_TEXT_MS = 10_000;
+/** After a page wait was cut short by a navigation, how long before it is set up again in the new document. */
+const WAIT_REARM_MS = 250;
+/** How often the tab's address is read while waiting for it to contain something. */
+const WAIT_URL_POLL_MS = 200;
+/** Longest one stretch of waiting inside the page before the grant, Pause/Stop and the tab are checked again. */
+const WAIT_SLICE_MS = 2_000;
+/** How many times one `select` may ask the person: to open a closed dropdown, then for the option found in it. */
+const SELECT_MAX_ASKS = 2;
+
+const WAIT_TIMEOUT_MESSAGE: Record<WaitUntil, string> = {
+  text: 'The text did not appear in time',
+  text_gone: 'The text did not go away in time',
+  ref_visible: 'The element did not become visible in time',
+  ref_gone: 'The element did not go away in time',
+  url_contains: 'The address did not change to that in time',
+  dom_idle: 'The page did not stop changing in time',
+};
 /** Watch mode: the outline outlasts the pause before the action by this much, so it is still there when the action lands. */
 const PREVIEW_OUTLINE_EXTRA_MS = 400;
 
@@ -148,7 +173,7 @@ function ensure(result: GuardResult): asserts result is { ok: true; tab?: OwnedT
 }
 
 function pageError(response: DriverResponse): never {
-  throw new CommandError(response.ok ? 'internal' : response.code, response.ok ? undefined : response.message);
+  throw new CommandError(response.ok ? 'internal' : response.code, response.ok ? undefined : response.message, response.ok ? undefined : response.details);
 }
 
 /** What an action adds to its result when it was asked to bring a snapshot back. */
@@ -461,7 +486,12 @@ export class Executor {
         const focused = await this.page(tab.tabId, { op: 'focused', origins }, signal);
         if (focused.op !== 'describe') pageError(focused);
         if (focused.sensitive) throw new CommandError('sensitive_field', 'Keys are not sent to password or payment fields');
-        if (command.params.key === 'Enter') {
+        const { key } = command.params;
+        const modifiers = command.params.modifiers ?? [];
+        // Select all is for a field the agent may type into, nothing else (not the whole page).
+        if (isSelectAll(key, modifiers) && !focused.editable) throw new CommandError('element_not_interactable', 'Select all needs a text field under focus');
+        // With Shift too: a chat box may send on any Enter.
+        if (key === 'Enter') {
           // Enter submits forms and sends messages in chat boxes: the same confirmation as `type` with submit.
           await this.approve(command, tab, signal, { action: 'press', target: focused.name, submit: true });
           const again = await this.page(tab.tabId, { op: 'focused', origins }, signal);
@@ -470,28 +500,130 @@ export class Executor {
         }
         this.recheck(command, signal);
         context.sideEffect = true;
-        await this.page(tab.tabId, { op: 'press', origins, key: command.params.key }, signal);
+        await this.page(tab.tabId, { op: 'press', origins, key, ...(modifiers.length > 0 ? { modifiers } : {}) }, signal);
         return this.inline(command, grant, tab, signal, { tab: tab.handle });
       }
       case 'scroll': {
-        await this.page(tab.tabId, { op: 'scroll', origins, direction: command.params.direction, amount: command.params.amount ?? 'page' }, signal);
+        const { ref, generation, direction } = command.params;
+        const amount = command.params.amount ?? 'page';
+        if (ref === undefined || generation === undefined) {
+          await this.page(tab.tabId, { op: 'scroll', origins, direction, amount }, signal);
+          return { tab: tab.handle };
+        }
+        if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
+        await this.page(tab.tabId, { op: 'scroll', origins, direction, amount, ref, generation }, signal);
         return { tab: tab.handle };
+      }
+      case 'hover': {
+        const { ref, generation } = command.params;
+        if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
+        await this.watch(tab, grant);
+        await this.preview(tab, activity, origins, generation, ref, signal);
+        await this.beforeEffect(command, grant, tab, signal, generation);
+        // The page's hover handlers run: a menu may open, a request may go out.
+        context.sideEffect = true;
+        await this.page(tab.tabId, { op: 'hover', origins, generation, ref }, signal);
+        return { tab: tab.handle };
+      }
+      case 'select': {
+        const { ref, generation, value, label } = command.params;
+        if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
+        await this.watch(tab, grant);
+        const described = await this.page(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
+        if (described.op !== 'describe') pageError(described);
+        if (described.sensitive) throw new CommandError('sensitive_field', 'Choosing in password or payment fields is not allowed');
+        const wanted = label ?? value ?? '';
+        // The field's name and the agent's own words can call for a confirmation here; the option's
+        // real label is the adapter's to judge, since a `value` says nothing about what it does.
+        const confirm = isHighRiskName(described.name) || isHighRiskName(wanted);
+        await this.preview(tab, activity, origins, generation, ref, signal, described);
+        const load = this.loadWatch(tab.tabId);
+        let done: Extract<DriverResponse, { ok: true }>;
+        let approved: string | undefined;
+        let opened = false;
+        try {
+          for (let asked = 0; ; asked += 1) {
+            await this.beforeEffect(command, grant, tab, signal, generation);
+            context.sideEffect = true;
+            done = await this.page(
+              tab.tabId,
+              { op: 'select', origins, generation, ref, ...(value !== undefined ? { value } : { label }), ...(confirm ? { confirm } : {}), ...(approved !== undefined ? { approved } : {}) },
+              signal,
+            );
+            if (done.op !== 'select' || !('needApproval' in done)) break;
+            // Nothing was chosen. Unless the dropdown had to be opened to find the option, nothing happened at all.
+            opened ||= done.opened === true;
+            context.sideEffect = opened;
+            // One confirmation to open a closed dropdown, one for the option found in it: a third
+            // means the option keeps changing under the person.
+            if (asked >= SELECT_MAX_ASKS) throw new CommandError('stale_ref', 'The option changed while waiting for approval');
+            // The person reads the label the option really carries; before a closed dropdown is opened, only the agent's words are known.
+            const shown = done.label ?? wanted;
+            await this.approve(command, tab, signal, { action: 'select', target: described.name, submit: false, preview: approvalPreview(shown) }, context);
+            // The page may have changed while the person decided: act only on the element they approved.
+            // The adapter then chooses the option only if its label is still the one they accepted.
+            const again = await this.page(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
+            if (again.op !== 'describe' || !sameTarget(described, again)) throw new CommandError('stale_ref', 'The element changed while waiting for approval');
+            approved = shown;
+          }
+          // A choice can navigate (a jump menu, a form that submits on change).
+          await this.waitForLoad(load, tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), SETTLE_GRACE_MS);
+        } finally {
+          load.stop();
+        }
+        const page = await this.landed(tab, grant);
+        return this.inline(command, grant, tab, signal, done.op === 'select' && !('needApproval' in done) ? { ...page, value: done.value } : page);
+      }
+      case 'extract': {
+        const { ref, generation, kind, attr } = command.params;
+        if (generation !== tab.generation) throw new CommandError('stale_ref', 'The page changed since that snapshot');
+        const maxChars = command.params.max_chars ?? EXTRACT_DEFAULT_CHARS;
+        const read = await this.page(tab.tabId, { op: 'extract', origins, generation, ref, kind, ...(attr !== undefined ? { attr } : {}), maxChars }, signal);
+        if (read.op !== 'extract') pageError(read);
+        // Like a snapshot: nothing read from a page outside the grant is returned.
+        ensure(await guard.checkUrl(read.url, grant));
+        return {
+          tab: tab.handle,
+          url: read.url,
+          title: read.title,
+          generation: tab.generation,
+          kind: read.kind,
+          ...(read.text !== undefined ? { text: read.text } : {}),
+          ...(read.rows !== undefined ? { rows: read.rows } : {}),
+          ...(read.links !== undefined ? { links: read.links } : {}),
+          ...(read.value !== undefined ? { value: read.value } : {}),
+          truncated: read.truncated,
+        };
+      }
+      case 'history': {
+        this.recheck(command, signal);
+        context.sideEffect = true;
+        // Listening starts before the navigation, so its `loading` is not missed.
+        const load = this.loadWatch(tab.tabId);
+        try {
+          const moved = await api.history(tab.tabId, command.params.op).catch(() => false);
+          if (!moved) {
+            // Chrome refused before anything changed: the tab is gone, or there is no page that way.
+            context.sideEffect = false;
+            await this.tabInfo(tab.tabId);
+            throw new CommandError('invalid_params', 'There is no page to go to in that direction');
+          }
+          tabs.bump(tab.tabId);
+          this.deps.onTabsChanged();
+          await this.waitForLoad(load, tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), NAVIGATION_GRACE_MS);
+        } finally {
+          load.stop();
+        }
+        // The page it went to must be in the grant, or nothing about it is returned.
+        return this.landed(tab, grant);
       }
       case 'wait': {
         if ('ms' in command.params) {
           await this.sleep(command.params.ms, signal);
           return { tab: tab.handle };
         }
-        const until = this.now() + this.remaining(command, WAIT_TEXT_MS);
-        for (;;) {
-          const found = await this.page(tab.tabId, { op: 'findText', origins, text: command.params.text }, signal);
-          if (found.op === 'findText' && found.found) return { tab: tab.handle };
-          if (this.now() >= until) throw new CommandError('timeout', 'The text did not appear in time');
-          await this.sleep(250, signal);
-          // The grant can expire or be revoked, or Pause pressed, while waiting.
-          this.recheck(command, signal);
-          ensure(await guard.checkTab(tab.handle, grant, true));
-        }
+        await this.waitUntil(command, command.params, grant, tab, signal);
+        return { tab: tab.handle };
       }
       case 'close': {
         this.recheck(command, signal);
@@ -621,7 +753,8 @@ export class Executor {
             page: () => this.landed(tab, grant),
             generation: () => tab.generation,
             fail: (code, message) => new CommandError(code, message),
-            codeOf: (error) => (error instanceof CommandError ? error.code : 'internal'),
+            // Step reports carry the code: a contract 1 Gateway is never sent one it does not know.
+            codeOf: (error) => (error instanceof CommandError ? wireErrorCode(error.code, this.deps.relayContract?.() ?? 1) : 'internal'),
             now: this.now,
             sleep: this.sleep,
           },
@@ -629,6 +762,84 @@ export class Executor {
           context,
         );
       }
+    }
+  }
+
+  /**
+   * Waits for a condition of the page. The page script waits inside the document (see page-wait.ts)
+   * and answers when the condition holds; a navigation ends that document, so the wait is set up
+   * again in the next one, after the grant, Pause/Stop and the page now shown were checked again.
+   * The tab's address is read here, not in the page.
+   */
+  private async waitUntil(command: BrowserCommand, params: Exclude<ActionParams['wait'], { ms: number }>, grant: Grant, tab: OwnedTab, signal: AbortSignal): Promise<void> {
+    const { api, guard } = this.deps;
+    const origins = grant.origins;
+    const until: WaitUntil = 'until' in params ? params.until : 'text';
+    const budget = this.remaining(command, WAIT_MAX_MS);
+    const started = this.now();
+    // Time the page and the sleeps were asked to take counts too, so the wait ends even if the clock stands still.
+    let asked = 0;
+    const leftNow = () => budget - Math.max(this.now() - started, asked);
+    const timedOut = () => new CommandError('timeout', WAIT_TIMEOUT_MESSAGE[until]);
+    const id = command.command_id;
+    // Cancel, Pause, revoke and the deadline end the wait in the page too.
+    const cancel = () => void api.run(tab.tabId, { op: 'waitCancel', origins, id }).catch(() => undefined);
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      for (;;) {
+        const left = leftNow();
+        if ('ref' in params && params.generation !== tab.generation) {
+          // The document the ref came from is gone, and the element with it.
+          if (until === 'ref_gone') return;
+          throw new CommandError('stale_ref', 'The page changed since that snapshot');
+        }
+        if (until === 'url_contains' && 'text' in params) {
+          const info = await this.tabInfo(tab.tabId);
+          ensure(await guard.checkUrl(info.url, grant));
+          if ((info.url ?? '').includes(params.text)) return;
+          if (left <= 0) throw timedOut();
+          asked += Math.min(WAIT_URL_POLL_MS, left);
+          await this.sleep(Math.min(WAIT_URL_POLL_MS, left), signal);
+        } else {
+          const slice = Math.max(0, Math.min(left, WAIT_SLICE_MS));
+          const response = await api.run(
+            tab.tabId,
+            {
+              op: 'waitFor',
+              origins,
+              id,
+              until: until as Exclude<WaitUntil, 'url_contains'>,
+              ...('text' in params ? { text: params.text } : {}),
+              ...('ref' in params ? { ref: params.ref, generation: params.generation } : {}),
+              timeoutMs: slice,
+            },
+            signal,
+          );
+          if (signal.aborted) throw new CommandError('cancelled');
+          if (response.ok) {
+            // Nothing is said about the page, not even that the condition holds, once the grant is
+            // gone, Pause was pressed or the tab left the grant.
+            this.recheck(command, signal);
+            ensure(await guard.checkTab(tab.handle, grant, true));
+            if (response.op === 'waitFor' && response.met) return;
+            // The page waits a whole slice before it says the condition does not hold.
+            asked += Math.max(slice, 1);
+            if (leftNow() <= 0) throw timedOut();
+            continue;
+          }
+          // Refused for a reason that waiting does not change.
+          if (response.code !== 'internal' && response.code !== 'origin_not_granted') pageError(response);
+          // The document went away under the wait (a navigation): look again in the next one.
+          if (left <= 0) throw timedOut();
+          asked += Math.min(WAIT_REARM_MS, left);
+          await this.sleep(Math.min(WAIT_REARM_MS, left), signal);
+        }
+        // The grant can expire or be revoked, or Pause pressed, while waiting; the page may have left the grant.
+        this.recheck(command, signal);
+        ensure(await guard.checkTab(tab.handle, grant, true));
+      }
+    } finally {
+      signal.removeEventListener('abort', cancel);
     }
   }
 

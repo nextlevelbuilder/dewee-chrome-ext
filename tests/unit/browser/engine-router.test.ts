@@ -19,6 +19,7 @@ function setup(options: { prefs?: DebuggerPrefs; attach?: DriverErrorCode | null
     removeTab: async () => undefined,
     getTab: async () => null,
     hasHostPermission: async () => true,
+    history: vi.fn(async () => true),
     run: async (_tabId, request) => answer('standard', request),
   };
   let attach: DriverErrorCode | null = options.attach ?? null;
@@ -69,10 +70,47 @@ describe('EngineRouter', () => {
     const t = setup();
     await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
     await t.router.run(1, { op: 'click', origins, generation: 1, ref: 'e1' });
-    // Scrolling and waiting stay with the page script.
+    // Scrolling the window and waiting for text or a quiet page stay with the page script.
     await t.router.run(1, { op: 'scroll', origins, direction: 'down', amount: 'page' });
-    await t.router.run(1, { op: 'findText', origins, text: 'x' });
-    expect(t.log).toEqual(['cdp:snapshot', 'cdp:click', 'standard:scroll', 'standard:findText']);
+    await t.router.run(1, { op: 'waitFor', origins, id: 'w1', until: 'text', text: 'x', timeoutMs: 100 });
+    await t.router.run(1, { op: 'waitFor', origins, id: 'w2', until: 'dom_idle', timeoutMs: 100 });
+    await t.router.run(1, { op: 'waitCancel', origins, id: 'w1' });
+    expect(t.log).toEqual(['cdp:snapshot', 'cdp:click', 'standard:scroll', 'standard:waitFor', 'standard:waitFor', 'standard:waitCancel']);
+  });
+
+  it('sends hover, select, extract and a scroll or wait that names a ref to the engine of that ref', async () => {
+    const refRequests = (): DriverRequest[] => [
+      { op: 'hover', origins, generation: 1, ref: 'e1' },
+      { op: 'select', origins, generation: 1, ref: 'e1', label: 'Viet Nam' },
+      { op: 'extract', origins, generation: 1, ref: 'e1', kind: 'text', maxChars: 100 },
+      { op: 'scroll', origins, direction: 'down', amount: 'page', ref: 'e1', generation: 1 },
+      { op: 'waitFor', origins, id: 'w1', until: 'ref_visible', ref: 'e1', generation: 1, timeoutMs: 100 },
+    ];
+    const advanced = setup();
+    await advanced.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    for (const request of refRequests()) await advanced.router.run(1, request);
+    expect(advanced.log).toEqual(['cdp:snapshot', 'cdp:hover', 'cdp:select', 'cdp:extract', 'cdp:scroll', 'cdp:waitFor']);
+
+    const standard = setup({ prefs: { enabled: false, fallback: true } });
+    await standard.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    for (const request of refRequests()) await standard.router.run(1, request);
+    expect(standard.log).toEqual(['standard:snapshot', 'standard:hover', 'standard:select', 'standard:extract', 'standard:scroll', 'standard:waitFor']);
+  });
+
+  it('makes debugger refs stale for the new ref actions once the debugger is turned off', async () => {
+    const t = setup();
+    await t.router.run(1, { op: 'snapshot', origins, generation: 1, maxChars: 100 });
+    t.setPrefs({ enabled: false, fallback: true });
+    await expect(t.router.run(1, { op: 'hover', origins, generation: 1, ref: 'e1' })).resolves.toEqual({ ok: false, code: 'stale_ref' });
+    await expect(t.router.run(1, { op: 'extract', origins, generation: 1, ref: 'e1', kind: 'links', maxChars: 100 })).resolves.toEqual({ ok: false, code: 'stale_ref' });
+    await expect(t.router.run(1, { op: 'scroll', origins, direction: 'into_view', amount: 'page', ref: 'e1', generation: 1 })).resolves.toEqual({ ok: false, code: 'stale_ref' });
+    expect(t.log).toEqual(['cdp:snapshot']);
+  });
+
+  it('moves through history with Chrome, whichever engine is on', async () => {
+    const t = setup();
+    await expect(t.router.history(1, 'back')).resolves.toBe(true);
+    expect(t.standard.history).toHaveBeenCalledWith(1, 'back');
   });
 
   it('makes refs stale when the engine changes within a generation', async () => {

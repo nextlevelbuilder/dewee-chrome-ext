@@ -1,9 +1,10 @@
 import { ApprovalBroker } from '@/browser/approvals';
 import type { BrowserApi, TabInfo } from '@/browser/chrome-api';
-import { Executor, type ExecutionContext, type IndicatorHooks } from '@/browser/executor';
+import { CommandError, Executor, type ExecutionContext, type IndicatorHooks } from '@/browser/executor';
 import { isHighRiskTarget, LocalGuard, type ControlState } from '@/browser/policy';
+import { choiceNeedsApproval } from '@/browser/risk';
 import type { DriverRequest, DriverResponse, ScreenshotGeometry } from '@/browser/adapters/page-driver';
-import { actionParamsSchemas, actionResultSchemas, type BrowserCommand, type Grant } from '@/browser/protocol';
+import { actionParamsSchemas, actionResultSchemas, type BrowserCommand, type Grant, type HistoryOp } from '@/browser/protocol';
 import { TabRegistry } from '@/browser/tabs';
 import { CaptureStore } from '@/browser/visual/capture-store';
 import { CAPTURE_TTL_MS } from '@/browser/visual/geometry';
@@ -24,7 +25,24 @@ function pendingId(approvals: ApprovalBroker): string {
   return first.id;
 }
 
-function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean; visual?: boolean; recipes?: boolean; fence?: () => Promise<void>; indicator?: IndicatorHooks } = {}) {
+interface SetupOptions {
+  grant?: Grant;
+  page?: (request: DriverRequest) => DriverResponse | Promise<DriverResponse>;
+  redirect?: string;
+  screenshots?: boolean;
+  sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** The relay contract the Gateway agreed to; 1 when left out. */
+  relayContract?: number;
+  webmcp?: boolean;
+  visual?: boolean;
+  recipes?: boolean;
+  fence?: () => Promise<void>;
+  indicator?: IndicatorHooks;
+  /** What `chrome.tabs.goBack` and its siblings do: false when Chrome has no page that way. */
+  history?: (op: HistoryOp, tab: FakeTab) => boolean;
+}
+
+function setup(options: SetupOptions = {}) {
   const clock = { now: NOW };
   const captures = new CaptureStore();
   const browserTabs = new Map<number, FakeTab>();
@@ -34,6 +52,7 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
   let clicks = 0;
   const sleeps: number[] = [];
   const statusListeners = new Map<number, Set<(status: string) => void>>();
+  const historyCalls: HistoryOp[] = [];
   /** Tabs `open` created that were not navigated yet. */
   const opened = new Set<number>();
   /** Fence and navigation calls, in the order they happened. */
@@ -45,12 +64,14 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     }),
     settle: vi.fn(() => void events.push('settle')),
   };
-  const answer = (request: DriverRequest): DriverResponse => {
+  const answer = (request: DriverRequest): DriverResponse | Promise<DriverResponse> => {
     if (options.page) return options.page(request);
     if (request.op === 'describe') return { ok: true, op: 'describe', role: 'button', name: 'Next', sensitive: false, editable: false } as const;
     if (request.op === 'focused') return { ok: true, op: 'describe', role: 'textbox', name: 'Message', sensitive: false, editable: true } as const;
     if (request.op === 'snapshot') return { ok: true, op: 'snapshot', text: '[e1] button "Next"', url: `${ORIGIN}/`, title: 'Shop' } as const;
-    if (request.op === 'findText') return { ok: true, op: 'findText', found: true } as const;
+    if (request.op === 'waitFor') return { ok: true, op: 'waitFor', met: true } as const;
+    if (request.op === 'select') return { ok: true, op: 'select', value: 'Viet Nam' } as const;
+    if (request.op === 'extract') return { ok: true, op: 'extract', kind: request.kind, url: `${ORIGIN}/cart`, title: 'Cart', text: 'Order 1042', truncated: false } as const;
     if (request.op === 'screenshot') return { ok: true, op: 'screenshot', data: '/9j/AAAA' } as const;
     return { ok: true, op: request.op } as DriverResponse;
   };
@@ -78,17 +99,17 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     run: vi.fn(async (_tabId: number, request: DriverRequest): Promise<DriverResponse> => {
       pageCalls.push(request);
       if (request.op !== 'clickOrDescribe') {
-        const response = answer(request);
+        const response = await answer(request);
         if (request.op === 'click' && response.ok) clicks += 1;
         return response;
       }
       // As both adapters do it: the element is looked up, and pressed only when that needs no
       // confirmation. What it looks like and what a click does come from the test's `describe` and `click` answers.
-      const described = answer({ ...request, op: 'describe' });
+      const described = await answer({ ...request, op: 'describe' });
       if (!described.ok || described.op !== 'describe') return described;
       const { role, name, sensitive, editable } = described;
       if (isHighRiskTarget(role, name)) return { ok: true, op: 'clickOrDescribe', needApproval: true, role, name, sensitive, editable };
-      const clicked = answer({ ...request, op: 'click' });
+      const clicked = await answer({ ...request, op: 'click' });
       if (!clicked.ok) return clicked;
       clicks += 1;
       return { ok: true, op: 'clickOrDescribe', needApproval: false, role, name, sensitive, editable };
@@ -98,6 +119,11 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
       statusListeners.set(tabId, listeners.add(listener));
       return () => listeners.delete(listener);
     },
+    history: vi.fn(async (tabId: number, op: HistoryOp) => {
+      historyCalls.push(op);
+      const tab = browserTabs.get(tabId);
+      return tab ? (options.history?.(op, tab) ?? true) : false;
+    }),
     hasHostPermission: vi.fn(async (origin: string) => origin === ORIGIN),
   };
   const tabs = new TabRegistry();
@@ -166,6 +192,7 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     events,
     browserTabs,
     pageCalls,
+    historyCalls,
     clicks: () => clicks,
     sleeps,
     tabStatus,
@@ -356,10 +383,7 @@ describe('Executor: local policy', () => {
   it('allows one command per tab at a time', async () => {
     let release: (value: PageResponse) => void = () => undefined;
     const t = setup({
-      page: (request) => {
-        if (request.op === 'findText') return { ok: true, op: 'findText', found: true };
-        return { ok: true, op: request.op } as PageResponse;
-      },
+      page: (request) => ({ ok: true, op: request.op }) as PageResponse,
     });
     t.ownTab();
     t.api.run = vi.fn(() => new Promise<PageResponse>((resolve) => (release = resolve)));
@@ -809,31 +833,498 @@ describe('Executor: leaving the grant', () => {
 });
 
 describe('Executor: wait', () => {
-  /** A page where the text never appears; `onLookup` runs on each look. */
-  function neverFound(onLookup: (count: number) => void) {
+  type WaitFor = Extract<PageRequest, { op: 'waitFor' }>;
+  /** A page where the condition never holds; `onLookup` runs on each slice. */
+  function neverMet(onLookup: (count: number, request: WaitFor) => void = () => undefined) {
     let lookups = 0;
     return (request: PageRequest): PageResponse => {
-      if (request.op !== 'findText') return { ok: true, op: request.op } as PageResponse;
+      if (request.op !== 'waitFor') return { ok: true, op: request.op } as PageResponse;
       lookups += 1;
-      onLookup(lookups);
-      return { ok: true, op: 'findText', found: false };
+      onLookup(lookups, request);
+      return { ok: true, op: 'waitFor', met: false };
     };
   }
+  const waits = (calls: PageRequest[]) => calls.filter((call): call is WaitFor => call.op === 'waitFor');
 
-  it('stops waiting for text when Pause is pressed', async () => {
+  it('sleeps a fixed time without touching the page', async () => {
+    const t = setup({ relayContract: 2 });
+    t.ownTab();
+    await expect(t.run(command('wait', { tab: 't1', ms: 500 })).promise).resolves.toEqual({ tab: 't1' });
+    expect(t.sleeps).toEqual([500]);
+    expect(t.pageCalls).toEqual([]);
+  });
+
+  it('waits for text inside the page, in the contract 1 shape and the contract 2 one', async () => {
+    const t = setup({ relayContract: 2 });
+    t.ownTab();
+    await expect(t.run(command('wait', { tab: 't1', text: 'Order placed' })).promise).resolves.toEqual({ tab: 't1' });
+    await expect(t.run(command('wait', { tab: 't1', until: 'text_gone', text: 'Loading' })).promise).resolves.toEqual({ tab: 't1' });
+    expect(waits(t.pageCalls)).toMatchObject([
+      { until: 'text', text: 'Order placed' },
+      { until: 'text_gone', text: 'Loading' },
+    ]);
+    // The page waits; the worker does not poll.
+    expect(t.sleeps).toEqual([]);
+  });
+
+  it('asks the page in slices no longer than two seconds and reports a timeout when the time is up', async () => {
+    const t = setup({ relayContract: 2,  page: neverMet() });
+    t.ownTab();
+    await expect(t.run(command('wait', { tab: 't1', until: 'dom_idle' })).promise).rejects.toMatchObject({ code: 'timeout', message: 'The page did not stop changing in time' });
+    const slices = waits(t.pageCalls).map((call) => call.timeoutMs);
+    expect(slices.length).toBeGreaterThan(1);
+    for (const slice of slices) expect(slice).toBeLessThanOrEqual(2_000);
+    expect(slices.reduce((sum, slice) => sum + slice, 0)).toBe(10_000);
+  });
+
+  it('stops waiting when Pause is pressed, and says nothing about the page', async () => {
     let pause = () => undefined as unknown;
-    const t = setup({ page: neverFound((count) => count === 2 && pause()) });
+    const t = setup({ relayContract: 2,  page: neverMet((count) => count === 2 && pause()) });
     pause = () => t.setControl('paused');
     t.ownTab();
     await expect(t.run(command('wait', { tab: 't1', text: 'Order placed' })).promise).rejects.toMatchObject({ code: 'device_paused' });
+    expect(waits(t.pageCalls)).toHaveLength(2);
   });
 
-  it('stops waiting for text when the grant is revoked', async () => {
-    let revoke = () => undefined as unknown;
-    const t = setup({ page: neverFound((count) => count === 2 && revoke()) });
-    revoke = () => t.setGrant(undefined);
+  it('stops waiting when the grant is revoked, even if the page then says the condition holds', async () => {
+    const t = setup({ relayContract: 2, 
+      page: (request) => {
+        if (request.op !== 'waitFor') return { ok: true, op: request.op } as PageResponse;
+        t.setGrant(undefined);
+        return { ok: true, op: 'waitFor', met: true };
+      },
+    });
     t.ownTab();
-    await expect(t.run(command('wait', { tab: 't1', text: 'Order placed' })).promise).rejects.toMatchObject({ code: 'no_grant' });
+    await expect(t.run(command('wait', { tab: 't1', until: 'text', text: 'Order placed' })).promise).rejects.toMatchObject({ code: 'no_grant' });
+  });
+
+  it('does not report a condition met on a page that left the grant', async () => {
+    const t = setup({ relayContract: 2, 
+      page: (request) => {
+        if (request.op !== 'waitFor') return { ok: true, op: request.op } as PageResponse;
+        const tab = t.browserTabs.get(7);
+        if (tab) tab.url = 'https://elsewhere.example.test/';
+        return { ok: true, op: 'waitFor', met: true };
+      },
+    });
+    t.ownTab();
+    await expect(t.run(command('wait', { tab: 't1', until: 'text', text: 'Welcome' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+  });
+
+  it('sets the wait up again in the next document after a navigation', async () => {
+    let calls = 0;
+    const t = setup({ relayContract: 2, 
+      page: (request) => {
+        if (request.op !== 'waitFor') return { ok: true, op: request.op } as PageResponse;
+        calls += 1;
+        // The document went away under the first wait.
+        return calls === 1 ? { ok: false, code: 'internal' } : { ok: true, op: 'waitFor', met: true };
+      },
+    });
+    t.ownTab();
+    await expect(t.run(command('wait', { tab: 't1', until: 'text', text: 'Order placed' })).promise).resolves.toEqual({ tab: 't1' });
+    expect(calls).toBe(2);
+    expect(t.sleeps).toEqual([250]);
+  });
+
+  it('passes on a refusal that waiting does not change', async () => {
+    const t = setup({ relayContract: 2,  page: (request) => (request.op === 'waitFor' ? { ok: false, code: 'stale_ref' } : ({ ok: true, op: request.op } as PageResponse)) });
+    t.ownTab();
+    await expect(t.run(command('wait', { tab: 't1', until: 'ref_visible', ref: 'e3', generation: 1 })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+  });
+
+  it('treats a ref of an older page as gone, and refuses to wait for it to show', async () => {
+    const t = setup({ relayContract: 2 });
+    t.ownTab();
+    t.tabs.bump(7);
+    await expect(t.run(command('wait', { tab: 't1', until: 'ref_gone', ref: 'e3', generation: 1 })).promise).resolves.toEqual({ tab: 't1' });
+    await expect(t.run(command('wait', { tab: 't1', until: 'ref_visible', ref: 'e3', generation: 1 })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(t.pageCalls).toEqual([]);
+    await expect(t.run(command('wait', { tab: 't1', until: 'ref_visible', ref: 'e3', generation: 2 })).promise).resolves.toEqual({ tab: 't1' });
+    expect(waits(t.pageCalls)).toMatchObject([{ until: 'ref_visible', ref: 'e3', generation: 2 }]);
+  });
+
+  it('reads the address for url_contains from the tab, never from the page', async () => {
+    const t = setup({ relayContract: 2, 
+      sleep: async () => {
+        const tab = t.browserTabs.get(7);
+        if (tab) tab.url = `${ORIGIN}/checkout/done`;
+      },
+    });
+    t.ownTab();
+    await expect(t.run(command('wait', { tab: 't1', until: 'url_contains', text: '/checkout' })).promise).resolves.toEqual({ tab: 't1' });
+    expect(t.pageCalls).toEqual([]);
+    expect(t.sleeps).toEqual([200]);
+  });
+
+  it('refuses url_contains once the tab shows a site outside the grant, and times out when it never matches', async () => {
+    const left = setup({ relayContract: 2, 
+      sleep: async () => {
+        const tab = left.browserTabs.get(7);
+        if (tab) tab.url = 'https://elsewhere.example.test/checkout';
+      },
+    });
+    left.ownTab();
+    await expect(left.run(command('wait', { tab: 't1', until: 'url_contains', text: '/checkout' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+
+    const never = setup({ relayContract: 2 });
+    never.ownTab();
+    await expect(never.run(command('wait', { tab: 't1', until: 'url_contains', text: '/checkout' })).promise).rejects.toMatchObject({ code: 'timeout', message: "The address did not change to that in time" });
+  });
+
+  it('ends the wait in the page when the command is cancelled', async () => {
+    let release: (value: PageResponse) => void = () => undefined;
+    const t = setup({ relayContract: 2, 
+      page: (request) => (request.op === 'waitFor' ? new Promise<PageResponse>((resolve) => (release = resolve)) : ({ ok: true, op: request.op } as PageResponse)),
+    });
+    t.ownTab();
+    const controller = new AbortController();
+    const wait = t.run(command('wait', { tab: 't1', until: 'dom_idle' }), controller.signal);
+    await flush();
+    controller.abort(new CommandError('cancelled'));
+    await flush();
+    const cancelled = t.pageCalls.find((call) => call.op === 'waitCancel');
+    expect(cancelled).toMatchObject({ op: 'waitCancel', id: waits(t.pageCalls)[0]?.id });
+    release({ ok: false, code: 'cancelled' });
+    await expect(wait.promise).rejects.toMatchObject({ code: 'cancelled' });
+    expect(wait.context.sideEffect).toBe(false);
+  });
+});
+
+describe('Executor: contract 2 actions', () => {
+  /**
+   * A dropdown as an adapter answers for it: the option the request resolves to carries `option()`
+   * as its label, and is chosen only once the rule the adapters share lets it through. A `closed`
+   * one must be opened (a click) before its options are known.
+   */
+  const dropdown = (name: string, option: string | (() => string) = 'Viet Nam', closed = false) => {
+    let open = !closed;
+    return (request: PageRequest): PageResponse => {
+      if (request.op === 'describe') return { ok: true, op: 'describe', role: 'combobox', name, sensitive: false, editable: false };
+      if (request.op !== 'select') return { ok: true, op: request.op } as PageResponse;
+      const opened = !open;
+      if (opened && request.confirm === true && request.approved === undefined) return { ok: true, op: 'select', needApproval: true };
+      open = true;
+      const label = typeof option === 'string' ? option : option();
+      if (choiceNeedsApproval(label, label, request)) return { ok: true, op: 'select', needApproval: true, label, ...(opened ? { opened } : {}) };
+      return { ok: true, op: 'select', value: label };
+    };
+  };
+  const selects = (calls: PageRequest[]) => calls.filter((call): call is Extract<PageRequest, { op: 'select' }> => call.op === 'select');
+
+  it('hovers an element after the same checks as a click', async () => {
+    const t = setup({ relayContract: 2 });
+    t.ownTab();
+    const hover = t.run(command('hover', { tab: 't1', ref: 'e7', generation: 1 }));
+    await expect(hover.promise).resolves.toEqual({ tab: 't1' });
+    expect(hover.context.sideEffect).toBe(true);
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'hover']);
+    expect(t.pageCalls.at(-1)).toMatchObject({ op: 'hover', ref: 'e7', generation: 1, origins: [ORIGIN] });
+  });
+
+  it('refuses a hover on an older snapshot, while paused, and passes on what covers the element', async () => {
+    const t = setup({ relayContract: 2,  page: (request) => (request.op === 'hover' ? { ok: false, code: 'element_obscured', details: { obscured_by_role: 'dialog' } } : ({ ok: true, op: request.op } as PageResponse)) });
+    t.ownTab();
+    await expect(t.run(command('hover', { tab: 't1', ref: 'e7', generation: 1 })).promise).rejects.toMatchObject({ code: 'element_obscured', details: { obscured_by_role: 'dialog' } });
+    t.setControl('paused');
+    await expect(t.run(command('hover', { tab: 't1', ref: 'e7', generation: 1 })).promise).rejects.toMatchObject({ code: 'device_paused' });
+    t.setControl('active');
+    t.tabs.bump(7);
+    const before = t.pageCalls.length;
+    await expect(t.run(command('hover', { tab: 't1', ref: 'e7', generation: 1 })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(t.pageCalls).toHaveLength(before);
+  });
+
+  it('chooses an option and reports the page and the choice', async () => {
+    const t = setup({ relayContract: 2,  page: dropdown('Country') });
+    t.ownTab();
+    const select = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, label: 'Viet Nam' }));
+    await expect(select.promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', value: 'Viet Nam' });
+    expect(select.context.sideEffect).toBe(true);
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'describe', 'select']);
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'select', origins: [ORIGIN], generation: 1, ref: 'e4', label: 'Viet Nam' });
+    await t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, value: 'vn' })).promise;
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'select', origins: [ORIGIN], generation: 1, ref: 'e4', value: 'vn' });
+  });
+
+  it('never chooses in a sensitive field', async () => {
+    const t = setup({ relayContract: 2,  page: (request) => (request.op === 'describe' ? { ok: true, op: 'describe', role: 'combobox', name: 'Card type', sensitive: true, editable: false } : ({ ok: true, op: request.op } as PageResponse)) });
+    t.ownTab();
+    const select = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, label: 'Visa' }));
+    await expect(select.promise).rejects.toMatchObject({ code: 'sensitive_field' });
+    expect(select.context.sideEffect).toBe(false);
+    expect(opsOf(t.pageCalls)).not.toContain('select');
+  });
+
+  it.each([
+    ['a high-risk dropdown', 'Delete account', { label: 'Now' }, 'Now'],
+    ['a high-risk option named by its label', 'Action', { label: 'delete account' }, 'Delete account'],
+    ['a high-risk option named by its value', 'Action', { value: '2' }, 'Delete account'],
+    ['an option the agent named in high-risk words', 'Action', { value: 'delete' }, 'Archive'],
+  ])('asks the person before choosing %s, showing the label the option carries', async (_name, name, wanted, option) => {
+    const t = setup({ relayContract: 2,  page: dropdown(name, option) });
+    t.ownTab();
+    const denied = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, ...wanted }));
+    await expect(denied.promise).rejects.toMatchObject({ code: 'approval_denied' });
+    // The adapter was asked what the request resolves to, and never told that anyone approved it.
+    expect(selects(t.pageCalls).map((call) => call.approved)).toEqual([undefined]);
+    expect(denied.context.sideEffect).toBe(false);
+
+    t.approvals.panelOpened();
+    const run = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, ...wanted }));
+    await flush();
+    expect(t.approvals.pending).toMatchObject([{ action: 'select', target: name, submit: false, preview: option }]);
+    t.approvals.answer(pendingId(t.approvals), true);
+    await expect(run.promise).resolves.toMatchObject({ tab: 't1', value: option });
+    expect(opsOf(t.pageCalls).slice(-3)).toEqual(['select', 'describe', 'select']);
+    expect(t.pageCalls.at(-1)).toMatchObject({ op: 'select', ...wanted, approved: option });
+  });
+
+  it('asks before opening a closed high-risk dropdown, and again when the option found in it reads differently', async () => {
+    const t = setup({ relayContract: 2,  page: dropdown('Delete account', 'Everything, forever', true) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const run = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, value: 'all' }));
+    await flush();
+    // Nothing was opened yet: only the agent's own words are known.
+    expect(t.approvals.pending).toMatchObject([{ action: 'select', target: 'Delete account', preview: 'all' }]);
+    expect(run.context.sideEffect).toBe(false);
+    t.approvals.answer(pendingId(t.approvals), true);
+    await flush();
+    expect(t.approvals.pending).toMatchObject([{ action: 'select', target: 'Delete account', preview: 'Everything, forever' }]);
+    // The dropdown is open now: a refusal no longer means nothing happened.
+    expect(run.context.sideEffect).toBe(true);
+    t.approvals.answer(pendingId(t.approvals), true);
+    await expect(run.promise).resolves.toMatchObject({ value: 'Everything, forever' });
+    expect(selects(t.pageCalls).map((call) => call.approved)).toEqual([undefined, 'all', 'Everything, forever']);
+  });
+
+  it('asks once for a closed high-risk dropdown whose option reads exactly as the person was shown', async () => {
+    const t = setup({ relayContract: 2,  page: dropdown('Delete account', 'Now', true) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const run = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, label: 'Now' }));
+    await flush();
+    t.approvals.answer(pendingId(t.approvals), true);
+    await expect(run.promise).resolves.toMatchObject({ value: 'Now' });
+    expect(selects(t.pageCalls).map((call) => call.approved)).toEqual([undefined, 'Now']);
+  });
+
+  it('asks again with the new label when the option changed while the person decided, and gives up when it keeps changing', async () => {
+    const labels = ['Delete draft', 'Delete account', 'Delete everything'];
+    const t = setup({ relayContract: 2,  page: dropdown('Action', () => labels.shift() ?? 'Delete everything') });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const run = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, value: '2' }));
+    await flush();
+    expect(t.approvals.pending).toMatchObject([{ preview: 'Delete draft' }]);
+    t.approvals.answer(pendingId(t.approvals), true);
+    await flush();
+    // What the person accepted is not what the option reads now: they are shown the new label.
+    expect(t.approvals.pending).toMatchObject([{ preview: 'Delete account' }]);
+    t.approvals.answer(pendingId(t.approvals), true);
+    await expect(run.promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(run.context.sideEffect).toBe(false);
+    expect(selects(t.pageCalls).map((call) => call.approved)).toEqual([undefined, 'Delete draft', 'Delete account']);
+  });
+
+  it('refuses the choice when the dropdown changed while the person decided', async () => {
+    const names = ['Delete draft', 'Delete account'];
+    const asks = dropdown('Delete draft', 'Now');
+    const t = setup({ relayContract: 2,  page: (request) => (request.op === 'describe' ? describing(() => ({ role: 'combobox', name: names.shift() ?? 'Delete account' }))(request) : asks(request)) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const run = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, label: 'Now' }));
+    await flush();
+    t.approvals.answer(pendingId(t.approvals), true);
+    await expect(run.promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(selects(t.pageCalls).map((call) => call.approved)).toEqual([undefined]);
+  });
+
+  it('reports a choice that landed on another site as outside the grant', async () => {
+    const t = setup({ relayContract: 2, 
+      page: (request) => {
+        if (request.op === 'select') {
+          const tab = t.browserTabs.get(7);
+          if (tab) tab.url = 'https://elsewhere.example.test/';
+        }
+        return dropdown('Go to')(request);
+      },
+    });
+    t.ownTab();
+    const select = t.run(command('select', { tab: 't1', ref: 'e4', generation: 1, label: 'Partner site' }));
+    await expect(select.promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+    expect(select.context.sideEffect).toBe(true);
+  });
+
+  it('reads one element and returns it with the page it came from', async () => {
+    const t = setup({ relayContract: 2 });
+    t.ownTab();
+    const extract = t.run(command('extract', { tab: 't1', ref: 'e9', generation: 1, kind: 'text' }));
+    await expect(extract.promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', generation: 1, kind: 'text', text: 'Order 1042', truncated: false });
+    expect(extract.context.sideEffect).toBe(false);
+    expect(t.pageCalls).toEqual([{ op: 'extract', origins: [ORIGIN], generation: 1, ref: 'e9', kind: 'text', maxChars: 20_000 }]);
+    await t.run(command('extract', { tab: 't1', ref: 'e9', generation: 1, kind: 'attr', attr: 'href', max_chars: 500 })).promise;
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'extract', origins: [ORIGIN], generation: 1, ref: 'e9', kind: 'attr', attr: 'href', maxChars: 500 });
+  });
+
+  it('returns nothing read from a page outside the grant, and nothing for an older snapshot', async () => {
+    const t = setup({ relayContract: 2,  page: (request) => (request.op === 'extract' ? { ok: true, op: 'extract', kind: 'text', url: 'https://elsewhere.example.test/', title: 'Elsewhere', text: 'private', truncated: false } : ({ ok: true, op: request.op } as PageResponse)) });
+    t.ownTab();
+    await expect(t.run(command('extract', { tab: 't1', ref: 'e9', generation: 1, kind: 'text' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+    t.tabs.bump(7);
+    const before = t.pageCalls.length;
+    await expect(t.run(command('extract', { tab: 't1', ref: 'e9', generation: 1, kind: 'text' })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(t.pageCalls).toHaveLength(before);
+  });
+
+  it('scrolls a container by ref and refuses a ref of an older snapshot', async () => {
+    const t = setup({ relayContract: 2 });
+    t.ownTab();
+    await expect(t.run(command('scroll', { tab: 't1', ref: 'e12', generation: 1, direction: 'down', amount: 'half' })).promise).resolves.toEqual({ tab: 't1' });
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'scroll', origins: [ORIGIN], direction: 'down', amount: 'half', ref: 'e12', generation: 1 });
+    await t.run(command('scroll', { tab: 't1', ref: 'e12', generation: 1, direction: 'into_view' })).promise;
+    expect(t.pageCalls.at(-1)).toMatchObject({ direction: 'into_view', amount: 'page', ref: 'e12' });
+    await t.run(command('scroll', { tab: 't1', direction: 'right' })).promise;
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'scroll', origins: [ORIGIN], direction: 'right', amount: 'page' });
+    t.tabs.bump(7);
+    await expect(t.run(command('scroll', { tab: 't1', ref: 'e12', generation: 1, direction: 'down' })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+  });
+
+  it('sends an allowed key combination, and select-all only to a field the agent may type into', async () => {
+    const t = setup({ relayContract: 2 });
+    t.ownTab();
+    await expect(t.run(command('press', { tab: 't1', key: 'Tab', modifiers: ['Shift'] })).promise).resolves.toEqual({ tab: 't1' });
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'press', origins: [ORIGIN], key: 'Tab', modifiers: ['Shift'] });
+    await expect(t.run(command('press', { tab: 't1', key: 'a', modifiers: ['Control'] })).promise).resolves.toEqual({ tab: 't1' });
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'press', origins: [ORIGIN], key: 'a', modifiers: ['Control'] });
+    // A plain key goes out as before, without the field.
+    await t.run(command('press', { tab: 't1', key: 'Tab' })).promise;
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'press', origins: [ORIGIN], key: 'Tab' });
+
+    const onButton = setup({ relayContract: 2,  page: describing(() => ({ role: 'button', name: 'Menu', editable: false })) });
+    onButton.ownTab();
+    const refused = onButton.run(command('press', { tab: 't1', key: 'a', modifiers: ['Meta'] }));
+    await expect(refused.promise).rejects.toMatchObject({ code: 'element_not_interactable' });
+    expect(refused.context.sideEffect).toBe(false);
+    expect(opsOf(onButton.pageCalls)).not.toContain('press');
+  });
+
+  it('sends no combination to a secret field and asks before Shift+Enter like before Enter', async () => {
+    const secret = setup({ relayContract: 2,  page: describing(() => ({ role: 'textbox', name: 'Password', sensitive: true, editable: true })) });
+    secret.ownTab();
+    await expect(secret.run(command('press', { tab: 't1', key: 'a', modifiers: ['Control'] })).promise).rejects.toMatchObject({ code: 'sensitive_field' });
+    await expect(secret.run(command('press', { tab: 't1', key: 'Tab', modifiers: ['Shift'] })).promise).rejects.toMatchObject({ code: 'sensitive_field' });
+    expect(opsOf(secret.pageCalls)).not.toContain('press');
+
+    const t = setup({ relayContract: 2 });
+    t.ownTab();
+    await expect(t.run(command('press', { tab: 't1', key: 'Enter', modifiers: ['Shift'] })).promise).rejects.toMatchObject({ code: 'approval_denied' });
+    expect(opsOf(t.pageCalls)).not.toContain('press');
+    t.approvals.panelOpened();
+    const run = t.run(command('press', { tab: 't1', key: 'Enter', modifiers: ['Shift'] }));
+    await flush();
+    expect(t.approvals.pending).toMatchObject([{ action: 'press', target: 'Message', submit: true }]);
+    t.approvals.answer(pendingId(t.approvals), true);
+    await expect(run.promise).resolves.toEqual({ tab: 't1' });
+    expect(t.pageCalls.at(-1)).toEqual({ op: 'press', origins: [ORIGIN], key: 'Enter', modifiers: ['Shift'] });
+  });
+});
+
+describe('Executor: history', () => {
+  it.each(['back', 'forward', 'reload'] as const)('goes %s, starts a new generation and reports the page it landed on', async (op) => {
+    const t = setup({ relayContract: 2, 
+      history: (_op, tab) => {
+        tab.url = `${ORIGIN}/orders`;
+        tab.title = 'Orders';
+        return true;
+      },
+    });
+    t.ownTab();
+    const history = t.run(command('history', { tab: 't1', op }));
+    await expect(history.promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/orders`, title: 'Orders' });
+    expect(t.historyCalls).toEqual([op]);
+    expect(history.context.sideEffect).toBe(true);
+    expect(t.tabs.get('t1')?.generation).toBe(2);
+    // Refs of the page before are stale now.
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).rejects.toMatchObject({ code: 'stale_ref' });
+    expect(t.listening(7)).toBe(0);
+  });
+
+  it('returns nothing about a page outside the grant it went back to', async () => {
+    const t = setup({ relayContract: 2, 
+      history: (_op, tab) => {
+        tab.url = 'https://elsewhere.example.test/private';
+        tab.title = 'Private';
+        return true;
+      },
+    });
+    t.ownTab();
+    const history = t.run(command('history', { tab: 't1', op: 'back' }));
+    const failure = await history.promise.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toMatchObject({ code: 'origin_not_granted' });
+    expect(JSON.stringify(failure)).not.toContain('elsewhere');
+    expect(history.context.sideEffect).toBe(true);
+    // The tab stays refused until it shows a granted page again.
+    await expect(t.run(command('snapshot', { tab: 't1' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+  });
+
+  it('refuses a restricted page it landed on', async () => {
+    const t = setup({ relayContract: 2, 
+      history: (_op, tab) => {
+        tab.url = 'chrome://newtab/';
+        return true;
+      },
+    });
+    t.ownTab();
+    await expect(t.run(command('history', { tab: 't1', op: 'back' })).promise).rejects.toMatchObject({ code: expect.stringMatching(/^(restricted_page|origin_not_granted)$/) });
+  });
+
+  it('says so when there is no page that way, without a side effect or a new generation', async () => {
+    const t = setup({ relayContract: 2,  history: () => false });
+    t.ownTab();
+    const history = t.run(command('history', { tab: 't1', op: 'forward' }));
+    await expect(history.promise).rejects.toMatchObject({ code: 'invalid_params', message: 'There is no page to go to in that direction' });
+    expect(history.context.sideEffect).toBe(false);
+    expect(t.tabs.get('t1')?.generation).toBe(1);
+    expect(t.listening(7)).toBe(0);
+  });
+
+  it('touches nothing while paused, on a tab it does not own, or from a page that left the grant', async () => {
+    const t = setup({ relayContract: 2 });
+    await expect(t.run(command('history', { tab: 't1', op: 'back' })).promise).rejects.toMatchObject({ code: 'tab_not_owned' });
+    t.ownTab('https://elsewhere.example.test/');
+    await expect(t.run(command('history', { tab: 't1', op: 'reload' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+    const paused = setup({ relayContract: 2 });
+    paused.ownTab();
+    paused.setControl('paused');
+    await expect(paused.run(command('history', { tab: 't1', op: 'back' })).promise).rejects.toMatchObject({ code: 'device_paused' });
+    expect(t.historyCalls).toEqual([]);
+    expect(paused.historyCalls).toEqual([]);
+  });
+
+  it('waits for the page it went to until Chrome reports it loaded', async () => {
+    const t = setup({ relayContract: 2, 
+      // Real waits here: the navigation shows up well inside the grace it is given.
+      sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      history: (_op, tab) => {
+        setTimeout(() => {
+          t.tabStatus(7, 'loading');
+          tab.url = `${ORIGIN}/orders`;
+        }, 3);
+        return true;
+      },
+    });
+    t.ownTab();
+    let settled = false;
+    const history = t.run(command('history', { tab: 't1', op: 'back' })).promise.finally(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(settled).toBe(false);
+    t.tabStatus(7, 'complete');
+    await expect(history).resolves.toMatchObject({ url: `${ORIGIN}/orders` });
   });
 });
 
@@ -933,6 +1424,14 @@ describe('Executor: relay contract 2', () => {
       command('press', { tab: 't1', key: 'Tab', return_snapshot: 'none' }),
       command('navigate', { tab: 't1', url: `${ORIGIN}/a`, return_snapshot: 'interactive' }),
       command('open', { url: `${ORIGIN}/a`, return_snapshot: 'interactive' }),
+      command('select', { tab: 't1', ref: 'e1', generation: 1, label: 'Large' }),
+      command('hover', { tab: 't1', ref: 'e1', generation: 1 }),
+      command('history', { tab: 't1', op: 'back' }),
+      command('extract', { tab: 't1', ref: 'e1', generation: 1, kind: 'text' }),
+      command('scroll', { tab: 't1', direction: 'left' }),
+      command('scroll', { tab: 't1', ref: 'e1', generation: 1, direction: 'down' }),
+      command('press', { tab: 't1', key: 'a', modifiers: ['Control'] }),
+      command('wait', { tab: 't1', until: 'url_contains', text: '/done' }),
     ];
     for (const cmd of cases) {
       const { promise, context } = t.run(cmd);
@@ -1582,7 +2081,7 @@ function recipePage(controls: Control[], extra: (request: PageRequest) => PageRe
       return { ok: true, op: 'describe', role: control.role, name: control.name, sensitive: control.sensitive ?? false, editable: control.editable ?? false };
     }
     if (request.op === 'focused') return { ok: true, op: 'describe', role: 'textbox', name: 'Search', sensitive: false, editable: true };
-    if (request.op === 'findText') return { ok: true, op: 'findText', found: true };
+    if (request.op === 'waitFor') return { ok: true, op: 'waitFor', met: true };
     return { ok: true, op: request.op } as PageResponse;
   };
 }
@@ -1915,14 +2414,15 @@ describe('Executor: recipe_run', () => {
       recipes: true,
       grant: grant({ origins: [ORIGIN, OTHER_ORIGIN] }),
       page: recipePage(CONTROLS, (request) => {
-        if (request.op === 'findText') (t.browserTabs.get(7) as FakeTab).url = `${OTHER_ORIGIN}/`;
+        if (request.op === 'waitFor') (t.browserTabs.get(7) as FakeTab).url = `${OTHER_ORIGIN}/`;
         return undefined;
       }),
     });
     t.ownTab();
     vi.mocked(t.api.hasHostPermission).mockResolvedValue(true);
     const result = await t.run(command('recipe_run', recipe([{ action: 'wait', text: 'Ready' }, { action: 'extract', locator: { role: 'link', name: 'Download' } }]))).promise;
-    expect(result).toMatchObject({ status: 'failed', completed_count: 1, stopped_reason: 'origin_not_granted', url: `${OTHER_ORIGIN}/` });
+    // The wait checks the tab is still on the recipe's site before it reports its condition met, so that step stops.
+    expect(result).toMatchObject({ status: 'failed', completed_count: 0, stopped_reason: 'origin_not_granted', url: `${OTHER_ORIGIN}/` });
     expect(result).not.toHaveProperty('effect_unknown');
     expect(opsOf(t.pageCalls)).not.toContain('locateControl');
   });

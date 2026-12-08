@@ -25,6 +25,7 @@ function setup() {
   let next = 40;
   const pageCalls: DriverRequest[] = [];
   const api: BrowserApi = {
+    history: async () => false,
     createTab: async () => {
       const id = next++;
       tabs.set(id, { url: 'about:blank', title: 'Shop', status: 'complete', active: false });

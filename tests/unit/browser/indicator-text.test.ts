@@ -14,8 +14,10 @@ describe('indicator copy', () => {
     expect(actionText('something_new', 'x', false)).toBeUndefined();
   });
 
-  it('puts a target only on click and type', () => {
+  it('puts a target only on click, type and select', () => {
     expect(actionText('click', 'Send', false)).toBe('Clicking “Send”');
+    expect(actionText('select', 'Country', false)).toBe('Choosing in “Country”');
+    expect(actionText('hover', 'Help', false)).toBe('Pointing at an element');
     expect(actionText('type', 'Email', true)).toBe('Đang nhập vào “Email”');
     expect(actionText('scroll', 'Send', false)).toBe('Scrolling the page');
     expect(actionText('press', 'Send', true)).toBe('Đang nhấn phím');

@@ -15,12 +15,15 @@
  *   and neither does looking up what a box on a screenshot names (`locate`).
  * - `locateControl` (a recipe step's target) is routed like a snapshot: it hands out a ref, so that
  *   ref belongs to the adapter that answered.
- * - Scrolling, waiting for text, the focused element and the input watcher always use Standard.
+ * - Hover, select, extract, and a scroll or wait that names a ref follow the ref's adapter the same way.
+ * - Scrolling the window, waiting for text or a quiet page, the focused element and the input watcher
+ *   always use Standard.
  * - Postcondition checks (`qgpObserve`) read text and digests with Standard and the state of a
  *   debugger ref with the debugger. They never attach a debugger for refs Standard handed out.
  */
 import type { BrowserApi } from './chrome-api';
 import type { DriverErrorCode, DriverRequest, DriverResponse, PageDriver } from './adapters/page-driver';
+import type { HistoryOp } from './protocol';
 
 export interface DebuggerPrefs {
   /** The person turned the debugger on for this device session. */
@@ -84,6 +87,10 @@ export class EngineRouter implements BrowserApi {
     return this.standard.onTabStatus?.(tabId, listener) ?? (() => undefined);
   }
 
+  history(tabId: number, op: HistoryOp): Promise<boolean> {
+    return this.standard.history(tabId, op);
+  }
+
   hasHostPermission(origin: string): Promise<boolean> {
     return this.standard.hasHostPermission(origin);
   }
@@ -124,6 +131,15 @@ export class EngineRouter implements BrowserApi {
         if (typeof engine !== 'string') return engine;
         return engine === 'cdp' && cdp ? cdp.run(tabId, request, signal) : this.standard.run(tabId, request, signal);
       }
+      case 'scroll':
+      case 'waitFor':
+        // Without a ref these do not depend on who handed the refs out: Standard.
+        if (request.ref === undefined || request.generation === undefined) return this.standard.run(tabId, request, signal);
+        return this.byRef(tabId, request, request.generation, prefs, signal);
+      case 'hover':
+      case 'select':
+      case 'extract':
+        return this.byRef(tabId, request, request.generation, prefs, signal);
       case 'describe':
       case 'clickOrDescribe':
       case 'highlight':
@@ -157,6 +173,14 @@ export class EngineRouter implements BrowserApi {
       default:
         return this.standard.run(tabId, request, signal);
     }
+  }
+
+  /** A request that names a ref goes to the adapter whose snapshot handed that ref out. */
+  private async byRef(tabId: number, request: DriverRequest, generation: number, prefs: DebuggerPrefs, signal?: AbortSignal): Promise<DriverResponse> {
+    if (this.engineFor(tabId, generation) === 'standard') return this.standard.run(tabId, request, signal);
+    // Refs from a debugger snapshot, but the person turned the debugger off since: snapshot again.
+    if (!this.cdp || !prefs.enabled) return fail('stale_ref');
+    return this.cdp.run(tabId, request, signal);
   }
 
   /** The command using the tab is over: detach. */

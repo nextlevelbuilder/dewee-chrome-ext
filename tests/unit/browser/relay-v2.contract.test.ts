@@ -12,7 +12,7 @@ import {
   ACTIONS,
   actionParamsSchemas,
   actionResultSchemas,
-  ERROR_CODES,
+  ERROR_CODES_V1,
   methodParamsSchemas,
   methodResultSchemas,
   parseCommand,
@@ -23,6 +23,7 @@ import {
   SNAPSHOT_MAX_CHARS,
   SNAPSHOT_MODES,
   usesRelayV2,
+  RELAY_V2_ACTIONS,
   VISUAL_ACTIONS,
   type BrowserCommand,
 } from '@/browser/protocol';
@@ -78,10 +79,11 @@ describe('Connected Browser Relay contract 2', () => {
     expect([...RETURN_SNAPSHOT_MODES]).toEqual(contract.return_snapshot_modes);
   });
 
-  it('adds no action, error code or key to contract 1', () => {
+  it('leaves contract 1 as it was: its actions, error codes and keys', () => {
     // `recipe_run` belongs to the recipe contract, negotiated in its own field (recipes.contract.test.ts).
-    expect(RELAY_ACTIONS.filter((action) => !RECIPE_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
-    expect([...ERROR_CODES].sort()).toEqual([...v1.error_codes].sort());
+    // The actions and error codes contract 2 adds are listed in action-primitives.json (relay-v2-primitives.contract.test.ts).
+    expect(RELAY_ACTIONS.filter((action) => !RECIPE_ACTIONS.includes(action) && !RELAY_V2_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
+    expect([...ERROR_CODES_V1].sort()).toEqual([...v1.error_codes].sort());
     expect([...PRESS_KEYS]).toEqual(v1.press_keys);
   });
 

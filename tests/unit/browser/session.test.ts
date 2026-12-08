@@ -25,6 +25,7 @@ const api: BrowserApi = {
   removeTab: async () => undefined,
   getTab: async () => null,
   run: async () => ({ ok: false, code: 'internal' }),
+  history: async () => false,
   hasHostPermission: async () => true,
 };
 
