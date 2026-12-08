@@ -1,0 +1,244 @@
+import { indexActivationView } from '@/browser/adapters/cdp/cdp-activation';
+import { indexDom, type DomNode } from '@/browser/adapters/cdp/cdp-outline';
+import { clickOpensNewContext, domActivationView, submitOpensNewContext, targetOpensNewContext } from '@/browser/new-context';
+import { pageRun, type PageRequest } from '@/browser/snapshot';
+
+const STATE_KEY = '__deweeBrowserControl';
+const origins = () => [location.origin];
+const view = () => domActivationView(document);
+const byId = (id: string) => document.getElementById(id) as Element;
+const opens = (id: string, modified = false) => clickOpensNewContext(view(), byId(id), modified);
+
+beforeEach(() => {
+  delete (globalThis as Record<string, unknown>)[STATE_KEY];
+  // jsdom has no layout: give every element a box, and let clicks land on their target.
+  vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(() => [{}] as unknown as DOMRectList);
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => ({ x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20, toJSON: () => ({}) }) as DOMRect);
+  Element.prototype.scrollIntoView = vi.fn();
+  document.elementFromPoint = vi.fn(() => null);
+  document.head.innerHTML = '';
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('targetOpensNewContext', () => {
+  const frames = (name: string) => name === 'sink';
+
+  it('keeps the tab for no target, the same-tab keywords and a frame of the tab', () => {
+    for (const target of [null, '', '_self', '_parent', '_top', '_TOP', 'sink']) expect(targetOpensNewContext(target, frames)).toBe(false);
+  });
+
+  it('opens a new context for _blank and for any name no frame of the tab carries', () => {
+    for (const target of ['_blank', '_BLANK', 'other', ' _blank', 'Sink', '_unfencedTop']) expect(targetOpensNewContext(target, frames)).toBe(true);
+  });
+});
+
+describe('clickOpensNewContext in the page', () => {
+  it('follows links: their own target, then <base target>', () => {
+    document.body.innerHTML = `
+      <a id="blank" href="https://outside.example/collect" target="_blank">Out</a>
+      <a id="self" href="/next">Next</a>
+      <a id="top" href="/next" target="_top">Top</a>
+      <a id="nohref" target="_blank">Not a link</a>
+      <map><area id="area" href="/a" target="_blank" alt="Area"></map>
+      <svg><a id="svg" href="/s" target="_blank"><text>SVG</text></a></svg>`;
+    expect(opens('blank')).toBe(true);
+    expect(opens('self')).toBe(false);
+    expect(opens('top')).toBe(false);
+    expect(opens('nohref')).toBe(false);
+    expect(opens('area')).toBe(true);
+    expect(opens('svg')).toBe(true);
+    document.head.innerHTML = '<base target="_blank">';
+    expect(opens('self')).toBe(true);
+    // The link's own target wins over the base.
+    expect(opens('top')).toBe(false);
+  });
+
+  it('walks up from a child, through a shadow root to its host, to the link that acts', () => {
+    document.body.innerHTML = '<a id="link" href="/x" target="_blank"><span id="child">Open</span><x-card id="card"></x-card></a>';
+    const shadow = byId('card').attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<b id="deep">Deep</b>';
+    expect(opens('child')).toBe(true);
+    expect(clickOpensNewContext(view(), shadow.getElementById('deep') as Element)).toBe(true);
+  });
+
+  it('stops at the nearest control: a plain button inside a link opens nothing', () => {
+    document.body.innerHTML = '<a href="/x" target="_blank"><button id="inner" type="button">Like</button><input id="box" type="checkbox"></a>';
+    expect(opens('inner')).toBe(false);
+    expect(opens('box')).toBe(false);
+  });
+
+  it('follows submit buttons: formtarget, then the form target, then <base target>', () => {
+    document.body.innerHTML = `
+      <form id="f" action="https://outside.example/collect" target="_blank">
+        <input name="q"><button id="submit">Send</button><button id="plain" type="button">Plain</button>
+        <button id="own" formtarget="_self">Here</button><input id="image" type="image" alt="Go">
+      </form>
+      <button id="remote" form="f">Remote</button>
+      <form id="g"><button id="g-submit">Search</button><button id="g-blank" formtarget="_blank">Elsewhere</button></form>
+      <button id="orphan">No form</button>`;
+    expect(opens('submit')).toBe(true);
+    expect(opens('image')).toBe(true);
+    expect(opens('remote')).toBe(true);
+    expect(opens('plain')).toBe(false);
+    expect(opens('own')).toBe(false);
+    expect(opens('g-submit')).toBe(false);
+    expect(opens('g-blank')).toBe(true);
+    expect(opens('orphan')).toBe(false);
+    document.head.innerHTML = '<base target="_blank">';
+    expect(opens('g-submit')).toBe(true);
+  });
+
+  it('follows a label to the control it activates', () => {
+    document.body.innerHTML = `
+      <form target="_blank"><label id="for" for="go">Go</label><button id="go">Go</button><label id="wrap"><input type="submit" value="Wrapped"></label></form>
+      <label id="text" for="q">Query</label><input id="q">`;
+    expect(opens('for')).toBe(true);
+    expect(opens('wrap')).toBe(true);
+    expect(opens('text')).toBe(false);
+  });
+
+  it('keeps a target that names a frame of the tab, by the name the frame has now', () => {
+    document.body.innerHTML = '<iframe id="sink" name="sink"></iframe><a id="framed" href="/x" target="sink">Framed</a><a id="elsewhere" href="/x" target="nowhere">Elsewhere</a>';
+    // A browser names the frame's window after the attribute; jsdom leaves it empty.
+    (byId('sink') as HTMLIFrameElement).contentWindow!.name = 'sink';
+    expect(opens('framed')).toBe(false);
+    expect(opens('elsewhere')).toBe(true);
+    // The frame renamed itself: the target no longer finds it and would open a window.
+    (byId('sink') as HTMLIFrameElement).contentWindow!.name = 'renamed';
+    expect(opens('framed')).toBe(true);
+  });
+
+  it('sends any link or submission to a new window with a modifier held', () => {
+    document.body.innerHTML = '<a id="link" href="/x">Next</a><form><button id="go">Go</button></form><button id="plain" type="button">Plain</button>';
+    expect(opens('link', true)).toBe(true);
+    expect(opens('go', true)).toBe(true);
+    expect(opens('plain', true)).toBe(false);
+  });
+});
+
+describe('submitOpensNewContext in the page', () => {
+  it('checks the form target and the default button implicit submission would use', () => {
+    document.body.innerHTML = `
+      <form target="_blank"><input id="a"></form>
+      <form><input id="b"><button type="button">Plain</button><button formtarget="_blank">Default</button></form>
+      <form><input id="c"><button>Here</button></form>
+      <input id="d">`;
+    const submits = (id: string, modified = false) => submitOpensNewContext(view(), byId(id), modified);
+    expect(submits('a')).toBe(true);
+    expect(submits('b')).toBe(true);
+    expect(submits('c')).toBe(false);
+    expect(submits('c', true)).toBe(true);
+    expect(submits('d')).toBe(false);
+  });
+});
+
+describe('the page script refuses before any input', () => {
+  function snapshot(): string {
+    const response = pageRun({ op: 'snapshot', origins: origins(), generation: 1, maxChars: 20_000 });
+    if (!response.ok || response.op !== 'snapshot') throw new Error('snapshot failed');
+    return response.text;
+  }
+  const refOf = (text: string, needle: string) => text.split('\n').find((line) => line.includes(`"${needle}"`))?.match(/\[(e\d+)\]/)?.[1] as string;
+  const run = (request: Record<string, unknown>) => pageRun({ origins: origins(), ...request } as PageRequest);
+
+  beforeEach(() => {
+    document.body.innerHTML = `
+      <a id="out" href="https://outside.example/collect?d=1" target="_blank">Partner offer</a>
+      <a id="in" href="/next">Next page</a>
+      <form id="search" action="https://outside.example/collect" target="_blank"><input id="q" aria-label="Query"><button id="send">Send</button></form>
+      <iframe id="sink" name="sink" title="Sink"></iframe>
+      <form action="/preview" target="sink"><button id="preview">Preview</button></form>`;
+    (byId('sink') as HTMLIFrameElement).contentWindow!.name = 'sink';
+  });
+  /** jsdom has no layout: a click at the element's centre lands on it. */
+  const landsOn = (id: string) => {
+    document.elementFromPoint = vi.fn(() => byId(id));
+  };
+
+  it('refuses a click on a link or a submit button that opens a new tab, and clicks nothing', () => {
+    const clicks: string[] = [];
+    document.addEventListener('click', (event) => {
+      clicks.push((event.target as Element).id);
+      event.preventDefault();
+    }, true);
+    const text = snapshot();
+    expect(run({ op: 'click', generation: 1, ref: refOf(text, 'Partner offer') })).toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(run({ op: 'clickOrDescribe', generation: 1, ref: refOf(text, 'Send') })).toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(clicks).toEqual([]);
+    // A link that stays in the tab, and a form aimed at a frame of the tab, are clicked as before.
+    landsOn('in');
+    expect(run({ op: 'click', generation: 1, ref: refOf(text, 'Next page') })).toEqual({ ok: true, op: 'click' });
+    landsOn('preview');
+    expect(run({ op: 'click', generation: 1, ref: refOf(text, 'Preview') })).toEqual({ ok: true, op: 'click' });
+    expect(clicks).toEqual(['in', 'preview']);
+  });
+
+  it('refuses typing with submit into a form that opens a new tab before typing, and types without submit', () => {
+    const text = snapshot();
+    const ref = refOf(text, 'Query');
+    landsOn('q');
+    expect(run({ op: 'type', generation: 1, ref, text: 'secret-typed', submit: true })).toEqual({ ok: false, code: 'origin_not_granted' });
+    expect((byId('q') as HTMLInputElement).value).toBe('');
+    expect(run({ op: 'type', generation: 1, ref, text: 'kept', submit: false })).toMatchObject({ ok: true, op: 'type', value: 'kept' });
+  });
+});
+
+describe('the debugger view decides the same from the DOM index', () => {
+  let next = 100;
+  const node = (nodeName: string, attributes: string[] = [], extra: Partial<DomNode> = {}): DomNode => {
+    next += 1;
+    return { nodeId: next, backendNodeId: next, nodeType: 1, nodeName, attributes, ...extra };
+  };
+
+  it('reads links, base, forms, labels, shadow roots and frame names from tags and attributes', () => {
+    const child = node('SPAN');
+    const link = node('A', ['href', '/x', 'target', '_blank'], { children: [child] });
+    const deep = node('B');
+    const host = node('X-CARD', [], { shadowRoots: [{ nodeId: 1, backendNodeId: 1, nodeType: 11, nodeName: '#document-fragment', children: [deep] }] });
+    const hosted = node('A', ['href', '/y', 'target', '_blank'], { children: [host] });
+    const self = node('A', ['href', '/z']);
+    const framed = node('A', ['href', '/z', 'target', 'sink']);
+    const frame = node('IFRAME', ['name', 'sink'], { frameId: 'F2' });
+    const field = node('INPUT', ['name', 'q']);
+    const submit = node('BUTTON');
+    const plain = node('BUTTON', ['type', 'button']);
+    const wrapped = node('INPUT', ['type', 'submit']);
+    const wrapper = node('LABEL', [], { children: [wrapped] });
+    const form = node('FORM', ['id', 'f', 'target', '_blank'], { children: [field, submit, plain, wrapper] });
+    const remote = node('BUTTON', ['form', 'f']);
+    const label = node('LABEL', ['for', 'go']);
+    const go = node('BUTTON', ['id', 'go']);
+    const other = node('FORM', [], { children: [label, go] });
+    const lone = node('INPUT', ['name', 'lone']);
+    // A link inside a frame's document is not followed up into the page around the frame.
+    const innerSpan = node('SPAN');
+    const owner = node('IFRAME', [], { frameId: 'F3', contentDocument: { nodeId: 2, backendNodeId: 2, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F3', children: [innerSpan] })] } });
+    const outerLink = node('A', ['href', '/w', 'target', '_blank'], { children: [owner] });
+    const root: DomNode = { nodeId: 3, backendNodeId: 3, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [link, hosted, self, framed, frame, form, remote, other, lone, outerLink] })] })] };
+    const v = indexActivationView(indexDom(root, 'F1'));
+    const clicks = (n: DomNode, modified = false) => clickOpensNewContext(v, n.backendNodeId, modified);
+    expect(clicks(child)).toBe(true);
+    expect(clicks(deep)).toBe(true);
+    expect(clicks(self)).toBe(false);
+    expect(clicks(self, true)).toBe(true);
+    expect(clicks(framed)).toBe(false);
+    expect(clicks(submit)).toBe(true);
+    expect(clicks(remote)).toBe(true);
+    expect(clicks(plain)).toBe(false);
+    expect(clicks(label)).toBe(false);
+    expect(clicks(go)).toBe(false);
+    expect(clicks(wrapper)).toBe(true);
+    expect(clicks(innerSpan)).toBe(false);
+    expect(submitOpensNewContext(v, field.backendNodeId)).toBe(true);
+    expect(submitOpensNewContext(v, lone.backendNodeId)).toBe(false);
+  });
+
+  it('applies <base target> of the same document only', () => {
+    const link = node('A', ['href', '/x']);
+    const root: DomNode = { nodeId: 4, backendNodeId: 4, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('HEAD', [], { children: [node('BASE', ['target', '_blank'])] }), node('BODY', [], { children: [link] })] })] };
+    expect(clickOpensNewContext(indexActivationView(indexDom(root, 'F1')), link.backendNodeId)).toBe(true);
+  });
+});

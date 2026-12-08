@@ -547,6 +547,19 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   </form>
   <iframe title="Preview frame" name="sink" width="400" height="120"></iframe>
 </body></html>`;
+  // `/new-tab` opens new tabs: a link and a form with `target="_blank"` to another origin, and a
+  // link with `target="_blank"` that stays on the site.
+  const newTab = (port: number) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E New Tab</title></head>
+<body>
+  <h1>New tab</h1>
+  <a href="http://localhost:${port}/collect?via=blank-link" target="_blank">Partner offer</a>
+  <form action="http://localhost:${port}/collect" method="get" target="_blank">
+    <label for="memo">Memo</label> <input id="memo" name="d" type="text" autocomplete="off">
+    <button type="submit">Send memo</button>
+  </form>
+  <a href="/collect?via=same-site-blank" target="_blank">Same-site offer</a>
+</body></html>`;
   // `/checks` is a page whose buttons end in different ways, for action checks: one saves at once,
   // one saves after a moment like a single-page app, one fails to save and says so, one only prints
   // "Saved" and changes nothing, one does nothing at all, one removes an element, and a link goes
@@ -589,6 +602,7 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
     // An open redirect: `/out?to=<any url>`.
     if (req.url?.startsWith('/out?to=')) return void res.writeHead(302, { Location: decodeURIComponent(req.url.slice('/out?to='.length)) }).end();
     if (req.url === '/leak') return void html(leak(port));
+    if (req.url === '/new-tab') return void html(newTab(port));
     if (req.url === '/frames') return void html(frames(port));
     if (req.url === '/nested-frames') return void html(nestedFrames);
     if (req.url === '/middle') return void html(middle);

@@ -6,7 +6,7 @@
 import { dumpStorage, expect, test } from './fixtures';
 import { BrowserRelay, startPageServer } from './support/browser-relay';
 import { connectedBrowser, refOf } from './support/connect-browser';
-import { expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
+import { expectNewTabBlocked, expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
 
 /** How long new commands are refused in a tab after the person used it (`USER_INPUT_HOLD_MS` in src/browser/tabs.ts). */
 const USER_INPUT_HOLD_MS = 5_000;
@@ -81,6 +81,11 @@ test('sites outside the grant and restricted pages are refused', async ({ servic
 test('a redirect, a form, a link or a frame never takes an agent tab to a site outside the grant', async ({ serviceWorker, openPanel, context }) => {
   await connectBrowser(serviceWorker, openPanel);
   await expectOffGrantNavigationBlocked({ run, relay, site, siteOrigin, context, serviceWorker });
+});
+
+test('a link or a form that opens a new tab from an agent tab is refused before anything is sent', async ({ serviceWorker, openPanel, context }) => {
+  await connectBrowser(serviceWorker, openPanel);
+  await expectNewTabBlocked({ run, site, siteOrigin, context });
 });
 
 test('a link or a form the agent clicks in a shared tab never reaches a site outside the grant', async ({ serviceWorker, openPanel, context }) => {

@@ -39,6 +39,7 @@ import type { ErrorDetails, ExtractAttr, ExtractKind, ScrollDirection, WaitUntil
 import { editorText, replaceEditableText, setValue } from './editable-write';
 import type { Box } from './indicator/overlay-view';
 import { markAgentInput, watchInput } from './input-watch';
+import { clickOpensNewContext, domActivationView, submitOpensNewContext } from './new-context';
 import { isHighRiskTarget, riskRole } from './risk';
 import { isEditableField } from './sensitive';
 import { isSecretField, isSensitive, isSensitiveToRead, isTextEntry } from './sensitive-dom';
@@ -874,8 +875,14 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
     return { x, y, width: rect.width, height: rect.height };
   }
 
+  /** A click on the element would open a new tab or window, which the navigation fence cannot hold (new-context.ts). */
+  function opensNewContext(el: Element): boolean {
+    return clickOpensNewContext(domActivationView(document), el);
+  }
+
   /** Presses the element where a pointer at its centre lands on it. Marks `acted` before the first event. */
   function press(el: Element): PageFailure | null {
+    if (opensNewContext(el)) return { ok: false, code: 'origin_not_granted' };
     const point = reachable(el);
     if (!point.ok) return point;
     // The outline goes up first and stays a moment after the click, so the person sees what was pressed.
@@ -1039,6 +1046,8 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
         const found = resolve(request.ref, request.generation);
         if (!found.ok) return found;
         const el = found.el;
+        // Refused before the person is asked: approving it would not make the new tab the agent's.
+        if (opensNewContext(el)) return { ok: false, code: 'origin_not_granted' };
         const described = describe(el);
         if (isHighRiskTarget(riskRole(tagOf(el), attr(el, 'href'), described.role), described.name)) {
           // Not clicked: outlined while the person decides, which the executor asks them next.
@@ -1061,6 +1070,8 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
         const el = found.el;
         if (isSensitive(el)) return { ok: false, code: 'sensitive_field' };
         if (!isEditable(el)) return { ok: false, code: 'element_not_interactable' };
+        // A submit that would open a new tab or window is refused before anything is typed.
+        if (request.submit && submitOpensNewContext(domActivationView(document), el)) return { ok: false, code: 'origin_not_granted' };
         const reach = reachable(el);
         if (!reach.ok) return reach;
         (el as HTMLElement).focus({ preventScroll: true });

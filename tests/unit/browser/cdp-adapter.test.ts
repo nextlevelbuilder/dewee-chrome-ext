@@ -2063,3 +2063,83 @@ describe('CdpAdapter: contract 2 primitives', () => {
     expect(t.sent).toHaveLength(before);
   });
 });
+
+describe('CdpAdapter: activations that would open a new tab or window', () => {
+  /** Rewrites the main document's body: `rebuild` gets its children and returns the new ones. */
+  const rewrite = (t: ReturnType<typeof setup>, rebuild: (children: DomNode[]) => DomNode[]) => {
+    const dom = t.page.dom;
+    t.page.dom = () => {
+      const root = dom();
+      const body = root.children?.[0]?.children?.[0];
+      if (body?.children) body.children = rebuild(body.children);
+      return root;
+    };
+  };
+  /** The email field (5) and the Next button (7) inside `<form target=...>`. */
+  const inForm = (t: ReturnType<typeof setup>, attrs: string[]) =>
+    rewrite(t, (children) => [el(40, 'FORM', attrs, { children: children.filter((n) => n.backendNodeId === 5 || n.backendNodeId === 7) }), ...children.filter((n) => n.backendNodeId !== 5 && n.backendNodeId !== 7)]);
+  /** The Next button (7) holds a link the pointer lands on (node 41). */
+  const linkInside = (t: ReturnType<typeof setup>, attrs: string[]) => rewrite(t, (children) => children.map((n) => (n.backendNodeId === 7 ? { ...n, nodeName: 'DIV', children: [el(41, 'A', attrs)] } : n)));
+
+  it('refuses a click on a submit button whose form opens a new tab, before the person is asked and before any input', async () => {
+    const t = setup();
+    inForm(t, ['action', `${ADS}/collect`, 'target', '_blank']);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'clickOrDescribe', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+    expect(t.methods()).not.toContain('Overlay.highlightNode');
+  });
+
+  it('checks what the pointer lands on: a link with target _blank inside the element', async () => {
+    const t = setup({ hit: (target) => (target === 7 ? 41 : target) });
+    linkInside(t, ['href', `${ADS}/collect`, 'target', '_blank']);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('clicks a link aimed at a frame of the tab, or at the tab itself', async () => {
+    const framed = setup({ hit: (target) => (target === 7 ? 41 : target) });
+    linkInside(framed, ['href', '/coupons', 'target', 'coupons']);
+    const dom = framed.page.dom;
+    framed.page.dom = () => {
+      const root = dom();
+      const body = root.children?.[0]?.children?.[0];
+      const frame = body?.children?.find((n) => n.backendNodeId === 8);
+      if (frame) frame.attributes = [...(frame.attributes ?? []), 'name', 'coupons'];
+      return root;
+    };
+    await snapshot(framed);
+    await expect(framed.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+    expect(framed.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+  });
+
+  it('refuses typing with submit into a form that opens a new tab, before anything is typed; typing alone goes on', async () => {
+    const t = setup();
+    inForm(t, ['target', '_blank']);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'secret-typed', submit: true })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+    expect(t.methods()).not.toContain('DOM.focus');
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'kept', submit: false })).resolves.toMatchObject({ ok: true, op: 'type' });
+  });
+
+  it('refuses Enter on a focused field or button whose form opens a new tab, and Shift+Enter on any link', async () => {
+    const field = setup({ focus: 5 });
+    inForm(field, ['target', '_blank']);
+    await expect(field.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    const button = setup({ focus: 7 });
+    inForm(button, ['target', '_blank']);
+    await expect(button.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    // Other keys move focus as before.
+    await expect(button.adapter.run(1, { op: 'press', origins, key: 'Tab' })).resolves.toEqual({ ok: true, op: 'press' });
+    expect(field.inputs()).toEqual([]);
+
+    const link = setup({ focus: 7 });
+    rewrite(link, (children) => children.map((n) => (n.backendNodeId === 7 ? { ...n, nodeName: 'A', attributes: ['href', '/next'] } : n)));
+    await expect(link.adapter.run(1, { op: 'press', origins, key: 'Enter', modifiers: ['Shift'] })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(link.inputs()).toEqual([]);
+    await expect(link.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: true, op: 'press' });
+  });
+});

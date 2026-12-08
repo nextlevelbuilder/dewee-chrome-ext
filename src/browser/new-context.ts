@@ -1,0 +1,145 @@
+/**
+ * Whether activating an element would open a new tab or window. The navigation fence keeps every
+ * document load of an agent's tab inside its grant, but a tab the page opens from there (a link or
+ * form with `target="_blank"`, a target no frame of the tab is named) is not the agent's: Chrome
+ * cannot fence it before its first request leaves. So the adapters refuse such an activation
+ * (`origin_not_granted`) before any input is sent, wherever it points: an address inside the grant
+ * is no safer in an unfenced tab, since a redirect there would go out unchecked.
+ *
+ * The rules follow the HTML activation behaviour of links (`a`, `area`) and submit buttons, a
+ * `label` that forwards its click, and implicit submission (Enter in a form field). One function
+ * serves both adapters: the page script walks DOM elements, the debugger adapter walks its DOM
+ * index. A page's own script (`window.open` in a click handler) is not seen here: it is the
+ * granted site's code, like its `fetch` and beacons (ADR-004).
+ *
+ * Bundled into the page script: no imports.
+ */
+
+/** What the decision reads of a document, for one kind of node handle. */
+export interface ActivationView<N> {
+  /** Upper-case tag name. */
+  tag(node: N): string;
+  attr(node: N, name: string): string | null;
+  /** The parent in the event path: crosses a shadow root to its host, stops at the document. */
+  parent(node: N): N | null;
+  /** The form a button or field submits (`form` attribute or the form around it). */
+  formOwner(node: N): N | null;
+  /** The control a `label` activates. */
+  labelControl(node: N): N | null;
+  /** The `button` and `input` elements a form owns, in tree order (implicit submission activates its first submit button). */
+  formButtons(form: N): N[];
+  /** The `target` of the first `<base target>` of the node's document; null without one. */
+  baseTarget(node: N): string | null;
+  /** A frame of this tab carries the name, so a target naming it stays in the (fenced) tab. */
+  hasFrame(name: string): boolean;
+}
+
+const SAME_CONTEXT = new Set(['_self', '_parent', '_top']);
+/** Every chain is short; a cycle in a malformed view must still end. */
+const MAX_DEPTH = 512;
+
+/** True when navigating with this target opens a new browsing context instead of one in this tab. */
+export function targetOpensNewContext(target: string | null, hasFrame: (name: string) => boolean): boolean {
+  if (target === null || target === '') return false;
+  const keyword = target.toLowerCase();
+  if (SAME_CONTEXT.has(keyword)) return false;
+  if (keyword === '_blank') return true;
+  // Any other name is a frame of this tab, or a window found (or made) elsewhere.
+  return !hasFrame(target);
+}
+
+function isLink<N>(view: ActivationView<N>, node: N): boolean {
+  const tag = view.tag(node);
+  return (tag === 'A' && (view.attr(node, 'href') !== null || view.attr(node, 'xlink:href') !== null)) || (tag === 'AREA' && view.attr(node, 'href') !== null);
+}
+
+/** A button or input that submits its form when activated. */
+function isSubmitter<N>(view: ActivationView<N>, node: N): boolean {
+  const tag = view.tag(node);
+  const type = (view.attr(node, 'type') ?? '').toLowerCase();
+  if (tag === 'BUTTON') return type !== 'button' && type !== 'reset';
+  return tag === 'INPUT' && (type === 'submit' || type === 'image');
+}
+
+/** The target of the form's submission with this submitter (null: submitted without one). */
+function submissionTarget<N>(view: ActivationView<N>, form: N, submitter: N | null): string | null {
+  const own = submitter === null ? null : view.attr(submitter, 'formtarget');
+  return own ?? view.attr(form, 'target') ?? view.baseTarget(form);
+}
+
+/**
+ * Clicking `el` would open a new tab or window. `modified`: a modifier key is held (Shift, Control
+ * or Meta), which sends any link or form submission to a new tab or window whatever its target.
+ */
+export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified = false, depth = 0): boolean {
+  let node: N | null = el;
+  for (let steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
+    if (isLink(view, node)) return modified || targetOpensNewContext(view.attr(node, 'target') ?? view.baseTarget(node), (name) => view.hasFrame(name));
+    const tag = view.tag(node);
+    if (tag === 'BUTTON' || tag === 'INPUT') {
+      // The nearest control with an activation behaviour is the one that acts; nothing above it does.
+      if (!isSubmitter(view, node)) return false;
+      const form = view.formOwner(node);
+      return form !== null && (modified || targetOpensNewContext(submissionTarget(view, form, node), (name) => view.hasFrame(name)));
+    }
+    if (tag === 'LABEL') {
+      const control = view.labelControl(node);
+      if (control === null || depth > 0) return false;
+      return clickOpensNewContext(view, control, modified, depth + 1);
+    }
+  }
+  return false;
+}
+
+const FORM_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OUTPUT', 'FIELDSET', 'OBJECT']);
+
+/** The names of the frames in `doc` and every same-origin document below it, as the frames themselves now say. */
+function frameNames(doc: Document, names: Set<string>, depth = 0): Set<string> {
+  if (depth > 16) return names;
+  for (const owner of Array.from(doc.querySelectorAll('iframe, frame'))) {
+    try {
+      const win = (owner as HTMLIFrameElement).contentWindow;
+      // A frame of another origin cannot be asked its name: a target naming it is taken as a new window.
+      if (win) names.add(win.name);
+      const inner = (owner as HTMLIFrameElement).contentDocument;
+      if (inner) frameNames(inner, names, depth + 1);
+    } catch {
+      // Another origin: left out.
+    }
+  }
+  return names;
+}
+
+/** The page script's view: live DOM elements of the tab's top document `top` and its frames. */
+export function domActivationView(top: Document): ActivationView<Element> {
+  let names: Set<string> | null = null;
+  return {
+    tag: (el) => el.tagName.toUpperCase(),
+    attr: (el, name) => el.getAttribute(name),
+    parent: (el) => {
+      if (el.parentElement) return el.parentElement;
+      const root = el.parentNode;
+      // A shadow root: the click goes on to its host.
+      return root !== null && root.nodeType === 11 ? ((root as ShadowRoot).host ?? null) : null;
+    },
+    formOwner: (el) => (FORM_CONTROLS.has(el.tagName.toUpperCase()) ? ((el as HTMLButtonElement).form ?? null) : null),
+    labelControl: (el) => (el as HTMLLabelElement).control ?? null,
+    formButtons: (form) => Array.from(form.ownerDocument.querySelectorAll('button, input')).filter((el) => (el as HTMLButtonElement).form === form),
+    baseTarget: (el) => el.ownerDocument.querySelector('base[target]')?.getAttribute('target') ?? null,
+    hasFrame: (name) => (names ??= frameNames(top, new Set())).has(name),
+  };
+}
+
+/**
+ * Submitting the form `field` belongs to (Enter in it, or the page script's `requestSubmit`) would
+ * open a new tab or window. Both ways are checked, through the form's default button and without
+ * one, so either adapter's way of submitting is covered.
+ */
+export function submitOpensNewContext<N>(view: ActivationView<N>, field: N, modified = false): boolean {
+  const form = view.formOwner(field);
+  if (form === null) return false;
+  if (modified) return true;
+  const frame = (name: string) => view.hasFrame(name);
+  const button = view.formButtons(form).find((node) => isSubmitter(view, node)) ?? null;
+  return targetOpensNewContext(submissionTarget(view, form, null), frame) || (button !== null && targetOpensNewContext(submissionTarget(view, form, button), frame));
+}

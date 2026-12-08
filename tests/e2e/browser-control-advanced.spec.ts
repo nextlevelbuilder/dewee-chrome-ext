@@ -11,7 +11,7 @@ import type { BrowserContext, Page, Worker } from '@playwright/test';
 import { dumpStorage, expect, test } from './fixtures';
 import { BrowserRelay, startPageServer } from './support/browser-relay';
 import { connectedBrowser, refOf } from './support/connect-browser';
-import { expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
+import { expectNewTabBlocked, expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
 
 test.use({ buildProfile: 'advanced' });
 
@@ -230,6 +230,11 @@ test('a link or a form the agent clicks in a shared tab never reaches a site out
 test('a redirect, a form, a link or a frame never takes an agent tab to a site outside the grant, with debugger input too', async ({ serviceWorker, openPanel, context }) => {
   await connectAdvanced(serviceWorker, openPanel);
   await expectOffGrantNavigationBlocked({ run, relay, site, siteOrigin, context, serviceWorker });
+});
+
+test('a link or a form that opens a new tab from an agent tab is refused before anything is sent, with debugger input too', async ({ serviceWorker, openPanel, context }) => {
+  await connectAdvanced(serviceWorker, openPanel);
+  await expectNewTabBlocked({ run, site, siteOrigin, context });
 });
 
 test('presses keys in a background agent tab where nothing has focus', async ({ serviceWorker, openPanel, context }) => {

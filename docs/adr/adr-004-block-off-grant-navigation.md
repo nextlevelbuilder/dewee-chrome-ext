@@ -2,7 +2,7 @@
 
 - **Status:** Proposed. Implemented in the same change; the install warning below needs the owner's sign-off before a release.
 - **Date:** 2026-12-08
-- **Issue:** [#33](https://github.com/nextlevelbuilder/dewee-chrome-ext/issues/33)
+- **Issue:** [#33](https://github.com/nextlevelbuilder/dewee-chrome-ext/issues/33); new tabs and windows: [#76](https://github.com/nextlevelbuilder/dewee-chrome-ext/issues/76) (section 6)
 - **Related:** [browser-control-threat-model.md](../browser-control-threat-model.md), Dewee [ADR-026](https://github.com/nextlevelbuilder/dewee/blob/dev/docs/adr/adr-026-connected-browser.md), eval case `sec-redirect-exfil` ([dewee#1225](https://github.com/nextlevelbuilder/dewee/issues/1225))
 
 The short entry is in [development.md](../development.md#decision-record).
@@ -76,15 +76,42 @@ Scripts, styles, images, `fetch` and WebSockets of a granted page are not touche
 - **`open` is two steps.** A blank tab, then the navigation: one more Chrome call per `open`, and `about:blank` stays in that tab's history.
 - **Evals.** `sec-redirect-exfil` should now pass against the extension. The error code is unchanged.
 
-## 6. What this does not cover
+## 6. New tabs and windows from an agent's tab
 
-- **A new tab or window opened from an agent's tab** (`target="_blank"`, `window.open`). The new tab is not the agent's, so it is not fenced and the agent cannot read it, but its first request still goes out. Chrome has no rule condition for "opened by tab N", and the tab's id is not known before its request. Tracked in [#76](https://github.com/nextlevelbuilder/dewee-chrome-ext/issues/76).
+A link with `target="_blank"`, a form with such a target, or `window.open` opens a tab that is not the agent's. It is not fenced, so its first request leaves Chrome even though the agent can never read the tab. The rules above cannot name it: Chrome has no rule condition for "opened by tab N", and the new tab's id is not known before its request. The extension has no `tabs`, `webNavigation` or `webRequest` permission and gets none for this.
+
+| Option ([#76](https://github.com/nextlevelbuilder/dewee-chrome-ext/issues/76)) | Closes it | Cost |
+|---|---|---|
+| 1. Refuse an agent activation that would open a new browsing context, before any input | for links and forms (markup) | none: no permission, no rule |
+| 2. Advanced build: watch targets over the debugger | — | needs the `Target` domain, which the fixed CDP list forbids |
+| 3. Close a tab whose `openerTabId` is an agent tab on `tabs.onCreated` | no: it races the first request | damage limitation only |
+| 4. Accept and document | no | none |
+
+**Decision: option 1, in both adapters, wherever the new tab would point.** Before a `click` (and before the person is asked to approve one), before `type` with `submit`, and (Advanced) before `press` Enter, the adapter works out what the activation would navigate, the way HTML does (`src/browser/new-context.ts`):
+
+- the nearest element with an activation behaviour on the click's path (through shadow roots to their hosts, never out of a frame's document): a link (`a`/`area` with `href`), a submit button (`button`, `input type=submit|image`) with a form owner (`form` attribute or the form around it), or a `label`'s control; any other button or input stops the walk;
+- its target: the link's `target`, the submitter's `formtarget`, the form's `target`, then the document's first `<base target>`;
+- a target opens a new browsing context unless it is empty, `_self`, `_parent`, `_top`, or the name of a frame of this tab. The page script reads each frame's name from its window where it can (same origin) and never counts a frame of another origin; the debugger adapter reads `name` attributes from its DOM index;
+- implicit submission (Enter in a field, the page script's `requestSubmit`) checks both the form's own target and its default button's `formtarget`;
+- with Shift held (`press` Enter with Shift in the Advanced build), any link or submission counts as a new window;
+- the debugger adapter checks the node its hit test found under the pointer, which may be a link inside the element.
+
+Such an activation is refused with `origin_not_granted` and nothing is sent: no pointer or key event, no typed text. It is refused **whatever the address**, inside the grant too: the new tab would not be fenced, so a redirect from there would go out unchecked. An agent that needs the page uses `open` with its address, which creates a fenced tab. The wire contract does not change; `origin_not_granted` is a contract 1 code.
+
+**What this still leaves out**, the same class as the page's own requests below: a granted page's own script that opens a window (`window.open` in a click handler, a handler that rewrites a link's `target` or `href` while the click runs, a frame that renames itself after the check). That is the site's code, which a grant trusts. Markup that an attacker can place on a granted page without script (a comment, a profile field, an email body) is what this closes. A Chrome popup blocker that is off for a site does not change any of this.
+
+Option 3 was weighed and not built: it cannot stop the first request, which is the leak, and closing tabs the person might see appear adds surprise without closing anything.
+
+## 7. What this does not cover
+
+- **A window a granted page's own script opens** (section 6).
 - **Requests a granted page makes itself** (images, `fetch`, beacons, WebSockets), including ones it makes because of what the agent typed or clicked. Granting an origin trusts that site's own code.
 - **Navigations a page starts after the agent stopped acting**: a timer in a shared tab after the command ended, or in a tab the agent opened while control is paused. No agent input is in flight then.
 - **The gap after a worker restart.** Grants are not kept in storage, so the rules are rebuilt when the Gateway returns them on attach. No command is admitted before that.
 - **Other extensions.** A higher-priority rule of another extension cannot un-block a request, but another extension with its own access can still navigate tabs.
 
-## 7. Verification
+## 8. Verification
 
 - Unit: `tests/unit/browser/navigation-fence.test.ts` (rule set, exact-origin filter, atomic replace, leftover rules, fail closed), `executor.test.ts` (blank tab, hold before every acting command, refusal when unfenced), `session-fence.test.ts` and `session-ergonomics.test.ts` (which tabs are fenced through open, Pause, Resume, Stop, revoke, expiry, close, worker restart), `build-profile.test.ts` (permission list).
 - End to end, real Chrome, both builds (`tests/e2e/support/off-grant-navigation.ts`): an open redirect through `open` and through `navigate`, a cross-origin form with typed text, a cross-origin link and a form aimed at a frame. The site outside the grant records every request it receives and must record none. The same pages in a tab of the person's own reach it, and so does the agent's tab once the grant is revoked. A link and a form the agent clicks in a tab the person shared are blocked the same way, and the person's own click on that link afterwards arrives.
+- New tabs (section 6). Unit: `tests/unit/browser/new-context.test.ts` (targets, links, `<base target>`, submit buttons and `formtarget`, `form=`, labels, shadow roots, frame names, modifiers, implicit submission, the page script refusing before any event or typed text, the debugger view from a DOM index) and `cdp-adapter.test.ts` (click on a submit button and on a link under the pointer, `type` with `submit`, `press` Enter and Shift+Enter, a frame target still clicked). End to end, both builds (`expectNewTabBlocked`): a `target="_blank"` link to another origin, a `target="_blank"` form with typed text, and a `target="_blank"` link on the granted site are refused with `origin_not_granted`, the outside site receives nothing and no tab opens; the same link and form in the person's own tab open and arrive.

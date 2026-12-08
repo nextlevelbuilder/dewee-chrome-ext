@@ -42,6 +42,8 @@ import { choiceNeedsApproval, isHighRiskName, isHighRiskTarget, riskRole } from 
 import type { PageErrorDetails, PageRequest } from '../../snapshot';
 import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
+import { indexActivationView } from './cdp-activation';
+import { clickOpensNewContext, submitOpensNewContext } from '../../new-context';
 import { addHints } from '../../outline/hints';
 import { overflows, type OutlineItem, type OutlineMode } from '../../outline/items';
 import { locate, type Locator } from '../../recipes/locator';
@@ -374,7 +376,9 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       }
       case 'clickOrDescribe': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
-        const { described, dom } = await this.describe(tabId, target);
+        const { described, dom, index } = await this.describe(tabId, target);
+        // Refused before the person is asked: approving it would not make the new tab the agent's.
+        if (clickOpensNewContext(indexActivationView(index), target.backend)) return fail('origin_not_granted');
         // An element the document no longer lists cannot be judged: the person is asked.
         if (dom === undefined || isHighRiskTarget(riskRole(dom.tag, dom.attrs.get('href'), described.role), described.name)) {
           // Not clicked: outlined while the person decides (a page the outline fails on is still described).
@@ -421,6 +425,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         const dom = index.get(target.backend);
         if (dom === undefined || isSensitiveNode(dom, nameOf(ax))) return fail('sensitive_field');
         if (!isEditableNode(dom)) return fail('element_not_interactable');
+        // Enter would submit into a new tab or window: refused before anything is typed.
+        if (request.submit && submitOpensNewContext(indexActivationView(index), target.backend)) return fail('origin_not_granted');
         await this.reachable(tabId, target);
         // Focusing a field in a same-site frame moves focus out of the top document; the input
         // watcher must not take that for the person stepping into the frame.
@@ -444,6 +450,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         if (!isAllowedKeyPress(request.key, modifiers)) return fail('internal');
         const frames = await this.frames(tabId);
         const focused = await this.keyTarget(tabId, request.origins, frames);
+        if (request.key === 'Enter' && focused !== undefined) {
+          // Enter activates a focused link or button and submits the form of a focused field; with
+          // Shift it does so into a new window.
+          const view = indexActivationView(await this.document(tabId, frames.main));
+          const shift = modifiers.includes('Shift');
+          if (clickOpensNewContext(view, focused, shift) || (view.tag(focused) === 'INPUT' && submitOpensNewContext(view, focused, shift))) return fail('origin_not_granted');
+        }
         if (isSelectAll(request.key, modifiers)) {
           // Select all only in a field the agent may type into, through the editing command (the
           // same on every platform), never as a page shortcut.
@@ -585,12 +598,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   }
 
   /** What the executor (and the person, on an approval card) is told about the element. */
-  private async describe(tabId: number, target: RefTarget): Promise<{ described: { role: string; name: string; sensitive: boolean; editable: boolean }; dom: DomInfo | undefined }> {
+  private async describe(tabId: number, target: RefTarget): Promise<{ described: { role: string; name: string; sensitive: boolean; editable: boolean }; dom: DomInfo | undefined; index: Map<number, DomInfo> }> {
     const ax = await this.axNode(tabId, target);
-    const dom = (await this.domIndex(tabId, target)).get(target.backend);
+    const index = await this.domIndex(tabId, target);
+    const dom = index.get(target.backend);
     // An element the document no longer lists cannot be checked: it is treated like a secret field.
     const sensitive = dom === undefined || isSensitiveNode(dom, nameOf(ax));
-    return { described: { role: roleOf(ax), name: shownName(ax, dom), sensitive, editable: isEditableNode(dom) }, dom };
+    return { described: { role: roleOf(ax), name: shownName(ax, dom), sensitive, editable: isEditableNode(dom) }, dom, index };
   }
 
   private async highlight(tabId: number, target: RefTarget): Promise<void> {
@@ -627,11 +641,19 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   /** A trusted click at the element's centre, after the hit test there. */
   private async click(tabId: number, target: RefTarget): Promise<void> {
     const point = await this.reachable(tabId, target);
+    // The press lands on what is at the point (the element or something inside it): that is what activates.
+    if (await this.opensNewContext(tabId, point.hit)) throw new CdpFailure('origin_not_granted', false);
     await this.hideHighlight(tabId);
     const base = { x: point.x, y: point.y, button: 'left', clickCount: 1 };
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mousePressed', buttons: 1 });
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 });
+  }
+
+  /** Pressing the node would open a new tab or window, which the navigation fence cannot hold (new-context.ts). */
+  private async opensNewContext(tabId: number, backend: number): Promise<boolean> {
+    const frames = await this.frames(tabId);
+    return clickOpensNewContext(indexActivationView(await this.document(tabId, frames.main)), backend);
   }
 
   /** The element sits in a form (inside a `<form>`, or tied to one by its `form` attribute). */
@@ -785,7 +807,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    * the viewport and that a pointer there lands on the element itself (or a label for it), as the
    * Standard adapter does. Something else there is named (`blocked`).
    */
-  private async reachable(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number }> {
+  /** `hit`: the node a pointer at that point lands on, the element itself or one inside it. */
+  private async reachable(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number; hit: number }> {
     const { x, y, viewport } = await this.centre(tabId, target, scroll);
     let hit: number | undefined;
     try {
@@ -803,7 +826,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       const dom = await this.document(tabId, frames.main);
       if (!this.covers(dom, hit, target.backend)) throw await this.blocked(tabId, dom, hit, target.backend);
     }
-    return { x, y };
+    return { x, y, hit };
   }
 
   /** Scrolls the element into view (unless `scroll` is false) and returns the centre of its box, which must be inside the viewport. */
