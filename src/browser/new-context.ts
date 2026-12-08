@@ -3,7 +3,7 @@
  * document load of an agent's tab inside its grant, but a tab the page opens from there (a link or
  * form with `target="_blank"`, a target no frame of the tab is named) is not the agent's: Chrome
  * cannot fence it before its first request leaves. So the adapters refuse such an activation
- * (`origin_not_granted`) before any input is sent, wherever it points: an address inside the grant
+ * (`origin_not_granted`) before any press or key is sent, wherever it points: an address inside the grant
  * is no safer in an unfenced tab, since a redirect there would go out unchecked.
  *
  * The rules start from the HTML activation behaviour of links (`a`, `area`) and submit buttons, a
