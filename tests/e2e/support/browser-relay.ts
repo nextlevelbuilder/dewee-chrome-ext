@@ -562,6 +562,7 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   <a href="/collect?via=same-site-blank" target="_blank">Same-site offer</a>
   <a href="http://localhost:${port}/collect?via=button-in-link" target="_blank" role="group"><button type="button">Read more</button></a>
   <div><template shadowrootmode="open"><a href="http://localhost:${port}/collect?via=slotted-button" target="_blank" role="group"><slot></slot></a></template><button type="button">Slotted more</button></div>
+  <p><span role="button" aria-label="Slotted text"><template shadowrootmode="open"><a href="http://localhost:${port}/collect?via=slotted-text" target="_blank" role="group"><slot></slot></a></template>Slotted text</span></p>
 </body></html>`;
   // `/checks` is a page whose buttons end in different ways, for action checks: one saves at once,
   // one saves after a moment like a single-page app, one fails to save and says so, one only prints

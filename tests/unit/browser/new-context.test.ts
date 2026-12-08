@@ -42,7 +42,7 @@ describe('targetOpensNewContext', () => {
 const closedRoots = new Map<Element, ShadowRoot>();
 const shadowOf = (el: Element) => el.shadowRoot ?? closedRoots.get(el) ?? null;
 /** The slot a node is assigned to, whatever the mode of the root it is in. */
-const slotOf = (el: Element) => {
+const slotOf = (el: Element | Text) => {
   const root = el.parentElement ? shadowOf(el.parentElement) : null;
   return root ? (Array.from(root.querySelectorAll('slot')).find((slot) => slot.assignedNodes().includes(el)) ?? null) : null;
 };
@@ -54,25 +54,33 @@ const slotOf = (el: Element) => {
 function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof indexDom>; ids: Map<Node, number> } {
   const ids = new Map<Node, number>();
   const slotted: Array<[DomNode, Element]> = [];
+  const slotFor = (out: DomNode, n: Element | Text) => {
+    const slot = slots ? slotOf(n) : null;
+    if (slot) slotted.push([out, slot]);
+  };
   let next = 1000;
   let frames = 1;
   const convert = (n: Node, frame: string, documentElement = false): DomNode => {
     next += 1;
     ids.set(n, next);
     const base = { nodeId: next, backendNodeId: next };
-    const children = () => Array.from(n.childNodes).filter((c) => c.nodeType === 1).map((c) => convert(c, frame));
+    const children = () => Array.from(n.childNodes).filter((c) => c.nodeType === 1 || c.nodeType === 3).map((c) => convert(c, frame));
     if (n.nodeType === 9) {
       const root = (n as Document).documentElement;
       return { ...base, nodeType: 9, nodeName: '#document', children: root ? [convert(root, frame, true)] : [] };
     }
     if (n.nodeType === 11) return { ...base, nodeType: 11, nodeName: '#document-fragment', children: children() };
+    if (n.nodeType === 3) {
+      const text: DomNode = { ...base, nodeType: 3, nodeName: '#text', nodeValue: n.nodeValue ?? '' };
+      slotFor(text, n as Text);
+      return text;
+    }
     const el = n as Element;
     const out: DomNode = { ...base, nodeType: 1, nodeName: el.nodeName, attributes: Array.from(el.attributes).flatMap((a) => [a.name, a.value]), children: children() };
     if (documentElement) out.frameId = frame;
     const shadow = shadowOf(el);
     if (shadow) out.shadowRoots = [convert(shadow, frame)];
-    const slot = slots ? slotOf(el) : null;
-    if (slot) slotted.push([out, slot]);
+    slotFor(out, el);
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
       frames += 1;
       out.frameId = `F${frames}`;
@@ -161,6 +169,15 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     // A named slot under a same-tab link: the default slot's link does not apply.
     expect(opens('named')).toBe(false);
     expect(opens('plain')).toBe(false);
+  });
+
+  it('checks the slot the own text of a host goes to, since a press on the host can land on that text', () => {
+    document.body.innerHTML = '<div id="host" role="button">Slotted text</div><div id="calm" role="button">Calm text</div><div id="bare">Bare text</div>';
+    byId('host').attachShadow({ mode: 'open' }).innerHTML = '<a href="https://outside.example/c" target="_blank"><slot></slot></a>';
+    byId('calm').attachShadow({ mode: 'open' }).innerHTML = '<a href="/here"><slot></slot></a>';
+    expect(opens('host')).toBe(true);
+    expect(opens('calm')).toBe(false);
+    expect(opens('bare')).toBe(false);
   });
 
   it('finds the slot in a closed shadow root and in nested slots', () => {

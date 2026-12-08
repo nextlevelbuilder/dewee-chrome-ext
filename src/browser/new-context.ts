@@ -25,6 +25,11 @@ export interface ActivationView<N> {
    * shadow tree; a shadow root goes to its host; the walk stops at the document.
    */
   parent(node: N): N | null;
+  /**
+   * For a shadow host: the slots its own text children are assigned to. That text is rendered
+   * inside the shadow tree, so a press on the host's box can land on it and act through the slot.
+   */
+  textSlots(node: N): N[];
   /** The form a button or field submits (`form` attribute or the form around it). */
   formOwner(node: N): N | null;
   /** The control a `label` activates. */
@@ -75,6 +80,8 @@ function submissionTarget<N>(view: ActivationView<N>, form: N, submitter: N | nu
  * or Meta), which sends any link or form submission to a new tab or window whatever its target.
  */
 export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified = false, depth = 0): boolean {
+  // A host whose text is slotted: the press may land on that text, whose path runs through the slot.
+  if (view.textSlots(el).some((slot) => clickOpensNewContext(view, slot, modified, depth))) return true;
   const passed: N[] = [];
   let node: N | null = el;
   for (let steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
@@ -159,7 +166,7 @@ function shadowRootOf(host: Element): ShadowRoot | null {
  * The slot `el` is assigned to. `assignedSlot` hides a slot in a closed shadow root, so those are
  * found by asking the slots of the parent's shadow root which nodes they hold.
  */
-function assignedSlotOf(el: Element): Element | null {
+function assignedSlotOf(el: Element | Text): Element | null {
   if (el.assignedSlot) return el.assignedSlot;
   const host = el.parentElement;
   const root = host === null ? null : shadowRootOf(host);
@@ -181,6 +188,15 @@ export function domActivationView(top: Document): ActivationView<Element> {
       const root = el.parentNode;
       // A shadow root: the click goes on to its host.
       return root !== null && root.nodeType === 11 ? ((root as ShadowRoot).host ?? null) : null;
+    },
+    textSlots: (el) => {
+      if (shadowRootOf(el) === null) return [];
+      const slots = new Set<Element>();
+      for (const child of Array.from(el.childNodes)) {
+        const slot = child.nodeType === 3 ? assignedSlotOf(child as Text) : null;
+        if (slot !== null) slots.add(slot);
+      }
+      return [...slots];
     },
     formOwner: (el) => (FORM_CONTROLS.has(el.tagName.toUpperCase()) ? ((el as HTMLButtonElement).form ?? null) : null),
     labelControl: (el) => (el as HTMLLabelElement).control ?? null,

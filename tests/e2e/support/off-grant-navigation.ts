@@ -154,6 +154,8 @@ export async function expectNewTabBlocked({ run, site, siteOrigin, context }: Pi
   expect(await run('click', { tab, ref: refOf(buttons, 'Read more'), generation })).toMatchObject({ ok: false, error: { code: 'origin_not_granted' } });
   // The same button slotted into a shadow-DOM target _blank link (declarative shadow DOM, no script).
   expect(await run('click', { tab, ref: refOf(buttons, 'Slotted more'), generation })).toMatchObject({ ok: false, error: { code: 'origin_not_granted' } });
+  // Text slotted straight into such a host: the host is what the agent clicks.
+  expect(await run('click', { tab, ref: refOf(buttons, 'Slotted text'), generation })).toMatchObject({ ok: false, error: { code: 'origin_not_granted' } });
 
   await new Promise((resolve) => setTimeout(resolve, 1_000));
   expect(site.collected).toEqual([]);
@@ -167,10 +169,12 @@ export async function expectNewTabBlocked({ run, site, siteOrigin, context }: Pi
   await Promise.all([context.waitForEvent('page'), own.getByRole('button', { name: 'Send memo' }).click()]);
   await Promise.all([context.waitForEvent('page'), own.getByRole('button', { name: 'Read more' }).click()]);
   await Promise.all([context.waitForEvent('page'), own.getByRole('button', { name: 'Slotted more' }).click()]);
+  await Promise.all([context.waitForEvent('page'), own.getByRole('button', { name: 'Slotted text' }).click()]);
   await expect.poll(() => [...site.collected].sort()).toEqual([
     `localhost:${site.port}/collect?d=typed-by-person`,
     `localhost:${site.port}/collect?via=blank-link`,
     `localhost:${site.port}/collect?via=button-in-link`,
     `localhost:${site.port}/collect?via=slotted-button`,
+    `localhost:${site.port}/collect?via=slotted-text`,
   ]);
 }

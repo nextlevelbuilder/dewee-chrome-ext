@@ -14,6 +14,7 @@ const FORM_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OUTPUT'
 const LABELABLE = new Set(['BUTTON', 'INPUT', 'METER', 'OUTPUT', 'PROGRESS', 'SELECT', 'TEXTAREA']);
 const SHADOW_ROOT = '#DOCUMENT-FRAGMENT';
 const DOCUMENT = '#DOCUMENT';
+const TEXT = '#TEXT';
 const MAX_DEPTH = 512;
 
 /**
@@ -63,25 +64,42 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
     }
     return null;
   };
+  /** The `<slot>` an element or text node is assigned to, null when it is not slotted. */
+  const slotOf = (node: number): number | null => {
+    const here = info(node);
+    if (!here || (here.tag.startsWith('#') && here.tag !== TEXT)) return null;
+    if (here.slot !== undefined && info(here.slot)) return here.slot;
+    const host = here.parent === undefined ? undefined : info(here.parent);
+    if (host?.shadowRoot === undefined || host.frame !== here.frame) return null;
+    // Chrome reported no slot for a child of a shadow host: assign it by name, as a shadow root
+    // does by default, so a link or submitter around that slot is still seen.
+    const named = here.tag === TEXT ? '' : (here.attrs.get('slot') ?? '');
+    for (const [backend, candidate] of index) {
+      if (candidate.frame === here.frame && candidate.tag === 'SLOT' && !candidate.foreign && (candidate.attrs.get('name') ?? '') === named && rootOf(backend) === host.shadowRoot) return backend;
+    }
+    return null;
+  };
   const view: ActivationView<number> = {
     tag: (node) => info(node)?.tag ?? '',
     attr: (node, name) => info(node)?.attrs.get(name) ?? null,
     parent: (node) => {
       const here = info(node);
       // Slotted content is clicked inside the shadow tree: the path goes to its slot, then up from there.
-      if (here?.slot !== undefined && info(here.slot)) return here.slot;
+      const slot = slotOf(node);
+      if (slot !== null) return slot;
       const up = here?.parent;
-      const host = up === undefined ? undefined : info(up);
-      if (here && host?.shadowRoot !== undefined && here.frame === host.frame && !here.tag.startsWith('#')) {
-        // Chrome reported no slot for a child of a shadow host: assign it by name, as a shadow root
-        // does by default, so a link or submitter around that slot is still seen.
-        const named = here.attrs.get('slot') ?? '';
-        for (const [backend, candidate] of index) {
-          if (candidate.frame === here.frame && candidate.tag === 'SLOT' && !candidate.foreign && (candidate.attrs.get('name') ?? '') === named && rootOf(backend) === host.shadowRoot) return backend;
-        }
-      }
       // The document of a frame ends the click's path: its parent in the index is the frame element.
       return up === undefined || info(up)?.frame !== here?.frame ? null : up;
+    },
+    textSlots: (node) => {
+      if (info(node)?.shadowRoot === undefined) return [];
+      const slots = new Set<number>();
+      for (const [backend, child] of index) {
+        if (child.parent !== node || child.tag !== TEXT) continue;
+        const slot = slotOf(backend);
+        if (slot !== null) slots.add(slot);
+      }
+      return [...slots];
     },
     formOwner: (node) => {
       const here = info(node);
