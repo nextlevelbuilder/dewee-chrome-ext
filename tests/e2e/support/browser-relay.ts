@@ -16,6 +16,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
+import { PRIMITIVE_PAGES } from './primitive-pages';
 
 export const RELAY_API_KEY = 'e2e-personal-key-not-a-secret';
 export const AGENT = { id: '0f6b6d55-1b36-4e2e-9a39-5a1f6a0c0a01', key: 'researcher', name: 'Researcher' };
@@ -46,7 +47,7 @@ export interface CommandOutcome {
   command_id: string;
   ok: boolean;
   result?: Record<string, unknown>;
-  error?: { code: string; message: string };
+  error?: { code: string; message: string; details?: Record<string, unknown> };
   /** The action-check report, when the command asked for checks. */
   qgp?: Record<string, unknown>;
 }
@@ -167,7 +168,7 @@ export class BrowserRelay {
     const grantId = options.grantId ?? this.activeGrant()?.grant_id;
     if (!connection?.deviceId || !grantId) throw new Error('no attached device or grant');
     const commandId = randomUUID();
-    const interact = ['open', 'navigate', 'click', 'type', 'press', 'close', 'recipe_run'].includes(action);
+    const interact = ['open', 'navigate', 'click', 'type', 'press', 'close', 'recipe_run', 'select', 'hover', 'history'].includes(action);
     const outcome = new Promise<CommandOutcome>((resolve) => this.waiters.set(commandId, resolve));
     connection.send({
       type: 'event',
@@ -574,6 +575,8 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
     if (req.url === '/shadow-frame') return void html(shadowFrame(port));
     if (req.url === '/blank-editor') return void html(blankEditor);
     if (req.url === '/slow') return void html(slow);
+    const primitive = PRIMITIVE_PAGES[req.url ?? ''];
+    if (primitive) return void html(primitive);
     if (req.url === '/app') return void html(app(port));
     if (req.url === '/checks' || req.url?.startsWith('/checks?')) return void html(checks);
     if (req.url === '/checks/done') return void html(checksDone);
