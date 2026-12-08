@@ -54,15 +54,17 @@ export function useRecorder(tab: ActiveTab | null, gate: RecorderGate, api?: Rec
 
   // A recording never outlives its Stop button or its workspace: the recorder being turned off or
   // hidden, another workspace being chosen, and the panel closing each end it and drop its steps.
-  useEffect(
-    () => () => {
+  // Leaving no owner ends nothing: there was no recording then, and a Record pressed after the
+  // render that gave an owner but before its effects ran belongs to that owner.
+  useEffect(() => {
+    if (!owner) return;
+    return () => {
       shuts.current += 1;
       session.current?.stop();
       session.current = null;
       setState(IDLE);
-    },
-    [owner],
-  );
+    };
+  }, [owner]);
 
   const start = useCallback(async () => {
     if (!owner || !tab || !available || session.current) return;
