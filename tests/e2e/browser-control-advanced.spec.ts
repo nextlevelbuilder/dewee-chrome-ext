@@ -11,7 +11,7 @@ import type { BrowserContext, Page, Worker } from '@playwright/test';
 import { dumpStorage, expect, test } from './fixtures';
 import { BrowserRelay, startPageServer } from './support/browser-relay';
 import { connectedBrowser, refOf } from './support/connect-browser';
-import { expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
+import { expectNewTabBlocked, expectOffGrantNavigationBlocked, expectSharedTabNavigationBlocked } from './support/off-grant-navigation';
 
 test.use({ buildProfile: 'advanced' });
 
@@ -230,6 +230,36 @@ test('a link or a form the agent clicks in a shared tab never reaches a site out
 test('a redirect, a form, a link or a frame never takes an agent tab to a site outside the grant, with debugger input too', async ({ serviceWorker, openPanel, context }) => {
   await connectAdvanced(serviceWorker, openPanel);
   await expectOffGrantNavigationBlocked({ run, relay, site, siteOrigin, context, serviceWorker });
+});
+
+test('a link or a form that opens a new tab from an agent tab is refused before anything is sent, with debugger input too', async ({ serviceWorker, openPanel, context }) => {
+  await connectAdvanced(serviceWorker, openPanel);
+  await expectNewTabBlocked({ run, site, siteOrigin, context });
+});
+
+test.describe('with site isolation as desktop Chrome has it', () => {
+  // Headless Playwright leaves these off, and then the debugger's hit test sees into every frame.
+  test.use({ chromeArgs: ['--site-per-process', '--enable-features=IsolateSandboxedIframes'] });
+
+  test('a debugger click whose point lies over a frame it cannot read is refused, and opens no tab', async ({ serviceWorker, openPanel, context }) => {
+    await connectAdvanced(serviceWorker, openPanel);
+    const opened = await run('open', { url: `${siteOrigin}/new-tab-frame` });
+    expect(opened).toMatchObject({ ok: true, result: { title: 'E2E New Tab Frame' } });
+    const tab = (opened.result as { tab: string }).tab;
+    const { text, generation } = (await run('snapshot', { tab })).result as { text: string; generation: number };
+    const pages = context.pages().length;
+
+    expect(await run('click', { tab, ref: refOf(text, 'Framed offer'), generation })).toMatchObject({ ok: false, error: { code: 'origin_not_granted' } });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    expect(context.pages()).toHaveLength(pages);
+    expect(site.collected).toEqual([]);
+
+    // The person's own press on the same spot goes into the frame and opens the tab the agent was refused.
+    const own = await context.newPage();
+    await own.goto(`${siteOrigin}/new-tab-frame`);
+    await Promise.all([context.waitForEvent('page'), own.getByRole('button', { name: 'Framed offer' }).click()]);
+    await expect.poll(() => site.collected).toEqual([`127.0.0.1:${site.port}/collect?via=framed-blank`]);
+  });
 });
 
 test('presses keys in a background agent tab where nothing has focus', async ({ serviceWorker, openPanel, context }) => {

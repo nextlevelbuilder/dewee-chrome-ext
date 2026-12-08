@@ -1,0 +1,194 @@
+/**
+ * The debugger adapter's view for new-context.ts: the same decision as the page script, read from
+ * the DOM index of one `DOM.getDocument` (cdp-outline.ts). Only tag names and attributes are used.
+ * Like the page script's view it is fail-closed: every `<base target>` and every submitter of a
+ * form in the frame's document, shadow trees included, is offered to the decision.
+ *
+ * Frames are known here by their `name` attribute only (nothing is evaluated in the page), so a
+ * target names a frame of this tab when an `<iframe>`/`<frame>` of the acting document, or of a
+ * document below it that the index holds, carries it. A target naming anything else (a sibling or
+ * parent frame, an out-of-process frame) counts as a new window and is refused.
+ */
+import type { ActivationView } from '../../new-context';
+import type { DomInfo } from './cdp-outline';
+
+const FORM_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OUTPUT', 'FIELDSET', 'OBJECT']);
+const LABELABLE = new Set(['BUTTON', 'INPUT', 'METER', 'OUTPUT', 'PROGRESS', 'SELECT', 'TEXTAREA']);
+const SHADOW_ROOT = '#DOCUMENT-FRAGMENT';
+const DOCUMENT = '#DOCUMENT';
+const TEXT = '#TEXT';
+const MAX_DEPTH = 512;
+
+/**
+ * A labelable element, as `HTMLLabelElement.control` counts them: an HTML element of these tags,
+ * an `input` only when it is not `type=hidden`. A label whose `for` names anything else has no
+ * control, so its click goes on to a link around it.
+ */
+function labelable(node: DomInfo | undefined): boolean {
+  if (!node || node.foreign || !LABELABLE.has(node.tag)) return false;
+  return node.tag !== 'INPUT' || (node.attrs.get('type') ?? '').toLowerCase() !== 'hidden';
+}
+
+export function indexActivationView(index: ReadonlyMap<number, DomInfo>): ActivationView<number> {
+  const info = (node: number) => index.get(node);
+  /** The root of the node's tree: the shadow root it is in, or the document of its frame. */
+  const rootOf = (node: number): number => {
+    let at = node;
+    for (let depth = 0; depth < MAX_DEPTH; depth += 1) {
+      const here = info(at);
+      if (!here || here.tag === SHADOW_ROOT || here.tag === DOCUMENT) return at;
+      const up = here.parent;
+      if (up === undefined || info(up)?.frame !== here.frame) return at;
+      at = up;
+    }
+    return at;
+  };
+  /** The first element with this id in tree order, in the same tree as `scope` (as `for` and `form` resolve it). */
+  const byId = (scope: number, id: string): number | null => {
+    if (id === '') return null;
+    const root = rootOf(scope);
+    for (const [backend, node] of index) if (node.attrs.get('id') === id && rootOf(backend) === root) return backend;
+    return null;
+  };
+  /** Ancestors within the node's own tree: not across a shadow root, not out of its frame. */
+  const within = (node: number, test: (node: DomInfo) => boolean): number | null => {
+    const frame = info(node)?.frame;
+    let at = info(node)?.parent;
+    for (let depth = 0; at !== undefined && depth < MAX_DEPTH; at = info(at)?.parent, depth += 1) {
+      const up = info(at);
+      if (!up || up.frame !== frame || up.tag === SHADOW_ROOT) return null;
+      if (test(up)) return at;
+    }
+    return null;
+  };
+  /** The `<slot>` an element or text node is assigned to, null when it is not slotted. */
+  const slotOf = (node: number): number | null => {
+    const here = info(node);
+    if (!here || (here.tag.startsWith('#') && here.tag !== TEXT)) return null;
+    if (here.slot !== undefined && info(here.slot)) return here.slot;
+    const host = here.parent === undefined ? undefined : info(here.parent);
+    if (host?.shadowRoot === undefined || host.frame !== here.frame) return null;
+    // Chrome reported no slot for a child of a shadow host: assign it by name, as a shadow root
+    // does by default, so a link or submitter around that slot is still seen.
+    const named = here.tag === TEXT ? '' : (here.attrs.get('slot') ?? '');
+    for (const [backend, candidate] of index) {
+      if (candidate.frame === here.frame && candidate.tag === 'SLOT' && !candidate.foreign && (candidate.attrs.get('name') ?? '') === named && rootOf(backend) === host.shadowRoot) return backend;
+    }
+    return null;
+  };
+  /** The form a control names with its `form` attribute, or the nearest `FORM` around it, whatever its namespace. */
+  const formFound = (node: number): number | null => {
+    const here = info(node);
+    if (!here || !FORM_CONTROLS.has(here.tag)) return null;
+    const id = here.attrs.get('form');
+    if (id !== undefined) {
+      const form = byId(node, id);
+      return form !== null && info(form)?.tag === 'FORM' ? form : null;
+    }
+    return within(node, (up) => up.tag === 'FORM');
+  };
+  /** The form found is surely the owner only when it and the control are HTML elements of an HTML document. */
+  const definiteOwner = (node: number): number | null => {
+    const form = formFound(node);
+    return form !== null && !info(node)?.foreign && !info(form)?.foreign ? form : null;
+  };
+  /**
+   * See `ActivationView.parserFormOwners`: every `FORM` of the element's tree. Names alone cannot
+   * tell an SVG `<form>` or `<button>` from an HTML one in a non-HTML document, where every element
+   * is foreign, so a foreign control or form is never a definite owner: all the tree's forms count.
+   */
+  const parserOwners = (node: number): number[] => {
+    const here = info(node);
+    if (!here || !FORM_CONTROLS.has(here.tag) || definiteOwner(node) !== null) return [];
+    // An HTML control whose `form` attribute names no form has none.
+    if (!here.foreign && here.attrs.has('form') && formFound(node) === null) return [];
+    const root = rootOf(node);
+    const forms: number[] = [];
+    for (const [backend, candidate] of index) {
+      if (candidate.tag === 'FORM' && candidate.frame === here.frame && rootOf(backend) === root) forms.push(backend);
+    }
+    return forms;
+  };
+  /** The frame of the node's document and every frame below it whose document the index holds. */
+  const framesFrom = (node: number): Set<string> => {
+    const start = info(node)?.frame;
+    const frames = new Set<string>(start === undefined ? [] : [start]);
+    for (let grew = frames.size > 0; grew; ) {
+      grew = false;
+      for (const candidate of index.values()) {
+        if (candidate.childFrame !== undefined && frames.has(candidate.frame) && !frames.has(candidate.childFrame)) {
+          frames.add(candidate.childFrame);
+          grew = true;
+        }
+      }
+    }
+    return frames;
+  };
+  const view: ActivationView<number> = {
+    tag: (node) => info(node)?.tag ?? '',
+    attr: (node, name) => info(node)?.attrs.get(name) ?? null,
+    parent: (node) => {
+      const here = info(node);
+      // Slotted content is clicked inside the shadow tree: the path goes to its slot, then up from there.
+      const slot = slotOf(node);
+      if (slot !== null) return slot;
+      const up = here?.parent;
+      // The document of a frame ends the click's path: its parent in the index is the frame element.
+      return up === undefined || info(up)?.frame !== here?.frame ? null : up;
+    },
+    textSlots: (node) => {
+      if (info(node)?.shadowRoot === undefined) return [];
+      const slots = new Set<number>();
+      for (const [backend, child] of index) {
+        if (child.parent !== node || child.tag !== TEXT) continue;
+        const slot = slotOf(backend);
+        if (slot !== null) slots.add(slot);
+      }
+      return [...slots];
+    },
+    formOwner: definiteOwner,
+    // Chrome gives non-HTML elements (and every element of a non-HTML document) lower-case names.
+    foreign: (node) => info(node)?.foreign === true,
+    parserFormOwners: parserOwners,
+    labelControl: (node) => {
+      const here = info(node);
+      if (!here) return null;
+      const id = here.attrs.get('for');
+      if (id !== undefined) {
+        const control = byId(node, id);
+        return control !== null && labelable(info(control)) ? control : null;
+      }
+      for (const [backend, candidate] of index) {
+        if (candidate.frame === here.frame && labelable(candidate) && within(backend, (up) => up === here) !== null) return backend;
+      }
+      return null;
+    },
+    formButtons: (form) => {
+      const frame = info(form)?.frame;
+      return [...index.keys()].filter((backend) => info(backend)?.frame === frame && ['BUTTON', 'INPUT'].includes(info(backend)?.tag ?? '') && (view.formOwner(backend) === form || parserOwners(backend).includes(form)));
+    },
+    // Every `<base target>` of the node's document: shadow trees and SVG-namespaced ones included.
+    baseTargets: (node) => {
+      const frame = info(node)?.frame;
+      if (frame === undefined) return [];
+      const targets: string[] = [];
+      for (const candidate of index.values()) {
+        const target = candidate.attrs.get('target');
+        if (candidate.frame === frame && candidate.tag === 'BASE' && target !== undefined) targets.push(target);
+      }
+      return targets;
+    },
+    // Only an element that holds a frame (an SVG-namespaced `iframe`, say, holds none), in the
+    // acting node's document or below it: a sibling frame a sandboxed document names is a new window.
+    hasFrame: (node, name) => {
+      const frames = framesFrom(node);
+      return [...index.values()].some((owner) => (owner.tag === 'IFRAME' || owner.tag === 'FRAME') && owner.childFrame !== undefined && frames.has(owner.frame) && owner.attrs.get('name') === name);
+    },
+    documentElements: (node) => {
+      const frame = info(node)?.frame;
+      if (frame === undefined) return [];
+      return [...index].flatMap(([backend, candidate]) => (candidate.frame === frame && !candidate.tag.startsWith('#') ? [backend] : []));
+    },
+  };
+  return view;
+}

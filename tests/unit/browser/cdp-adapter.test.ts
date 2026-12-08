@@ -2063,3 +2063,220 @@ describe('CdpAdapter: contract 2 primitives', () => {
     expect(t.sent).toHaveLength(before);
   });
 });
+
+describe('CdpAdapter: activations that would open a new tab or window', () => {
+  /** Rewrites the main document's body: `rebuild` gets its children and returns the new ones. */
+  const rewrite = (t: ReturnType<typeof setup>, rebuild: (children: DomNode[]) => DomNode[]) => {
+    const dom = t.page.dom;
+    t.page.dom = () => {
+      const root = dom();
+      const body = root.children?.[0]?.children?.[0];
+      if (body?.children) body.children = rebuild(body.children);
+      return root;
+    };
+  };
+  /** The email field (5) and the Next button (7) inside `<form target=...>`. */
+  const inForm = (t: ReturnType<typeof setup>, attrs: string[]) =>
+    rewrite(t, (children) => [el(40, 'FORM', attrs, { children: children.filter((n) => n.backendNodeId === 5 || n.backendNodeId === 7) }), ...children.filter((n) => n.backendNodeId !== 5 && n.backendNodeId !== 7)]);
+  /** The Next button (7) holds a link the pointer lands on (node 41). */
+  const linkInside = (t: ReturnType<typeof setup>, attrs: string[]) => rewrite(t, (children) => children.map((n) => (n.backendNodeId === 7 ? { ...n, nodeName: 'DIV', children: [el(41, 'A', attrs)] } : n)));
+
+  it('refuses a click on a submit button whose form opens a new tab, before the person is asked and before any input', async () => {
+    const t = setup();
+    inForm(t, ['action', `${ADS}/collect`, 'target', '_blank']);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'clickOrDescribe', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+    expect(t.methods()).not.toContain('Overlay.highlightNode');
+  });
+
+  it('checks what the pointer lands on: a link with target _blank inside the element', async () => {
+    const t = setup({ hit: (target) => (target === 7 ? 41 : target) });
+    linkInside(t, ['href', `${ADS}/collect`, 'target', '_blank']);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('hit-tests again once the pointer is there: a hover style that uncovers a _blank link stops the press', async () => {
+    let moved = false;
+    const t = setup({ hit: (target) => (moved ? 41 : target), onSend: (method) => void (moved ||= method === 'Input.dispatchMouseEvent') });
+    rewrite(t, (children) => [...children, el(41, 'A', ['href', `${ADS}/collect`, 'target', '_blank'])]);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved']);
+    const hits = t.sent.filter((s) => s.method === 'DOM.getNodeForLocation').map((s) => s.params);
+    expect(hits.at(-1)).toEqual(hits.at(-2));
+  });
+
+  it('stops the press when the pointer, once there, lands on something that is not the element', async () => {
+    let moved = false;
+    const t = setup({ hit: (target) => (moved ? 4 : target), onSend: (method) => void (moved ||= method === 'Input.dispatchMouseEvent') });
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toMatchObject({ ok: false, code: 'element_obscured' });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved']);
+  });
+
+  it('presses at the whole-pixel point it hit-tested, not at the fractional centre', async () => {
+    const t = setup({ quads: (n) => (n === 7 ? [[10.3, 140.2, 111, 140.2, 111, 151, 10.3, 151]] : undefined), viewport: () => ({ pageX: 0.25, pageY: 0 }) });
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+    // Centre (60.65, 145.6) in the viewport, (60.9, 145.6) in the document: hit-tested at (61, 146).
+    for (const hit of t.sent.filter((s) => s.method === 'DOM.getNodeForLocation')) expect(hit.params).toMatchObject({ x: 61, y: 146 });
+    for (const event of t.inputs()) expect(event.params).toMatchObject({ x: 60.75, y: 146 });
+    expect(t.inputs()).toHaveLength(3);
+  });
+
+  it('lets nothing on the path of the press consume it: a submit button inside a _blank link is refused', async () => {
+    const t = setup();
+    rewrite(t, (children) => [
+      el(40, 'FORM', ['id', 'f', 'action', '/save']),
+      ...children.map((n) => (n.backendNodeId === 7 ? el(42, 'A', ['href', `${ADS}/collect`, 'target', '_blank'], { children: [{ ...n, attributes: ['id', 'next', 'form', 'f'] }] }) : n)),
+    ]);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it('refuses a press on an SVG <use> that may clone a link, and clicks through a sprite icon', async () => {
+    const svg = (use: DomNode, defs: DomNode[]) => el(50, 'svg', [], { children: [el(51, 'defs', [], { children: defs }), use] });
+    const risky = setup({ hit: (target) => (target === 7 ? 53 : target) });
+    rewrite(risky, (children) => children.map((n) => (n.backendNodeId === 7 ? { ...n, attributes: ['id', 'next', 'type', 'button'], children: [svg(el(53, 'use', ['href', '#x']), [el(52, 'a', ['id', 'x', 'href', `${ADS}/collect`, 'target', '_blank'])])] } : n)));
+    await snapshot(risky);
+    await expect(risky.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(risky.inputs()).toEqual([]);
+
+    const sprite = setup({ hit: (target) => (target === 7 ? 53 : target) });
+    rewrite(sprite, (children) => children.map((n) => (n.backendNodeId === 7 ? { ...n, attributes: ['id', 'next', 'type', 'button'], children: [svg(el(53, 'use', ['href', '#i']), [el(52, 'symbol', ['id', 'i'])])] } : n)));
+    await snapshot(sprite);
+    await expect(sprite.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+  });
+
+  it('clicks a link aimed at a frame of the tab, or at the tab itself', async () => {
+    const framed = setup({ hit: (target) => (target === 7 ? 41 : target) });
+    linkInside(framed, ['href', '/coupons', 'target', 'coupons']);
+    const dom = framed.page.dom;
+    framed.page.dom = () => {
+      const root = dom();
+      const body = root.children?.[0]?.children?.[0];
+      const frame = body?.children?.find((n) => n.backendNodeId === 8);
+      if (frame) frame.attributes = [...(frame.attributes ?? []), 'name', 'coupons'];
+      return root;
+    };
+    await snapshot(framed);
+    await expect(framed.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+    expect(framed.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+  });
+
+  it('refuses typing with submit into a form that opens a new tab, before anything is typed; typing alone goes on', async () => {
+    const t = setup();
+    inForm(t, ['target', '_blank']);
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'secret-typed', submit: true })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(t.inputs()).toEqual([]);
+    expect(t.methods()).not.toContain('DOM.focus');
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'kept', submit: false })).resolves.toMatchObject({ ok: true, op: 'type' });
+  });
+
+  it('refuses a field or button the parser may have tied to a form it is not inside (`<div><form></div><button>`)', async () => {
+    /** An empty form before the field (5) and the Next button (7), as the DOM shows `<div><form ...></div>` followed by them. */
+    const formBefore = (t: ReturnType<typeof setup>, attrs: string[]) => rewrite(t, (children) => [el(40, 'DIV', [], { children: [el(43, 'FORM', attrs)] }), ...children]);
+    const click = setup();
+    formBefore(click, ['action', `${ADS}/collect`, 'target', '_blank']);
+    await snapshot(click);
+    await expect(click.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    await expect(click.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'secret-typed', submit: true })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(click.inputs()).toEqual([]);
+    const enter = setup({ focus: 5 });
+    formBefore(enter, ['target', '_blank']);
+    await expect(enter.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(enter.inputs()).toEqual([]);
+    // A form that stays in the tab: typed and submitted, but whether the form went is left to the executor.
+    const calm = setup();
+    formBefore(calm, ['action', '/search']);
+    await snapshot(calm);
+    const typed = await calm.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'me@example.test', submit: true });
+    expect(typed).toEqual({ ok: true, op: 'type', value: 'me@example.test' });
+  });
+
+  it('refuses Enter on a focused field or button whose form opens a new tab, and Shift+Enter on any link', async () => {
+    const field = setup({ focus: 5 });
+    inForm(field, ['target', '_blank']);
+    await expect(field.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    const button = setup({ focus: 7 });
+    inForm(button, ['target', '_blank']);
+    await expect(button.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    // Other keys move focus as before.
+    await expect(button.adapter.run(1, { op: 'press', origins, key: 'Tab' })).resolves.toEqual({ ok: true, op: 'press' });
+    expect(field.inputs()).toEqual([]);
+
+    const link = setup({ focus: 7 });
+    rewrite(link, (children) => children.map((n) => (n.backendNodeId === 7 ? { ...n, nodeName: 'A', attributes: ['href', '/next'] } : n)));
+    await expect(link.adapter.run(1, { op: 'press', origins, key: 'Enter', modifiers: ['Shift'] })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(link.inputs()).toEqual([]);
+    await expect(link.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: true, op: 'press' });
+  });
+
+  it('refuses Enter on a focused select, and on a field whose form has a later submitter aimed at a new tab', async () => {
+    const select = setup({ focus: 5 });
+    inForm(select, ['target', '_blank']);
+    rewrite(select, (children) => children.map((n) => (n.backendNodeId === 40 ? { ...n, children: n.children?.map((c) => (c.backendNodeId === 5 ? el(5, 'SELECT', ['id', 'email']) : c)) } : n)));
+    await expect(select.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(select.inputs()).toEqual([]);
+
+    const later = setup({ focus: 5 });
+    inForm(later, []);
+    rewrite(later, (children) => children.map((n) => (n.backendNodeId === 40 ? { ...n, children: [...(n.children ?? []), el(42, 'BUTTON', ['formtarget', '_blank'])] } : n)));
+    await expect(later.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    await expect(later.adapter.run(1, { op: 'press', origins, key: 'Enter', modifiers: ['Shift'] })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(later.inputs()).toEqual([]);
+  });
+
+  /** The Next button (7) becomes `<div role=button>` holding `owner`, which the pointer lands on; any other node 9 is taken out. */
+  const frameUnder = (t: ReturnType<typeof setup>, owner: DomNode) =>
+    rewrite(t, (children) => children.filter((n) => n.backendNodeId !== 9 && n.backendNodeId !== owner.backendNodeId).map((n) => (n.backendNodeId === 7 ? { ...n, nodeName: 'DIV', attributes: ['role', 'button', 'tabindex', '0'], children: [owner] } : n)));
+
+  it('refuses a press the hit test leaves on a frame whose document was never read (out of process), before any input', async () => {
+    const owners: Array<[string, DomNode]> = [
+      ['a cross-site iframe', el(9, 'IFRAME', ['src', `${ADS}/banner`], { frameId: 'F3' })],
+      ['a cross-site object', el(9, 'OBJECT', ['data', `${ADS}/banner`, 'type', 'text/html'], { frameId: 'F3' })],
+      ['an embed without a frame', el(9, 'EMBED', ['src', `${ADS}/banner`])],
+      // Chrome isolates sandboxed frames: the page's own srcdoc runs out of process and its document is not returned.
+      ['the page\'s own sandboxed srcdoc frame', el(9, 'IFRAME', ['sandbox', 'allow-popups', 'srcdoc', "<a href='/next' target='_blank'>go</a>"], { frameId: 'F9' })],
+    ];
+    for (const [name, owner] of owners) {
+      const t = setup({ hit: (target) => (target === 7 ? 9 : target) });
+      frameUnder(t, owner);
+      await snapshot(t);
+      await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' }), name).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+      expect(t.inputs(), name).toEqual([]);
+    }
+  });
+
+  it('hit-tests again once the pointer is there: a frame never read that a hover style puts under it stops the press', async () => {
+    let moved = false;
+    const t = setup({ hit: (target) => (moved ? 9 : target), onSend: (method) => void (moved ||= method === 'Input.dispatchMouseEvent') });
+    frameUnder(t, el(9, 'IFRAME', ['src', `${ADS}/banner`], { frameId: 'F3' }));
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', effect: 'maybe' });
+    expect(t.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved']);
+  });
+
+  it('presses into a frame of this process, whose document was read and checked like the page', async () => {
+    /** The same-origin coupons frame (8), its document (20) holding `inside`. */
+    const coupons = (inside: DomNode[]) => el(8, 'IFRAME', ['title', 'Coupons'], { frameId: 'F2', contentDocument: { nodeId: 20, backendNodeId: 20, nodeType: 9, nodeName: '#document', children: inside } });
+    const calm = setup({ hit: (target) => (target === 7 ? 21 : target) });
+    frameUnder(calm, coupons([el(21, 'BUTTON')]));
+    await snapshot(calm);
+    await expect(calm.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: true, op: 'click' });
+    expect(calm.inputs().map((s) => s.params?.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased']);
+
+    // The hit test went into the frame, so the link there is in the index and its target is checked.
+    const opening = setup({ hit: (target) => (target === 7 ? 41 : target) });
+    frameUnder(opening, coupons([el(41, 'A', ['href', '/next', 'target', '_blank'])]));
+    await snapshot(opening);
+    await expect(opening.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(opening.inputs()).toEqual([]);
+  });
+});

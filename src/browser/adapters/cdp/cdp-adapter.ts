@@ -42,6 +42,8 @@ import { choiceNeedsApproval, isHighRiskName, isHighRiskTarget, riskRole } from 
 import type { PageErrorDetails, PageRequest } from '../../snapshot';
 import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
+import { indexActivationView } from './cdp-activation';
+import { clickOpensNewContext, enterOpensNewContext, pressOpensNewContext, submitOpensNewContext } from '../../new-context';
 import { addHints } from '../../outline/hints';
 import { overflows, type OutlineItem, type OutlineMode } from '../../outline/items';
 import { locate, type Locator } from '../../recipes/locator';
@@ -211,6 +213,25 @@ function ownsReadableFrame(info: DomInfo, frames: Frames, mainOrigin: string | n
   return info.contentIndexed === true && origin !== null && origin === mainOrigin && origins.includes(origin);
 }
 
+/**
+ * A press at the point would go into a document this session never read: what the hit test landed
+ * on (or an element between it and the ref) owns a frame whose document is not indexed. Chrome's
+ * hit test descends only into frames in this process, so over an out-of-process frame (cross-site,
+ * or sandboxed when Chrome isolates sandboxed frames) it stops at the owner, while the trusted press
+ * itself is routed into that frame, where a `target=_blank` link no check here can see would open
+ * a new tab. `<object>`/`<embed>` without a document Chrome returned count too.
+ */
+function pressEntersUnreadDocument(index: Map<number, DomInfo>, hit: number, ref: number): boolean {
+  for (let node: number | undefined = hit, depth = 0; node !== undefined && depth < 512; node = index.get(node)?.parent, depth += 1) {
+    const info = index.get(node);
+    // A node the document does not list cannot be shown to hold no frame.
+    if (info === undefined) return true;
+    if (isFrameOwner(info) && info.contentIndexed !== true) return true;
+    if (node === ref) return false;
+  }
+  return false;
+}
+
 /** URLs of a document that takes its origin from the page that put it there (HTML's origin inheritance), not from the URL. */
 const INHERITING_URLS = new Set(['about:blank', 'about:srcdoc']);
 /** Blank frames nested inside each other that are followed up to a frame with an origin of its own. */
@@ -374,7 +395,9 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       }
       case 'clickOrDescribe': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
-        const { described, dom } = await this.describe(tabId, target);
+        const { described, dom, index } = await this.describe(tabId, target);
+        // Refused before the person is asked: approving it would not make the new tab the agent's.
+        if (clickOpensNewContext(indexActivationView(index), target.backend)) return fail('origin_not_granted');
         // An element the document no longer lists cannot be judged: the person is asked.
         if (dom === undefined || isHighRiskTarget(riskRole(dom.tag, dom.attrs.get('href'), described.role), described.name)) {
           // Not clicked: outlined while the person decides (a page the outline fails on is still described).
@@ -421,6 +444,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         const dom = index.get(target.backend);
         if (dom === undefined || isSensitiveNode(dom, nameOf(ax))) return fail('sensitive_field');
         if (!isEditableNode(dom)) return fail('element_not_interactable');
+        // Enter would submit into a new tab or window: refused before anything is typed.
+        if (request.submit && submitOpensNewContext(indexActivationView(index), target.backend)) return fail('origin_not_granted');
         await this.reachable(tabId, target);
         // Focusing a field in a same-site frame moves focus out of the top document; the input
         // watcher must not take that for the person stepping into the frame.
@@ -444,6 +469,11 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         if (!isAllowedKeyPress(request.key, modifiers)) return fail('internal');
         const frames = await this.frames(tabId);
         const focused = await this.keyTarget(tabId, request.origins, frames);
+        if (request.key === 'Enter' && focused !== undefined) {
+          // Enter activates a focused link or button and submits the form of any focused control but
+          // a text area; with Shift it does so into a new window.
+          if (enterOpensNewContext(indexActivationView(await this.document(tabId, frames.main)), focused, modifiers.includes('Shift'))) return fail('origin_not_granted');
+        }
         if (isSelectAll(request.key, modifiers)) {
           // Select all only in a field the agent may type into, through the editing command (the
           // same on every platform), never as a page shortcut.
@@ -585,12 +615,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   }
 
   /** What the executor (and the person, on an approval card) is told about the element. */
-  private async describe(tabId: number, target: RefTarget): Promise<{ described: { role: string; name: string; sensitive: boolean; editable: boolean }; dom: DomInfo | undefined }> {
+  private async describe(tabId: number, target: RefTarget): Promise<{ described: { role: string; name: string; sensitive: boolean; editable: boolean }; dom: DomInfo | undefined; index: Map<number, DomInfo> }> {
     const ax = await this.axNode(tabId, target);
-    const dom = (await this.domIndex(tabId, target)).get(target.backend);
+    const index = await this.domIndex(tabId, target);
+    const dom = index.get(target.backend);
     // An element the document no longer lists cannot be checked: it is treated like a secret field.
     const sensitive = dom === undefined || isSensitiveNode(dom, nameOf(ax));
-    return { described: { role: roleOf(ax), name: shownName(ax, dom), sensitive, editable: isEditableNode(dom) }, dom };
+    return { described: { role: roleOf(ax), name: shownName(ax, dom), sensitive, editable: isEditableNode(dom) }, dom, index };
   }
 
   private async highlight(tabId: number, target: RefTarget): Promise<void> {
@@ -624,19 +655,47 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
   }
 
-  /** A trusted click at the element's centre, after the hit test there. */
+  /**
+   * A trusted click at the element's centre, after the hit test there. The press lands on what is at
+   * the point (the element or something inside it), so that is what is checked: once before the
+   * pointer arrives and again after, since a hover style can put something else under it. Every
+   * event goes to the exact point that was hit-tested.
+   */
   private async click(tabId: number, target: RefTarget): Promise<void> {
     const point = await this.reachable(tabId, target);
+    if (await this.pressOpens(tabId, point.hit, target.backend)) throw new CdpFailure('origin_not_granted', false);
     await this.hideHighlight(tabId);
-    const base = { x: point.x, y: point.y, button: 'left', clickCount: 1 };
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    const hit = await this.hitAt(tabId, point.at);
+    if (hit === undefined) throw new CdpFailure('element_not_visible', false);
+    if (hit !== point.hit) {
+      if (await this.pressOpens(tabId, hit, target.backend)) throw new CdpFailure('origin_not_granted', false);
+      const dom = await this.document(tabId, (await this.frames(tabId)).main);
+      if (hit !== target.backend && !this.covers(dom, hit, target.backend)) throw await this.blocked(tabId, dom, hit, target.backend);
+    }
+    const base = { x: point.x, y: point.y, button: 'left', clickCount: 1 };
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mousePressed', buttons: 1 });
     await this.dispatch(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 });
   }
 
-  /** The element sits in a form (inside a `<form>`, or tied to one by its `form` attribute). */
+  /**
+   * A press on `hit` (for the ref `ref`), wherever its release lands, would open a new tab or window,
+   * which the navigation fence cannot hold (new-context.ts), or would go into a frame whose document
+   * was never read, so nothing could tell.
+   */
+  private async pressOpens(tabId: number, hit: number, ref: number): Promise<boolean> {
+    const frames = await this.frames(tabId);
+    const index = await this.document(tabId, frames.main);
+    return pressEntersUnreadDocument(index, hit, ref) || pressOpensNewContext(indexActivationView(index), hit);
+  }
+
+  /**
+   * The element sits in a form (inside a `<form>`, tied to one by its `form` attribute, or maybe
+   * tied to one by the parser, which only the page could tell).
+   */
   private inForm(index: Map<number, DomInfo>, backend: number): boolean {
     if (index.get(backend)?.attrs.has('form')) return true;
+    if (indexActivationView(index).parserFormOwners(backend).length > 0) return true;
     for (let node = index.get(backend)?.parent, depth = 0; node !== undefined && depth < 512; node = index.get(node)?.parent, depth += 1) {
       if (index.get(node)?.tag === 'FORM') return true;
     }
@@ -785,17 +844,19 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    * the viewport and that a pointer there lands on the element itself (or a label for it), as the
    * Standard adapter does. Something else there is named (`blocked`).
    */
-  private async reachable(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number }> {
+  /**
+   * `hit`: the node a pointer at that point lands on, the element itself or one inside it. `at`: the
+   * point of the document that was hit-tested; `x`/`y`: the same point in the viewport, where input
+   * goes. Chrome's hit test takes whole pixels, so the centre is rounded there and not after: a
+   * press half a pixel away could land on a sliver the hit test never saw.
+   */
+  private async reachable(tabId: number, target: RefTarget, scroll = true): Promise<{ x: number; y: number; at: { x: number; y: number }; hit: number }> {
     const { x, y, viewport } = await this.centre(tabId, target, scroll);
-    let hit: number | undefined;
-    try {
-      // The quads are relative to the viewport; Chrome's hit test takes a point of the document, so the scroll offset is added.
-      const at = { x: Math.round(x + (viewport.pageX ?? 0)), y: Math.round(y + (viewport.pageY ?? 0)) };
-      ({ backendNodeId: hit } = await this.send<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', { ...at, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false }));
-    } catch (error) {
-      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
-      hit = undefined;
-    }
+    // The quads are relative to the viewport; Chrome's hit test takes a point of the document, so the scroll offset is added.
+    const pageX = viewport.pageX ?? 0;
+    const pageY = viewport.pageY ?? 0;
+    const at = { x: Math.round(x + pageX), y: Math.round(y + pageY) };
+    const hit = await this.hitAt(tabId, at);
     // Nothing is at its centre: it lies outside what the window shows.
     if (hit === undefined) throw new CdpFailure('element_not_visible', false);
     if (hit !== target.backend) {
@@ -803,7 +864,18 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       const dom = await this.document(tabId, frames.main);
       if (!this.covers(dom, hit, target.backend)) throw await this.blocked(tabId, dom, hit, target.backend);
     }
-    return { x, y };
+    return { x: at.x - pageX, y: at.y - pageY, at, hit };
+  }
+
+  /** The node a pointer at this point of the document lands on; undefined when there is none. */
+  private async hitAt(tabId: number, at: { x: number; y: number }): Promise<number | undefined> {
+    try {
+      const { backendNodeId } = await this.send<{ backendNodeId: number }>(tabId, 'DOM.getNodeForLocation', { ...at, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false });
+      return backendNodeId;
+    } catch (error) {
+      if (error instanceof CdpFailure && error.code !== 'internal') throw error;
+      return undefined;
+    }
   }
 
   /** Scrolls the element into view (unless `scroll` is false) and returns the centre of its box, which must be inside the viewport. */

@@ -1348,6 +1348,16 @@ describe('Executor: relay contract 2', () => {
     await expect(failing.run(command('open', { url: `${ORIGIN}/products` })).promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/products`, title: 'Shop' });
   });
 
+  it('fails a click the adapter refused because it would open a new tab, without asking the person', async () => {
+    const t = setup({ page: modePage((request) => (request.op === 'click' ? { ok: false, code: 'origin_not_granted' } : undefined)) });
+    t.ownTab();
+    await expect(t.run(command('click', { tab: 't1', ref: 'e1', generation: 1 })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+    expect(t.approvals.pending).toEqual([]);
+    expect(opsOf(t.pageCalls)).toEqual(['watch', 'clickOrDescribe']);
+    // The agent's own tab stays its own; only the activation was refused.
+    expect(t.tabs.get('t1')).toBeDefined();
+  });
+
   it('keeps the generation when only one ref is out of date', async () => {
     const t = setup({ relayContract: 2, page: modePage((request) => (request.op === 'clickOrDescribe' || request.op === 'describe' ? { ok: false, code: 'stale_ref', refOnly: true } : undefined)) });
     t.ownTab();

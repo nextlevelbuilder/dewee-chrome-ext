@@ -300,7 +300,12 @@ command's result, and a
 tab that cannot be protected is closed (`internal`). While an agent may act in a tab, Chrome blocks
 every document load (top frame and frames) outside the grant before the request is sent, so a
 redirect that leaves the grant never reaches the other site; the command still answers
-`origin_not_granted`. See [ADR-004](adr/adr-004-block-off-grant-navigation.md).
+`origin_not_granted`. A `click`, a `type` with `submit` or (Advanced adapter) a `press` of Enter that would open a
+new tab or window (a link or form whose target is `_blank`, `<base target>`, or a name no frame
+inside the acting document carries; any SVG link; an SVG `<use>` that may clone a link; a form the parser may have tied a control to)
+is refused with `origin_not_granted` before any input, wherever it points (Advanced adapter: a click can also be refused once the pointer has moved onto the element and before any press, as `effect: "maybe"`, when a hover style put such a link under it): the
+new tab would not be the agent's and could not be fenced. To load that page, use `open` with its
+address. See [ADR-004](adr/adr-004-block-off-grant-navigation.md).
 
 WebMCP actions run strictly in the top-level document's default **isolated content-script world**
 (`chrome.scripting.executeScript` with `frameIds: [0]`, after `lockLocalStorage()`; the bundled
