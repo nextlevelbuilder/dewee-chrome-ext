@@ -39,10 +39,11 @@ export interface ActivationView<N> {
   /** The form a button or field submits (`form` attribute or the form around it). */
   formOwner(node: N): N | null;
   /**
-   * For a form-associated HTML element with no `form` attribute that `formOwner` finds no form for:
-   * every HTML form of its tree. The parser ties a control to the form still open when it was
-   * parsed (`<div><form></div><button>`, a `<form>` inside a `<table>`), which neither the
-   * attribute nor the ancestors show, so any of them may be the one it submits.
+   * For a form-associated element that `formOwner` finds no form for, and whose `form` attribute
+   * does not name a missing form: every form of its tree. The parser ties a control to the form
+   * still open when it was parsed (`<div><form></div><button>`, a `<form>` inside a `<table>`, an
+   * HTML button in an SVG `<form>`), which neither the attribute nor the ancestors show, so any of
+   * them may be the one it submits.
    */
   parserFormOwners(node: N): N[];
   /** The control a `label` activates. */

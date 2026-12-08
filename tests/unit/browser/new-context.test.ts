@@ -495,6 +495,16 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     expect(opens('after')).toBe(false);
     expect(submits('field')).toBe(false);
     expect(opens('in-link')).toBe(true);
+    // An SVG <form> around a control owns nothing: the HTML form the parser or an outer HTML form ties it to counts.
+    document.body.innerHTML = `
+      <div><form action="https://outside.example/a" target="_blank"></div>
+      <svg><form><foreignObject><button id="wrapped">Go</button></foreignObject></form></svg>`;
+    expect(opens('wrapped')).toBe(true);
+    document.body.innerHTML = '<form target="_blank"><svg><form><foreignObject><button id="nested">Go</button></foreignObject></form></svg></form>';
+    expect(opens('nested')).toBe(true);
+    // An SVG <button> in a form that stays in the tab is no submitter: the click goes on to the link around them.
+    document.body.innerHTML = '<a href="https://outside.example/b" target="_blank"><form action="/calm"><svg><button><rect id="shape"></rect></button></svg></form></a>';
+    expect(opens('shape')).toBe(true);
     // A button with a form attribute naming no form is in no form: the parser does not tie it.
     document.body.innerHTML = '<form target="_blank"></form><button id="named" form="missing">Go</button>';
     expect(opens('named')).toBe(false);

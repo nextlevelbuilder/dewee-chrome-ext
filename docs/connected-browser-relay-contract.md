@@ -302,7 +302,8 @@ every document load (top frame and frames) outside the grant before the request 
 redirect that leaves the grant never reaches the other site; the command still answers
 `origin_not_granted`. A `click`, a `type` with `submit` or (Advanced adapter) a `press` of Enter that would open a
 new tab or window (a link or form whose target is `_blank`, `<base target>`, or a name no frame
-of the tab carries) is refused with `origin_not_granted` before any input, wherever it points: the
+inside the acting document carries; any SVG link; a form the parser may have tied a control to)
+is refused with `origin_not_granted` before any input, wherever it points: the
 new tab would not be the agent's and could not be fenced. To load that page, use `open` with its
 address. See [ADR-004](adr/adr-004-block-off-grant-navigation.md).
 

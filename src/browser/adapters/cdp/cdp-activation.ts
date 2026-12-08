@@ -76,14 +76,36 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
     }
     return null;
   };
-  /** See `ActivationView.parserFormOwners`: the HTML forms of the element's own tree. */
+  /** The form a control names with its `form` attribute, or the nearest `FORM` around it, whatever its namespace. */
+  const formFound = (node: number): number | null => {
+    const here = info(node);
+    if (!here || !FORM_CONTROLS.has(here.tag)) return null;
+    const id = here.attrs.get('form');
+    if (id !== undefined) {
+      const form = byId(node, id);
+      return form !== null && info(form)?.tag === 'FORM' ? form : null;
+    }
+    return within(node, (up) => up.tag === 'FORM');
+  };
+  /** The form found is surely the owner only when it and the control are HTML elements of an HTML document. */
+  const definiteOwner = (node: number): number | null => {
+    const form = formFound(node);
+    return form !== null && !info(node)?.foreign && !info(form)?.foreign ? form : null;
+  };
+  /**
+   * See `ActivationView.parserFormOwners`: every `FORM` of the element's tree. Names alone cannot
+   * tell an SVG `<form>` or `<button>` from an HTML one in a non-HTML document, where every element
+   * is foreign, so a foreign control or form is never a definite owner: all the tree's forms count.
+   */
   const parserOwners = (node: number): number[] => {
     const here = info(node);
-    if (!here || here.foreign || !FORM_CONTROLS.has(here.tag) || here.attrs.has('form') || within(node, (up) => up.tag === 'FORM') !== null) return [];
+    if (!here || !FORM_CONTROLS.has(here.tag) || definiteOwner(node) !== null) return [];
+    // An HTML control whose `form` attribute names no form has none.
+    if (!here.foreign && here.attrs.has('form') && formFound(node) === null) return [];
     const root = rootOf(node);
     const forms: number[] = [];
     for (const [backend, candidate] of index) {
-      if (candidate.tag === 'FORM' && !candidate.foreign && candidate.frame === here.frame && rootOf(backend) === root) forms.push(backend);
+      if (candidate.tag === 'FORM' && candidate.frame === here.frame && rootOf(backend) === root) forms.push(backend);
     }
     return forms;
   };
@@ -124,16 +146,7 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
       }
       return [...slots];
     },
-    formOwner: (node) => {
-      const here = info(node);
-      if (!here || !FORM_CONTROLS.has(here.tag)) return null;
-      const id = here.attrs.get('form');
-      if (id !== undefined) {
-        const form = byId(node, id);
-        return form !== null && info(form)?.tag === 'FORM' ? form : null;
-      }
-      return within(node, (up) => up.tag === 'FORM');
-    },
+    formOwner: definiteOwner,
     // Chrome gives non-HTML elements (and every element of a non-HTML document) lower-case names.
     foreign: (node) => info(node)?.foreign === true,
     parserFormOwners: parserOwners,
