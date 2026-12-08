@@ -51,6 +51,8 @@ interface VisualContract {
 const dir = join(__dirname, '../../contract-fixtures');
 const contract = JSON.parse(readFileSync(join(dir, 'connected-browser-visual-v1/contract.json'), 'utf8')) as VisualContract;
 const v1 = JSON.parse(readFileSync(join(dir, 'connected-browser-relay-v1/contract.json'), 'utf8')) as { error_codes: string[]; actions: Record<string, unknown>; press_keys: string[] };
+// `recipe_run` belongs to the recipe contract, negotiated in its own field (recipes.contract.test.ts).
+const RECIPE_ACTIONS: readonly string[] = Object.keys((JSON.parse(readFileSync(join(dir, 'browser-recipes-proposed/contract.json'), 'utf8')) as { actions: Record<string, unknown> }).actions);
 
 const shapeOf = (schema: unknown): Record<string, { safeParse(value: unknown): { success: boolean } }> => (schema as { shape: Record<string, { safeParse(value: unknown): { success: boolean } }> }).shape;
 const captureShape = () => shapeOf((shapeOf(actionResultSchemas.screenshot).capture as unknown as { unwrap(): unknown }).unwrap());
@@ -64,7 +66,7 @@ describe('Connected Browser visual contract 1', () => {
 
   it('adds one read-class action and nothing else: no error code, no key, no debugger command', () => {
     expect([...VISUAL_ACTIONS]).toEqual(Object.keys(contract.actions));
-    expect(ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
+    expect(ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !RECIPE_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
     for (const [action, kind] of Object.entries(contract.actions)) expect(ACTION_CLASS[action as Action]).toBe(kind);
     expect([...ERROR_CODES].sort()).toEqual([...v1.error_codes].sort());
     expect([...PRESS_KEYS]).toEqual(v1.press_keys);
@@ -78,9 +80,9 @@ describe('Connected Browser visual contract 1', () => {
     expect(attach.safeParse({ ...contract.attach.request, visual_contract: true }).success).toBe(false);
     const { visual_contract: _left, ...withoutField } = contract.attach.request;
     expect(attach.safeParse(withoutField).success).toBe(true);
-    // Action checks negotiate their own field (qgp_contract), which is no part of this contract; it sits before this one.
+    // Recipes and action checks negotiate their own fields, which are no part of this contract; they sit before this one.
     const fields = Object.keys(shapeOf(attach));
-    expect(fields.filter((field) => field !== 'qgp_contract')).toEqual(contract.attach.field_order);
+    expect(fields.filter((field) => field !== 'recipe_contract' && field !== 'qgp_contract')).toEqual(contract.attach.field_order);
     expect(fields.at(-1)).toBe(contract.attach.field);
     expect(contract.attach.field_order.at(-1)).toBe(contract.attach.field);
     expect(contract.attach.rejection.message).toBe(`params must be an object with only the documented fields: json: unknown field "${contract.attach.field}"`);

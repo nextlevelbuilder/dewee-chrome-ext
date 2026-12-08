@@ -35,6 +35,7 @@ interface RelayContract {
 }
 
 const contract = JSON.parse(readFileSync(join(__dirname, '../../contract-fixtures/connected-browser-relay-v1/contract.json'), 'utf8')) as RelayContract;
+const recipes = JSON.parse(readFileSync(join(__dirname, '../../contract-fixtures/browser-recipes-proposed/contract.json'), 'utf8')) as { actions: Record<string, unknown> };
 const sorted = (values: readonly string[]): string[] => [...values].sort();
 
 describe('Connected Browser Relay contract (Dewee Gateway)', () => {
@@ -46,7 +47,8 @@ describe('Connected Browser Relay contract (Dewee Gateway)', () => {
 
   it('knows exactly the Gateway actions, with the same class', () => {
     // `resolve_visual` exists only under the visual contract (see visual.contract.test.ts): a contract 1 Gateway never sends it.
-    const actions = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action));
+    // `recipe_run` belongs to the recipe contract, negotiated in its own field (recipes.contract.test.ts).
+    const actions = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !(action in recipes.actions));
     expect(sorted(actions)).toEqual(sorted(Object.keys(contract.actions)));
     for (const action of actions) expect({ action, class: ACTION_CLASS[action] }).toEqual({ action, class: contract.actions[action]?.class });
   });

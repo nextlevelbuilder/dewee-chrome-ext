@@ -35,7 +35,9 @@ import { OBSERVED_VALUE_MAX, type ObserveItem, type Observation } from '../../qg
 import { isHighRiskTarget, riskRole } from '../../risk';
 import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
+import { addHints } from '../../outline/hints';
 import { overflows, type OutlineItem, type OutlineMode } from '../../outline/items';
+import { locate, type Locator } from '../../recipes/locator';
 import { render, type Baseline } from '../../outline/render';
 import { collectAxItems } from './cdp-items';
 import { formatOutline, indexDom, isEditableNode, isSensitiveNode, isTextEntryNode, nameOf, property, roleOf, shownName, titleOf, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
@@ -311,6 +313,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     switch (request.op) {
       case 'snapshot':
         return this.snapshot(tabId, request.origins, request.generation, request.maxChars, request.mode === undefined ? undefined : { mode: request.mode, scope: request.scope, viewportOnly: request.viewportOnly === true });
+      case 'locateControl':
+        return this.locateControl(tabId, request.origins, request.generation, request.locator);
       case 'describe': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         const { described } = await this.describe(tabId, target);
@@ -863,9 +867,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
 
   // ---------- Snapshot ----------
 
-  private async snapshot(tabId: number, origins: string[], generation: number, maxChars: number, modes?: ModeRequest): Promise<DriverResponse> {
+  /**
+   * The page as one read gives it: its frames, its document, and the accessibility tree of the main
+   * frame and of every granted frame Chrome can read here. Null when the page is not in the grant.
+   */
+  private async pageTrees(tabId: number, origins: string[], generation: number) {
     const frames = await this.frames(tabId);
-    if (!origins.includes(frames.origins.get(frames.main) ?? '')) return fail('origin_not_granted');
+    if (!origins.includes(frames.origins.get(frames.main) ?? '')) return null;
     // The two reads do not depend on each other: both go out at once.
     const [dom, mainTree] = await Promise.all([this.document(tabId, frames.main), this.send<{ nodes: AXNode[] }>(tabId, 'Accessibility.getFullAXTree')]);
     const trees = new Map<string, AXNode[]>();
@@ -889,6 +897,48 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
       state.byRef.set(ref, { backend, frame, ...(container ? { container: true } : {}) });
       return ref;
     };
+    return { frames, dom, trees, granted, state, refFor };
+  }
+
+  /**
+   * The one control a recipe step's locator names (recipes/locator.ts), with its ref. The same
+   * reads as a snapshot and the same rules about what may be read; no text is written.
+   */
+  private async locateControl(tabId: number, origins: string[], generation: number, locator: Locator): Promise<DriverResponse> {
+    const page = await this.pageTrees(tabId, origins, generation);
+    if (!page) return fail('origin_not_granted');
+    const { frames, dom, trees, granted, state, refFor } = page;
+    const items = collectAxItems({
+      trees,
+      mainFrame: frames.main,
+      dom,
+      grantedFrames: granted,
+      baseUrl: frames.mainUrl,
+      text: false,
+      refFor,
+      landmarkRef: (backend) => {
+        const ref = state.byBackend.get(backend);
+        return ref !== undefined && state.byRef.get(ref)?.container ? ref : undefined;
+      },
+    });
+    addHints(items);
+    const located = locate(items, locator);
+    // The page must not have moved to another site while it was read.
+    const after = await this.frames(tabId);
+    if (!origins.includes(after.origins.get(after.main) ?? '')) return fail('origin_not_granted');
+    if (!located.ok) {
+      if ('refused' in located) return fail(located.refused === 'sensitive' ? 'sensitive_field' : 'element_not_interactable');
+      return { ok: true, op: 'locateControl', found: false, drift: located.drift, candidates: located.candidates };
+    }
+    const { ref, role, name, state: shown } = located.item;
+    if (ref === undefined) return fail('internal');
+    return { ok: true, op: 'locateControl', found: true, ref, role, name, state: shown };
+  }
+
+  private async snapshot(tabId: number, origins: string[], generation: number, maxChars: number, modes?: ModeRequest): Promise<DriverResponse> {
+    const page = await this.pageTrees(tabId, origins, generation);
+    if (!page) return fail('origin_not_granted');
+    const { frames, dom, trees, granted, state, refFor } = page;
     let written: { text: string; title: string; mode?: OutlineMode; deltaFallback?: true };
     if (modes === undefined) {
       written = formatOutline({ trees, mainFrame: frames.main, dom, grantedFrames: granted, maxChars, refFor });

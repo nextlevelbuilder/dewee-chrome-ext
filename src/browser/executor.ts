@@ -29,6 +29,7 @@ import {
   type SnapshotMode,
   type VisualRefusal,
 } from './protocol';
+import { runRecipe, type ShownStep } from './recipes/recipe-runner';
 import type { OwnedTab, TabRegistry } from './tabs';
 import { CaptureStore, captureResult, type CaptureRecord } from './visual/capture-store';
 import { CAPTURE_TTL_MS, imageToCss, isNormalizedBox, toImagePixels, touchesMask } from './visual/geometry';
@@ -50,6 +51,8 @@ export interface ExecutionContext {
   sideEffect: boolean;
   /** Set by the runner when the command asked for its postconditions to be checked (qgp/). */
   qgp?: QgpState;
+  /** A recipe step: the person already agreed to exactly this on the recipe's receipt (recipes/recipe-runner.ts). */
+  approved?(shown: ShownStep): boolean;
 }
 
 export interface Activity {
@@ -101,6 +104,8 @@ export interface ExecutorDeps {
   visual?(): boolean;
   /** The captures a box can be resolved against; the session clears it on Pause, Stop, a revoke or a dropped connection. */
   captures?: CaptureStore;
+  /** The Gateway agreed to the recipe contract at attach. */
+  recipes?(): boolean;
   indicator?: IndicatorHooks;
   /** Checks a command's postconditions after its action (qgp/verifier.ts). Reads only. */
   qgp?: QgpVerifier;
@@ -213,6 +218,7 @@ export class Executor {
     if (usesRelayV2(command) && (this.deps.relayContract?.() ?? 1) < 2) throw new CommandError('unsupported_capability', 'This connection did not negotiate relay contract 2');
     // The same for the visual contract: without it no box is ever looked at.
     if (usesVisual(command) && !(this.deps.visual?.() ?? false)) throw new CommandError('unsupported_capability', 'This connection did not negotiate the visual contract');
+    if (command.action === 'recipe_run' && !this.deps.recipes?.()) throw new CommandError('unsupported_capability', 'This connection did not negotiate the recipe contract');
     await this.checkSharedOrigin(command, grant);
     const activity: Activity = { commandId: command.command_id, grantId: command.grant_id, agentName: command.agent_name ?? '', channel: command.channel ?? '', domain: '', action: command.action };
     this.deps.onActivity(activity, true);
@@ -395,7 +401,7 @@ export class Executor {
           if (first.needApproval) {
             // Nothing was clicked: the element is outlined in the page while the person decides.
             context.sideEffect = false;
-            await this.approve(command, tab, signal, { action: 'click', target: first.name, submit: false });
+            await this.approve(command, tab, signal, { action: 'click', target: first.name, submit: false }, context);
             // The page may have changed while the person decided: act only on the element they approved.
             const again = await this.page(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
             if (again.op !== 'describe' || !sameTarget(first, again)) throw new CommandError('stale_ref', 'The element changed while waiting for approval');
@@ -419,7 +425,7 @@ export class Executor {
         if (!described.editable) throw new CommandError('element_not_interactable', 'This element does not accept text');
         const submit = command.params.submit === true;
         if (submit || isHighRiskName(described.name)) {
-          await this.approve(command, tab, signal, { action: 'type', target: described.name, submit, preview: submit ? approvalPreview(command.params.text) : undefined });
+          await this.approve(command, tab, signal, { action: 'type', target: described.name, submit, preview: submit ? approvalPreview(command.params.text) : undefined }, context);
           // The page may have changed while the person decided: act only on the element they approved.
           const again = await this.page(tab.tabId, { op: 'describe', origins, generation, ref }, signal);
           if (again.op !== 'describe' || !sameTarget(described, again)) throw new CommandError('stale_ref', 'The element changed while waiting for approval');
@@ -584,6 +590,44 @@ export class Executor {
           output: invoked.output,
           is_error: invoked.isError,
         };
+      }
+      case 'recipe_run': {
+        // Every page operation of the run is told the recipe's one origin, not the whole grant.
+        const pinned: Grant = { ...grant, origins: [command.params.origin] };
+        return runRecipe(
+          command.params,
+          grant,
+          {
+            check: async (onRecipeOrigin) => {
+              const within = onRecipeOrigin ? pinned : grant;
+              this.recheck(command, signal);
+              await this.checkSharedOrigin(command, grant);
+              ensure(await guard.checkTab(tab.handle, within, true));
+              return (await this.tabInfo(tab.tabId)).url ?? '';
+            },
+            locate: async (locator) => {
+              const located = await this.page(tab.tabId, { op: 'locateControl', origins: pinned.origins, generation: tab.generation, locator }, signal);
+              if (located.op !== 'locateControl') pageError(located);
+              return located;
+            },
+            // The step runs as the single action it names, with every check that action has.
+            run: (step, stepContext) => {
+              const { action, ...rest } = step;
+              const single = { ...command, action, params: { tab: tab.handle, ...rest } } as Exclude<BrowserCommand, { action: 'tabs' | 'open' | 'recipe_run' }>;
+              return this.onTab(single, pinned, tab, signal, stepContext, activity);
+            },
+            receipt: async (recipe, waiting) =>
+              this.deps.approvals.request({ agentName: command.agent_name ?? '', channel: command.channel ?? '', domain: hostOf(command.params.origin), action: 'recipe_run', target: recipe.name, submit: true, recipe }, waiting),
+            page: () => this.landed(tab, grant),
+            generation: () => tab.generation,
+            fail: (code, message) => new CommandError(code, message),
+            codeOf: (error) => (error instanceof CommandError ? error.code : 'internal'),
+            now: this.now,
+            sleep: this.sleep,
+          },
+          signal,
+          context,
+        );
       }
     }
   }
@@ -767,7 +811,9 @@ export class Executor {
   }
 
   /** Waits for the person's "Allow once"; anything else (deny, no panel, panel closed, cancel) refuses. */
-  private async approve(command: BrowserCommand, tab: OwnedTab, signal: AbortSignal, details: Pick<ApprovalRequest, 'action' | 'target' | 'submit' | 'preview'>): Promise<void> {
+  private async approve(command: BrowserCommand, tab: OwnedTab, signal: AbortSignal, details: Pick<ApprovalRequest, 'action' | 'target' | 'submit' | 'preview'>, context?: ExecutionContext): Promise<void> {
+    // A recipe step the person already saw on the recipe's receipt, on a target with exactly that name.
+    if ((details.action === 'click' || details.action === 'type') && context?.approved?.({ action: details.action, target: details.target, submit: details.submit })) return;
     const domain = hostOf((await this.deps.api.getTab(tab.tabId))?.url);
     const approved = await this.deps.approvals.request({ agentName: command.agent_name ?? '', channel: command.channel ?? '', domain, ...details }, signal);
     if (!approved) throw new CommandError('approval_denied', 'The person did not approve this action');

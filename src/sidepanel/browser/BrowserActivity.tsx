@@ -50,6 +50,31 @@ export function ControlButtons({ control, call }: { control: PanelState['control
   );
 }
 
+type Receipt = NonNullable<PanelState['approvals'][number]['recipe']>;
+
+/** One step of a recipe as its receipt says it. Everything in it is plain text. */
+export function receiptStepText(t: Translate, step: Receipt['steps'][number]): string {
+  const vars = { role: step.role ?? '', name: step.name ?? '', param: step.param ?? '', key: step.key ?? '' };
+  const text = step.action === 'type' && step.submit ? t('recipe.step.typeSubmit', vars) : t(`recipe.step.${step.action}`, vars);
+  return step.preview ? `${text} ${t('recipe.step.preview', { preview: step.preview })}` : text;
+}
+
+/** The Recipe Receipt: every step that will run, in order, before the person allows the first one. */
+function RecipeSteps({ recipe }: { recipe: Receipt }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <ol className="recipe-steps small" data-testid="recipe-receipt" aria-label={t('recipe.steps')}>
+        {recipe.steps.map((step, index) => (
+          // A receipt never changes once shown.
+          <li key={index}>{receiptStepText(t, step)}</li>
+        ))}
+      </ol>
+      <p className="muted small">{t('recipe.receiptHint')}</p>
+    </>
+  );
+}
+
 export function ApprovalCards({ approvals, call }: { approvals: PanelState['approvals']; call: Call }) {
   const { t } = useI18n();
   if (!approvals.length) return null;
@@ -61,7 +86,7 @@ export function ApprovalCards({ approvals, call }: { approvals: PanelState['appr
             <h3>{t('browser.approval.title')}</h3>
           </div>
           <p className="action-card-body">
-            {t(`browser.approval.${approval.action}`, { agent: approval.agentName, target: approval.target || t('browser.approval.unnamed'), domain: approval.domain })}
+            {t(`browser.approval.${approval.action}`, { agent: approval.agentName, target: approval.target || t(approval.recipe ? 'browser.approval.unnamedRecipe' : 'browser.approval.unnamed'), domain: approval.domain })}
             {approval.channel ? ` ${t('browser.approval.via', { channel: approval.channel })}` : ''}
           </p>
           {approval.preview !== undefined ? (
@@ -69,6 +94,7 @@ export function ApprovalCards({ approvals, call }: { approvals: PanelState['appr
               <span className="muted">{t('browser.approval.preview')}</span> {approval.preview || t('browser.approval.previewEmpty')}
             </blockquote>
           ) : null}
+          {approval.recipe ? <RecipeSteps recipe={approval.recipe} /> : null}
           <p className="muted small">{t('browser.approval.hint')}</p>
           <div className="card-actions">
             <button type="button" className="btn btn-primary small" onClick={() => void call({ type: 'browser.approval', id: approval.id, approve: true })}>

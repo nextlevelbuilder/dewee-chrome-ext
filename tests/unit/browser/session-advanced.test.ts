@@ -175,7 +175,7 @@ describe('BrowserSession: Standard build', () => {
   it('has no debugger: refuses the opt-in and announces only standard', async () => {
     const t = setup({ advanced: false });
     await t.ready();
-    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, recipe_contract: 1 });
     expect(t.session.state().advanced).toEqual({ available: false, enabled: false, fallback: true, attached: 0 });
     await expect(t.session.handleRequest({ type: 'browser.advanced', enabled: true, fallback: true })).resolves.toEqual({ ok: false, code: 'unsupported_capability' });
     const open = await t.command('open', { url: `${ORIGIN}/` });
@@ -188,12 +188,12 @@ describe('BrowserSession: Advanced build', () => {
   it('is off by default, and announces advanced only while the person has it on', async () => {
     const t = setup();
     await t.ready();
-    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, recipe_contract: 1 });
     expect(t.session.state().advanced).toMatchObject({ available: true, enabled: false });
 
     const on = t.session.handleRequest({ type: 'browser.advanced', enabled: true, fallback: false });
     await flush();
-    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard', 'advanced'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, visual_contract: 1 });
+    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard', 'advanced'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, recipe_contract: 1, visual_contract: 1 });
     t.socket().reply(t.socket().last('browser.device.attach'), { device_id: DEVICE_ID, grants: [grant()] });
     await expect(on).resolves.toEqual({ ok: true });
     expect(t.session.state().advanced).toMatchObject({ enabled: true, fallback: false });
@@ -203,7 +203,7 @@ describe('BrowserSession: Advanced build', () => {
 
     const off = t.session.handleRequest({ type: 'browser.advanced', enabled: false, fallback: false });
     await flush();
-    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    expect(t.socket().last('browser.device.attach').params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, recipe_contract: 1 });
     t.socket().reply(t.socket().last('browser.device.attach'), { device_id: DEVICE_ID, grants: [grant()] });
     await off;
     expect(t.engine()?.calls).toContain('detachAll');
@@ -440,9 +440,9 @@ describe('BrowserSession: visual contract', () => {
   it('offers the visual contract last, and only while the debugger is on', async () => {
     const t = setup();
     await t.ready();
-    expect(Object.keys(attaches(t)[0]?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract']);
+    expect(Object.keys(attaches(t)[0]?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'recipe_contract']);
     await t.enable();
-    expect(Object.keys(attaches(t).at(-1)?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'visual_contract']);
+    expect(Object.keys(attaches(t).at(-1)?.params ?? {})).toEqual(['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'recipe_contract', 'visual_contract']);
     expect(attaches(t).at(-1)?.params).toMatchObject({ capabilities: ['standard', 'advanced'], visual_contract: 1 });
 
     // Turned off again: the next attach offers it no more, and the connection is back to contract 1 screenshots.
@@ -485,8 +485,8 @@ describe('BrowserSession: visual contract', () => {
     await enableAgainst(t, ['visual_contract']);
     const sent = attaches(t).slice(before);
     expect(sent).toHaveLength(2);
-    // Only the visual field is dropped: relay contract 2 stays.
-    expect(sent[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard', 'advanced'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2 });
+    // Only the visual field is dropped: relay contract 2 and the recipe contract stay.
+    expect(sent[1]?.params).toEqual({ device_id: DEVICE_ID, capabilities: ['standard', 'advanced'], shared_tab_contract: 1, webmcp_contract: 1, relay_contract: 2, recipe_contract: 1 });
     expect(t.session.state().connection).toBe('connected');
 
     const engine = t.engine();
@@ -522,7 +522,7 @@ describe('BrowserSession: visual contract', () => {
     await enableAgainst(t, ['webmcp_contract', 'shared_tab_contract']);
     const sent = attaches(t).slice(before);
     expect(sent.map((frame) => Object.keys(frame.params))).toEqual([
-      ['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'visual_contract'],
+      ['device_id', 'capabilities', 'shared_tab_contract', 'webmcp_contract', 'relay_contract', 'recipe_contract', 'visual_contract'],
       ['device_id', 'capabilities', 'shared_tab_contract'],
       ['device_id', 'capabilities'],
     ]);

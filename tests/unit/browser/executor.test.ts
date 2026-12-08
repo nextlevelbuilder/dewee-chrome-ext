@@ -24,7 +24,7 @@ function pendingId(approvals: ApprovalBroker): string {
   return first.id;
 }
 
-function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean; visual?: boolean; fence?: () => Promise<void>; indicator?: IndicatorHooks } = {}) {
+function setup(options: { grant?: Grant; page?: (request: DriverRequest) => DriverResponse; redirect?: string; screenshots?: boolean; sleep?: (ms: number, signal: AbortSignal) => Promise<void>; relayContract?: number; webmcp?: boolean; visual?: boolean; recipes?: boolean; fence?: () => Promise<void>; indicator?: IndicatorHooks } = {}) {
   const clock = { now: NOW };
   const captures = new CaptureStore();
   const browserTabs = new Map<number, FakeTab>();
@@ -128,6 +128,7 @@ function setup(options: { grant?: Grant; page?: (request: DriverRequest) => Driv
     webmcp: () => options.webmcp ?? false,
     visual: () => options.visual ?? false,
     captures,
+    recipes: () => options.recipes ?? false,
     indicator: options.indicator,
     onActivity: (activity, running) => {
       activities.push(`${running ? 'start' : 'end'}:${activity.action}`);
@@ -1539,5 +1540,390 @@ describe('Executor: capture geometry and resolve_visual', () => {
     const t = visual();
     await resolve(t, await captured(t)).promise;
     expect(t.activities.slice(-2)).toEqual(['start:resolve_visual', 'end:resolve_visual']);
+  });
+});
+
+// ---------- Recipes ----------
+
+const OTHER_ORIGIN = 'https://help.example.test';
+type Control = { role: string; name: string; editable?: boolean; sensitive?: boolean; state?: string };
+type RecipeParams = Extract<BrowserCommand, { action: 'recipe_run' }>['params'];
+
+/** A real, short delay: while a receipt waits the runner looks at the grant and the tab again and again. */
+const realSleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, Math.min(ms, 5));
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    });
+  });
+
+/**
+ * A page of named controls. `locate` finds one by role and name the way both adapters do (the
+ * resolver itself is tested in recipe-locator.test.ts); every other operation answers for the ref.
+ */
+function recipePage(controls: Control[], extra: (request: PageRequest) => PageResponse | undefined = () => undefined): (request: PageRequest) => PageResponse {
+  return (request) => {
+    const special = extra(request);
+    if (special) return special;
+    if (request.op === 'locateControl') {
+      const matches = controls.filter((control) => control.role === request.locator.role && (request.locator.exact ? control.name === request.locator.name : control.name.toLowerCase().includes(request.locator.name.toLowerCase())));
+      const found = matches.length === 1 ? matches[0] : undefined;
+      if (!found) {
+        const from = matches.length ? matches : controls.filter((control) => control.role === request.locator.role);
+        return { ok: true, op: 'locateControl', found: false, drift: matches.length ? 'ambiguous' : 'not_found', candidates: from.map((control) => ({ role: control.role, name: control.name, landmark: '', hint: '', disabled: false })) };
+      }
+      return { ok: true, op: 'locateControl', found: true, ref: `e${controls.indexOf(found) + 1}`, role: found.role, name: found.name, state: found.state ?? '' };
+    }
+    if (request.op === 'describe') {
+      const control = controls[Number(request.ref.slice(1)) - 1];
+      if (!control) return { ok: false, code: 'element_not_found' };
+      return { ok: true, op: 'describe', role: control.role, name: control.name, sensitive: control.sensitive ?? false, editable: control.editable ?? false };
+    }
+    if (request.op === 'focused') return { ok: true, op: 'describe', role: 'textbox', name: 'Search', sensitive: false, editable: true };
+    if (request.op === 'findText') return { ok: true, op: 'findText', found: true };
+    return { ok: true, op: request.op } as PageResponse;
+  };
+}
+
+const CONTROLS: Control[] = [
+  { role: 'searchbox', name: 'Search invoices', editable: true },
+  { role: 'textbox', name: 'Customer', editable: true },
+  { role: 'button', name: 'Filter' },
+  { role: 'link', name: 'Download', state: ' href="/invoices/1041.pdf"' },
+  { role: 'button', name: 'Place order' },
+];
+
+const recipe = (steps: RecipeParams['steps'], more: Partial<RecipeParams> = {}): RecipeParams => ({ tab: 't1', recipe_id: 'rcp_1', recipe_version: 2, origin: ORIGIN, name: 'Export invoices', steps, ...more });
+
+/** Starts a recipe and, when it shows its receipt, answers it. */
+async function runRecipe(t: ReturnType<typeof setup>, params: RecipeParams, answer: boolean | 'none' = true) {
+  const started = t.run(command('recipe_run', params));
+  if (answer !== 'none') {
+    await vi.waitFor(() => expect(t.approvals.pending).toHaveLength(1));
+    t.approvals.answer(pendingId(t.approvals), answer);
+  }
+  return started;
+}
+
+describe('Executor: recipe_run', () => {
+  const FIVE: RecipeParams['steps'] = [
+    { action: 'navigate', url: `${ORIGIN}/invoices?month={{month}}` },
+    { action: 'type', locator: { role: 'searchbox', name: 'Search invoices' }, param: 'query' },
+    { action: 'click', locator: { role: 'button', name: 'Filter', exact: true } },
+    { action: 'wait', text: 'Results' },
+    { action: 'extract', locator: { role: 'link', name: 'Download' } },
+  ];
+
+  it('is refused on a connection that did not negotiate the recipe contract, before touching the page', async () => {
+    const t = setup({ page: recipePage(CONTROLS) });
+    t.ownTab();
+    await expect(t.run(command('recipe_run', recipe(FIVE, { params: { month: '2026-11', query: 'acme' } }))).promise).rejects.toMatchObject({ code: 'unsupported_capability' });
+    expect(t.pageCalls).toEqual([]);
+  });
+
+  it('runs five steps in one command after one receipt, with no second card, and reports each step', async () => {
+    const t = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS), grant: grant({ origins: [ORIGIN, OTHER_ORIGIN] }) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const started = t.run(command('recipe_run', recipe(FIVE, { params: { month: '2026/11', query: 'acme' } })));
+    await vi.waitFor(() => expect(t.approvals.pending).toHaveLength(1));
+    // Nothing ran yet: the receipt comes first, and says everything that will run.
+    expect(opsOf(t.pageCalls)).toEqual([]);
+    expect(t.approvals.pending[0]).toMatchObject({
+      action: 'recipe_run',
+      agentName: 'Researcher',
+      domain: 'shop.example.test',
+      target: 'Export invoices',
+      recipe: {
+        name: 'Export invoices',
+        origin: ORIGIN,
+        steps: [
+          { action: 'navigate' },
+          { action: 'type', role: 'searchbox', name: 'Search invoices', param: 'query', preview: 'acme' },
+          { action: 'click', role: 'button', name: 'Filter' },
+          { action: 'wait' },
+          { action: 'extract', role: 'link', name: 'Download' },
+        ],
+      },
+    });
+    t.approvals.answer(pendingId(t.approvals), true);
+    const result = await started.promise;
+
+    expect(actionResultSchemas.recipe_run.safeParse(result).success).toBe(true);
+    expect(result).toMatchObject({ tab: 't1', recipe_id: 'rcp_1', recipe_version: 2, status: 'completed', completed_count: 5 });
+    expect(result).not.toHaveProperty('stopped_reason');
+    expect(result).not.toHaveProperty('drift');
+    const report = (result as { steps: Array<Record<string, unknown>> }).steps;
+    expect(report.map((step) => [step.step_index, step.action, step.status, step.postcondition_verdict])).toEqual([
+      [0, 'navigate', 'ok', 'skipped'],
+      [1, 'type', 'ok', 'skipped'],
+      [2, 'click', 'ok', 'skipped'],
+      [3, 'wait', 'ok', 'skipped'],
+      [4, 'extract', 'ok', 'skipped'],
+    ]);
+    expect(report[4]?.extracted).toEqual({ role: 'link', name: 'Download', state: 'href="/invoices/1041.pdf"' });
+    // The placeholder was filled URL-encoded, the text came from the parameter, and no further card was shown.
+    expect(t.api.updateTab).toHaveBeenCalledWith(7, `${ORIGIN}/invoices?month=2026%2F11`);
+    expect(t.pageCalls.find((call) => call.op === 'type')).toMatchObject({ text: 'acme', submit: false });
+    expect(t.clicks()).toBe(1);
+    expect(t.approvals.pending).toEqual([]);
+    // Every page operation of the run was told the recipe's one origin, not the whole grant.
+    for (const call of t.pageCalls) if ('origins' in call) expect({ op: call.op, origins: call.origins }).toEqual({ op: call.op, origins: [ORIGIN] });
+    expect(started.context.sideEffect).toBe(true);
+  });
+
+  it('shows no receipt for a recipe that only reads', async () => {
+    const t = setup({ recipes: true, page: recipePage(CONTROLS) });
+    t.ownTab();
+    const result = await t.run(command('recipe_run', recipe([{ action: 'wait', ms: 10 }, { action: 'extract', locator: { role: 'link', name: 'Download' } }]))).promise;
+    expect(result).toMatchObject({ status: 'completed', completed_count: 2 });
+    expect(t.approvals.pending).toEqual([]);
+  });
+
+  it('refuses the whole recipe before anything runs when it cannot run to its end', async () => {
+    const t = setup({ recipes: true, page: recipePage(CONTROLS) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const refused = async (params: RecipeParams, code: string) => {
+      await expect(t.run(command('recipe_run', params)).promise).rejects.toMatchObject({ code });
+    };
+    await refused(recipe([{ action: 'click', locator: { role: 'button', name: 'Filter' } }, { action: 'select', locator: { role: 'combobox', name: 'Month' }, param: 'month' }], { params: { month: 'May' } }), 'unsupported_capability');
+    await refused(recipe([{ action: 'type', locator: { role: 'textbox', name: 'Customer' }, param: 'customer' }]), 'invalid_params');
+    await refused(recipe([{ action: 'navigate', url: `${ORIGIN}/invoices?month={{month}}` }]), 'invalid_params');
+    await refused(recipe([{ action: 'navigate', url: `${OTHER_ORIGIN}/` }]), 'invalid_params');
+    await refused(recipe([{ action: 'navigate', url: 'https://{{host}}/' }], { params: { host: 'evil.example.test' } }), 'invalid_params');
+    await refused(recipe([{ action: 'wait', ms: 1 }], { origin: OTHER_ORIGIN }), 'origin_not_granted');
+    expect(t.pageCalls).toEqual([]);
+    expect(t.approvals.pending).toEqual([]);
+    expect(t.api.updateTab).not.toHaveBeenCalled();
+
+    const controlOnly = setup({ recipes: true, page: recipePage(CONTROLS), grant: grant({ capabilities: ['browser.control'] }) });
+    controlOnly.ownTab();
+    await expect(controlOnly.run(command('recipe_run', recipe([{ action: 'extract', locator: { role: 'link', name: 'Download' } }]))).promise).rejects.toMatchObject({ code: 'capability_not_granted' });
+    expect(controlOnly.pageCalls).toEqual([]);
+  });
+
+  it('reports drift at the third step as drift, with what did run, not as an unknown outcome', async () => {
+    const t = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const started = await runRecipe(
+      t,
+      recipe(
+        [
+          { action: 'type', locator: { role: 'searchbox', name: 'Search invoices' }, param: 'query' },
+          { action: 'type', locator: { role: 'textbox', name: 'Customer' }, param: 'customer' },
+          { action: 'click', locator: { role: 'button', name: 'Export' } },
+          { action: 'click', locator: { role: 'button', name: 'Filter' } },
+        ],
+        { params: { query: 'acme', customer: 'Ada' } },
+      ),
+    );
+    const result = await started.promise;
+    expect(actionResultSchemas.recipe_run.safeParse(result).success).toBe(true);
+    expect(result).toMatchObject({
+      status: 'drift',
+      completed_count: 2,
+      stopped_reason: 'recipe_drift',
+      drift: { step_index: 2, reason: 'not_found', role: 'button', candidates: [{ role: 'button', name: 'Filter' }, { role: 'button', name: 'Place order' }] },
+    });
+    expect(result).not.toHaveProperty('effect_unknown');
+    expect((result as { steps: Array<{ status: string }> }).steps.map((step) => step.status)).toEqual(['ok', 'ok', 'drift']);
+    // The step after the drift never ran.
+    expect(t.clicks()).toBe(0);
+    // The two typed steps did reach the page: the command had an effect, and still answers with a report.
+    expect(started.context.sideEffect).toBe(true);
+  });
+
+  it('keeps drift candidates, which are page text, from a grant that may not read the page', async () => {
+    const t = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS), grant: grant({ capabilities: ['browser.control'] }) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const started = await runRecipe(t, recipe([{ action: 'click', locator: { role: 'button', name: 'Export' } }]));
+    expect(await started.promise).toMatchObject({ status: 'drift', drift: { step_index: 0, reason: 'not_found', candidates: [] } });
+  });
+
+  it('says so when the step that failed may have changed the page, and only then', async () => {
+    const after = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS, (request) => (request.op === 'clickOrDescribe' || request.op === 'click' ? { ok: false, code: 'internal', effect: 'maybe' } : undefined)) });
+    after.ownTab();
+    after.approvals.panelOpened();
+    const unknown = await (await runRecipe(after, recipe([{ action: 'click', locator: { role: 'button', name: 'Filter' } }, { action: 'wait', ms: 1 }]))).promise;
+    expect(unknown).toMatchObject({ status: 'failed', completed_count: 0, stopped_reason: 'outcome_unknown', effect_unknown: true, steps: [{ step_index: 0, action: 'click', status: 'failed', code: 'outcome_unknown' }] });
+    expect(actionResultSchemas.recipe_run.safeParse(unknown).success).toBe(true);
+
+    const before = setup({ recipes: true, sleep: realSleep, page: recipePage([{ role: 'textbox', name: 'Customer', editable: false }]) });
+    before.ownTab();
+    before.approvals.panelOpened();
+    const refused = await (await runRecipe(before, recipe([{ action: 'type', locator: { role: 'textbox', name: 'Customer' }, param: 'customer' }], { params: { customer: 'Ada' } }))).promise;
+    expect(refused).toMatchObject({ status: 'failed', completed_count: 0, stopped_reason: 'element_not_interactable', steps: [{ status: 'failed', code: 'element_not_interactable' }] });
+    expect(refused).not.toHaveProperty('effect_unknown');
+  });
+
+  it('never types into a sensitive field a locator resolves to', async () => {
+    const t = setup({ recipes: true, sleep: realSleep, page: recipePage([{ role: 'textbox', name: 'Card number', editable: true, sensitive: true }]) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const result = await (await runRecipe(t, recipe([{ action: 'type', locator: { role: 'textbox', name: 'Card number' }, param: 'card' }], { params: { card: '4111111111111111' } }))).promise;
+    expect(result).toMatchObject({ status: 'failed', stopped_reason: 'sensitive_field' });
+    expect(opsOf(t.pageCalls)).not.toContain('type');
+  });
+
+  it('denies the receipt, and runs nothing, when no panel is open, the panel closes or the person says no', async () => {
+    const params = recipe([{ action: 'click', locator: { role: 'button', name: 'Filter' } }]);
+    const closed = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS) });
+    closed.ownTab();
+    await expect(closed.run(command('recipe_run', params)).promise).rejects.toMatchObject({ code: 'approval_denied' });
+
+    const closing = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS) });
+    closing.ownTab();
+    closing.approvals.panelOpened();
+    const waiting = closing.run(command('recipe_run', params));
+    await vi.waitFor(() => expect(closing.approvals.pending).toHaveLength(1));
+    closing.approvals.panelClosed();
+    await expect(waiting.promise).rejects.toMatchObject({ code: 'approval_denied' });
+
+    const denied = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS) });
+    denied.ownTab();
+    denied.approvals.panelOpened();
+    await expect((await runRecipe(denied, params, false)).promise).rejects.toMatchObject({ code: 'approval_denied' });
+
+    for (const t of [closed, closing, denied]) {
+      expect(t.pageCalls).toEqual([]);
+      expect(t.clicks()).toBe(0);
+      expect(t.approvals.pending).toEqual([]);
+    }
+    expect(waiting.context.sideEffect).toBe(false);
+  });
+
+  it('takes the receipt down when Pause is pressed, the grant ends, the tab leaves the site or the command is cancelled while it waits', async () => {
+    const params = recipe([{ action: 'click', locator: { role: 'button', name: 'Filter' } }]);
+    const waitingOn = async (grantOf: Grant = grant()) => {
+      const t = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS), grant: grantOf });
+      t.ownTab();
+      t.approvals.panelOpened();
+      const abort = new AbortController();
+      const started = t.run(command('recipe_run', params), abort.signal);
+      await vi.waitFor(() => expect(t.approvals.pending).toHaveLength(1));
+      return { t, started, abort };
+    };
+    const gone = async ({ t, started }: Awaited<ReturnType<typeof waitingOn>>, code: string) => {
+      await expect(started.promise).rejects.toMatchObject({ code });
+      expect(t.approvals.pending).toEqual([]);
+      expect(t.pageCalls).toEqual([]);
+      expect(started.context.sideEffect).toBe(false);
+    };
+
+    const paused = await waitingOn();
+    paused.t.setControl('paused');
+    await gone(paused, 'device_paused');
+
+    const revoked = await waitingOn();
+    revoked.t.setGrant(grant({ revoked_at: new Date(NOW).toISOString() }));
+    await gone(revoked, 'grant_revoked');
+
+    const removed = await waitingOn();
+    removed.t.setGrant(undefined);
+    await gone(removed, 'no_grant');
+
+    // Another site of the same grant is still another site than the one the receipt named.
+    const moved = await waitingOn(grant({ origins: [ORIGIN, OTHER_ORIGIN] }));
+    vi.mocked(moved.t.api.hasHostPermission).mockResolvedValue(true);
+    (moved.t.browserTabs.get(7) as FakeTab).url = `${OTHER_ORIGIN}/`;
+    await gone(moved, 'origin_not_granted');
+
+    const cancelled = await waitingOn();
+    cancelled.abort.abort(new Error('cancelled'));
+    await expect(cancelled.started.promise).rejects.toBeDefined();
+    expect(cancelled.t.approvals.pending).toEqual([]);
+    expect(cancelled.t.pageCalls).toEqual([]);
+  });
+
+  it('lets the receipt stand only for what it showed: another name still gets its own card', async () => {
+    // "Order" is all the receipt said; the control it resolves to is called "Place order".
+    const t = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const started = await runRecipe(t, recipe([{ action: 'click', locator: { role: 'button', name: 'Order' } }]));
+    await vi.waitFor(() => expect(t.approvals.pending).toMatchObject([{ action: 'click', target: 'Place order' }]));
+    expect(t.clicks()).toBe(0);
+    t.approvals.answer(pendingId(t.approvals), false);
+    expect(await started.promise).toMatchObject({ status: 'failed', stopped_reason: 'approval_denied', completed_count: 0 });
+    expect(t.clicks()).toBe(0);
+
+    // The same control named in full on the receipt needs no second card.
+    const shown = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS) });
+    shown.ownTab();
+    shown.approvals.panelOpened();
+    const result = await (await runRecipe(shown, recipe([{ action: 'click', locator: { role: 'button', name: 'Place order' } }]))).promise;
+    expect(result).toMatchObject({ status: 'completed', completed_count: 1 });
+    expect(shown.clicks()).toBe(1);
+    expect(shown.approvals.pending).toEqual([]);
+  });
+
+  it('covers a submitting type step the receipt showed, and asks again for every Enter key', async () => {
+    const t = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const started = t.run(
+      command('recipe_run', recipe([{ action: 'type', locator: { role: 'searchbox', name: 'Search invoices', exact: true }, param: 'query', submit: true }, { action: 'press', key: 'Enter' }], { params: { query: 'acme' } })),
+    );
+    await vi.waitFor(() => expect(t.approvals.pending).toHaveLength(1));
+    expect(t.approvals.pending[0]?.recipe?.steps).toEqual([{ action: 'type', role: 'searchbox', name: 'Search invoices', param: 'query', preview: 'acme', submit: true }, { action: 'press', key: 'Enter' }]);
+    t.approvals.answer(pendingId(t.approvals), true);
+    // The type step ran without a card of its own; Enter goes to whatever has focus, so it asks.
+    await vi.waitFor(() => expect(t.approvals.pending).toMatchObject([{ action: 'press', target: 'Search' }]));
+    expect(t.pageCalls.find((call) => call.op === 'type')).toMatchObject({ text: 'acme', submit: true });
+    expect(opsOf(t.pageCalls)).not.toContain('press');
+    t.approvals.answer(pendingId(t.approvals), true);
+    expect(await started.promise).toMatchObject({ status: 'completed', completed_count: 2 });
+    expect(opsOf(t.pageCalls)).toContain('press');
+  });
+
+  it('does not echo a parameter named like a secret on the receipt', async () => {
+    const t = setup({ recipes: true, sleep: realSleep, page: recipePage(CONTROLS) });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const started = t.run(command('recipe_run', recipe([{ action: 'type', locator: { role: 'textbox', name: 'Customer' }, param: 'api_token' }], { params: { api_token: 'sk-live-SENTINEL' } })));
+    await vi.waitFor(() => expect(t.approvals.pending).toHaveLength(1));
+    expect(JSON.stringify(t.approvals.pending)).not.toContain('SENTINEL');
+    t.approvals.answer(pendingId(t.approvals), false);
+    await expect(started.promise).rejects.toMatchObject({ code: 'approval_denied' });
+  });
+
+  it('ends as every command does when Pause is pressed between steps: an unknown outcome once a step had an effect', async () => {
+    const t: ReturnType<typeof setup> = setup({
+      recipes: true,
+      sleep: realSleep,
+      page: recipePage(CONTROLS, (request) => {
+        // Pause is pressed right after the first click went out.
+        if (request.op === 'click') queueMicrotask(() => t.setControl('paused'));
+        return undefined;
+      }),
+    });
+    t.ownTab();
+    t.approvals.panelOpened();
+    const started = await runRecipe(t, recipe([{ action: 'click', locator: { role: 'button', name: 'Filter' } }, { action: 'click', locator: { role: 'link', name: 'Download' } }]));
+    await expect(started.promise).rejects.toMatchObject({ code: 'outcome_unknown' });
+    expect(t.clicks()).toBe(1);
+    expect(started.context.sideEffect).toBe(true);
+  });
+
+  it('stops at a step when the tab left the recipe site, even for another site of the grant', async () => {
+    const t: ReturnType<typeof setup> = setup({
+      recipes: true,
+      grant: grant({ origins: [ORIGIN, OTHER_ORIGIN] }),
+      page: recipePage(CONTROLS, (request) => {
+        if (request.op === 'findText') (t.browserTabs.get(7) as FakeTab).url = `${OTHER_ORIGIN}/`;
+        return undefined;
+      }),
+    });
+    t.ownTab();
+    vi.mocked(t.api.hasHostPermission).mockResolvedValue(true);
+    const result = await t.run(command('recipe_run', recipe([{ action: 'wait', text: 'Ready' }, { action: 'extract', locator: { role: 'link', name: 'Download' } }]))).promise;
+    expect(result).toMatchObject({ status: 'failed', completed_count: 1, stopped_reason: 'origin_not_granted', url: `${OTHER_ORIGIN}/` });
+    expect(result).not.toHaveProperty('effect_unknown');
+    expect(opsOf(t.pageCalls)).not.toContain('locateControl');
   });
 });

@@ -453,3 +453,66 @@ describe('probe', () => {
     expect(pageRun({ op: 'probe', origins: ['https://other.example.test'] })).toEqual({ ok: false, code: 'origin_not_granted' });
   });
 });
+
+describe('locate (recipe steps)', () => {
+  type LocateRequest = Extract<PageRequest, { op: 'locateControl' }>;
+  const locate = (locator: LocateRequest['locator'], origin = origins()) => pageRun({ op: 'locateControl', origins: origin, generation: 1, locator });
+
+  it('finds the one control a locator names and hands out a ref the other operations accept', () => {
+    const found = locate({ role: 'button', name: 'more options' });
+    expect(found).toMatchObject({ ok: true, op: 'locateControl', found: true, role: 'button', name: 'More options', state: ' collapsed' });
+    if (!found.ok || found.op !== 'locateControl' || !found.found) throw new Error('not found');
+    expect(pageRun({ op: 'describe', origins: origins(), generation: 1, ref: found.ref })).toMatchObject({ ok: true, role: 'button', name: 'More options' });
+    // The same ref a snapshot of this generation gives the control.
+    expect(refOf(snap().text, 'More options')).toBe(found.ref);
+  });
+
+  it('uses the landmark and the position to tell look-alike controls apart', () => {
+    expect(locate({ role: 'button', name: 'Edit', exact: true })).toMatchObject({
+      ok: true,
+      found: false,
+      drift: 'ambiguous',
+      candidates: [
+        { role: 'button', name: 'Edit', landmark: 'region "Invoices"', hint: 'in:Invoice #1041', disabled: false },
+        { role: 'button', name: 'Edit', landmark: 'region "Invoices"', hint: 'in:Invoice #1042', disabled: false },
+      ],
+    });
+    expect(locate({ role: 'button', name: 'Edit', exact: true, nth: 1 })).toMatchObject({ ok: true, found: true });
+    expect(locate({ role: 'button', name: 'Accept', landmark: 'dialog "Cookie choice"' })).toMatchObject({ ok: true, found: true, name: 'Accept' });
+    expect(locate({ role: 'button', name: 'Accept', landmark: 'form "Profile"' })).toMatchObject({ ok: true, found: false, drift: 'not_found' });
+    expect(locate({ role: 'link', name: 'Section 1' })).toMatchObject({ ok: true, found: false, drift: 'ambiguous' });
+    expect(locate({ role: 'link', name: 'Section 1', exact: true })).toMatchObject({ ok: true, found: true, name: 'Section 1' });
+  });
+
+  it('reports drift with redacted candidates: at most 15, no value, and never a sensitive field', () => {
+    const missing = locate({ role: 'textbox', name: 'Phone' });
+    if (!missing.ok || missing.op !== 'locateControl' || missing.found) throw new Error('expected drift');
+    expect(missing.drift).toBe('not_found');
+    expect(missing.candidates.map((candidate) => candidate.name)).toEqual(['Name']);
+    const wire = JSON.stringify(missing);
+    for (const secret of ['hunter2-secret', '079123456789', 'Ada']) expect(wire).not.toContain(secret);
+
+    const links = locate({ role: 'link', name: 'nothing like it' });
+    if (!links.ok || links.op !== 'locateControl' || links.found) throw new Error('expected drift');
+    expect(links.candidates).toHaveLength(15);
+    for (const candidate of links.candidates) expect(Object.keys(candidate).sort()).toEqual(['disabled', 'hint', 'landmark', 'name', 'role']);
+  });
+
+  it('refuses the control it names when that is a sensitive field or disabled', () => {
+    expect(locate({ role: 'textbox', name: 'Password' })).toEqual({ ok: false, code: 'sensitive_field' });
+    expect(locate({ role: 'textbox', name: 'CCCD' })).toEqual({ ok: false, code: 'sensitive_field' });
+    expect(locate({ role: 'button', name: 'Save', exact: true })).toEqual({ ok: false, code: 'element_not_interactable' });
+  });
+
+  it('answers for the page as it is now, and keeps the refs an earlier snapshot gave out', () => {
+    const before = snap().text;
+    document.querySelector('#more')!.insertAdjacentHTML('afterend', '<button id="late">Export</button>');
+    const found = locate({ role: 'button', name: 'Export' });
+    expect(found).toMatchObject({ ok: true, found: true, name: 'Export' });
+    expect(pageRun({ op: 'describe', origins: origins(), generation: 1, ref: refOf(before, 'More options') })).toMatchObject({ ok: true, name: 'More options' });
+  });
+
+  it('reads nothing of a page outside the origins it was given', () => {
+    expect(locate({ role: 'button', name: 'Accept' }, ['https://other.example.test'])).toEqual({ ok: false, code: 'origin_not_granted' });
+  });
+});

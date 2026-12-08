@@ -3,12 +3,37 @@
  * of this browser; it waits for the person. It is denied, never approved, when no panel is open,
  * when the last panel closes, when the command is cancelled or reaches its deadline.
  */
+/** One step of a recipe as its receipt shows it: what the recipe says, never what the page says. */
+export interface ReceiptStep {
+  action: 'navigate' | 'click' | 'type' | 'select' | 'press' | 'wait' | 'extract';
+  /** The step's locator: the role and name of the control it will use. */
+  role?: string;
+  name?: string;
+  /** `type`, `select`: the parameter the value comes from, and the start of that value. */
+  param?: string;
+  preview?: string;
+  submit?: true;
+  key?: string;
+}
+
+/** A recipe about to run, shown once before its first step (the Recipe Receipt). */
+export interface RecipeReceipt {
+  /** The recipe's name as the Gateway sent it; plain text. */
+  name: string;
+  /** The one origin every step runs on. */
+  origin: string;
+  steps: ReceiptStep[];
+}
+
 export interface ApprovalRequest {
   id: string;
   agentName: string;
   channel: string;
-  /** `press` is Enter, which can submit what is focused; `webmcp_invoke` invokes a page-registered tool. */
-  action: 'click' | 'type' | 'press' | 'webmcp_invoke';
+  /**
+   * `press` is Enter, which can submit what is focused; `webmcp_invoke` invokes a page-registered
+   * tool; `recipe_run` is a whole recipe (`recipe` lists its steps).
+   */
+  action: 'click' | 'type' | 'press' | 'webmcp_invoke' | 'recipe_run';
   domain: string;
   /** Accessible name of the target element, shown as plain text. */
   target: string;
@@ -20,6 +45,8 @@ export interface ApprovalRequest {
    * sensitive fields, which are refused before any approval.
    */
   preview?: string;
+  /** With `recipe_run`: what will run. Like `preview`, it lives only in this request and the panel state. */
+  recipe?: RecipeReceipt;
 }
 
 /** Longest typed-text preview shown on an approval card. */

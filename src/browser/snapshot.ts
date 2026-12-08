@@ -30,10 +30,12 @@ import type { Box } from './indicator/overlay-view';
 import { markAgentInput, watchInput } from './input-watch';
 import { isHighRiskTarget, riskRole } from './risk';
 import { isEditableField } from './sensitive';
-import { isSecretField, isSensitive, isTextEntry } from './sensitive-dom';
-import type { OutlineMode } from './outline/items';
+import { isSecretField, isSensitive, isSensitiveToRead, isTextEntry } from './sensitive-dom';
+import { addHints } from './outline/hints';
+import type { OutlineItem, OutlineMode } from './outline/items';
 import { render, type Baseline } from './outline/render';
 import { collectItems, type WalkContext } from './page-walk';
+import { locate, locatorFor, type DriftCandidate, type DriftReason, type Locator } from './recipes/locator';
 import { hasModelContext } from './webmcp-available';
 import { fnv1a, hex8, OBSERVE_NODES_MAX, OBSERVE_TEXT_MAX, OBSERVED_VALUE_MAX, type ObserveItem, type Observation, type RefFound } from './qgp/observe';
 
@@ -67,7 +69,30 @@ export type PageRequest =
    * is sent, no ref is created or moved, and the comparison a `delta` snapshot is made against stays as it was.
    */
   | { op: 'qgpObserve'; origins: string[]; generation: number; items: ObserveItem[] }
-  | { op: 'watch'; origins: string[] };
+  | { op: 'watch'; origins: string[] }
+  /**
+   * A recipe step's target: the one control the locator names on the page as it is now gets a ref
+   * of this generation, like a snapshot that printed that one line. Nothing is chosen when the
+   * locator leaves no control or several (see recipes/locator.ts).
+   */
+  | { op: 'locateControl'; origins: string[]; generation: number; locator: Locator };
+
+/**
+ * Asked by the workflow recorder (recipes/recorder-page.ts), which runs in the same isolated world
+ * and calls `pageRun` directly: the locator that finds the control the person just used. It takes
+ * a live element, so it never comes from the service worker.
+ */
+export interface RecordRequest {
+  op: 'locatorOf';
+  origins: string[];
+  target: Element;
+}
+
+export type RecordResponse =
+  /** `field`: the control's `name` or `id` attribute, to suggest a parameter name. Never a value. */
+  | { ok: true; op: 'locatorOf'; locator: Locator; role: string; tag: string; editable: boolean; field: string }
+  /** Nothing to record: a sensitive field, no control there, or a control only its content would name. */
+  | { ok: false; op: 'locatorOf'; skipped: 'sensitive' | 'not_control' | 'unnamed' };
 
 export type PageErrorCode = 'stale_ref' | 'element_not_found' | 'element_not_interactable' | 'sensitive_field' | 'origin_not_granted' | 'internal';
 
@@ -86,6 +111,10 @@ export type PageResponse =
   | { ok: true; op: 'findText'; found: boolean }
   /** `layout`: a hash of the scroll position and viewport size, to tell whether the view moved. */
   | { ok: true; op: 'qgpObserve'; url: string; layout: string; observations: Observation[] }
+  /** `role`, `name`, `state`: the control as the outline prints it (a sensitive field is never located). */
+  | { ok: true; op: 'locateControl'; found: true; ref: string; role: string; name: string; state: string }
+  /** Drift: no control, or several. The candidates are page text, without values or sensitive fields. */
+  | { ok: true; op: 'locateControl'; found: false; drift: DriftReason; candidates: DriftCandidate[] }
   /** `effect: 'maybe'`: the step failed after events had already been dispatched to the page. */
   /**
    * `refOnly`: with `stale_ref`, only this ref is out of date (its element is no longer what the
@@ -93,7 +122,9 @@ export type PageResponse =
    */
   | { ok: false; code: PageErrorCode; effect?: 'maybe'; refOnly?: true };
 
-export function pageRun(request: PageRequest, byPerson: (event: Event) => boolean = (event) => event.isTrusted): PageResponse {
+export function pageRun(request: RecordRequest): RecordResponse;
+export function pageRun(request: PageRequest, byPerson?: (event: Event) => boolean): PageResponse;
+export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: Event) => boolean = (event) => event.isTrusted): PageResponse | RecordResponse {
   const STATE_KEY = '__deweeBrowserControl';
   /** Set right before the first event reaches the page; a failure after it may have had an effect. */
   let acted = false;
@@ -448,6 +479,85 @@ export function pageRun(request: PageRequest, byPerson: (event: Event) => boolea
     return { ok: true, op: 'snapshot', text: lines.join('\n'), url: document.location.href, title: collapse(document.title) };
   }
 
+  /** How page-walk.ts reads this page: the helpers above, and where the refs it hands out are kept. */
+  function walkContext(ref: WalkContext['refFor'], knownRef: WalkContext['knownRef']): WalkContext {
+    return { origins: request.origins, roleOf, nameOf, valueOf, isVisible, hasArea, isDisabled, isSensitive, isTextEntry, textOf, holdsSecret, pageOrigin, refFor: ref, knownRef, interactiveRoles: INTERACTIVE_ROLES, skipTags: SKIP_TAGS };
+  }
+
+  /** The interactive outline of the whole page, with the hints that tell look-alike controls apart. */
+  function controlsNow(ref: WalkContext['refFor'], knownRef: WalkContext['knownRef']): OutlineItem[] {
+    const items = document.body ? collectItems(walkContext(ref, knownRef), { root: document.body, scoped: false, text: false, measureText: false }) : [];
+    addHints(items);
+    return items;
+  }
+
+  /** The one control a recipe step's locator names, with a ref of this generation. */
+  function locateStep(generation: number, locator: Locator): PageResponse {
+    const state = stateFor(generation);
+    if (!state) return { ok: false, code: 'stale_ref' };
+    const read = new Map<string, { el: Element; name: string }>();
+    const items = controlsNow(
+      (el, name) => {
+        const ref = refFor(state, el);
+        read.set(ref, { el, name });
+        return ref;
+      },
+      (el) => state.ids.get(el),
+    );
+    const located = locate(items, locator);
+    if (!located.ok) {
+      if ('refused' in located) return { ok: false, code: located.refused === 'sensitive' ? 'sensitive_field' : 'element_not_interactable' };
+      return { ok: true, op: 'locateControl', found: false, drift: located.drift, candidates: located.candidates };
+    }
+    const ref = located.item.ref;
+    const found = ref === undefined ? undefined : read.get(ref);
+    if (ref === undefined || !found) return { ok: false, code: 'internal' };
+    // Only this one control was named to the caller: its ref now stands for it, the others for nothing new.
+    show(state, ref, found.el, found.name);
+    return { ok: true, op: 'locateControl', found: true, ref, role: located.item.role, name: located.item.name, state: located.item.state };
+  }
+
+  /** Roles whose control shows a value: when only its own content would name it, that name is a value. */
+  const VALUE_ROLES = new Set(['combobox', 'listbox', 'searchbox', 'spinbutton', 'slider']);
+  /** How far above what was clicked the control it belongs to is looked for (an icon inside a button). */
+  const CONTROL_DEPTH = 6;
+
+  /** The locator of the control the person just used, for the workflow recorder. Refs are not touched. */
+  function recordTarget(target: Element): RecordResponse {
+    const skip = (skipped: 'sensitive' | 'not_control' | 'unnamed'): RecordResponse => ({ ok: false, op: 'locatorOf', skipped });
+    // Asked before anything else is read about the element.
+    if (isSensitiveToRead(target)) return skip('sensitive');
+    let control: Element | null = null;
+    for (let node: Element | null = target, depth = 0; node && depth < CONTROL_DEPTH; node = node.parentElement ?? ((node.getRootNode() as ShadowRoot).host as Element | undefined) ?? null, depth += 1) {
+      if (INTERACTIVE_ROLES.has(roleOf(node)) && hasArea(node)) {
+        control = node;
+        break;
+      }
+    }
+    if (!control || !request.origins.includes(pageOrigin(control.ownerDocument))) return skip('not_control');
+    if (isSensitiveToRead(control) || holdsSecret(control)) return skip('sensitive');
+    const role = roleOf(control);
+    const tag = tagOf(control);
+    // A widget built from other elements that shows what was chosen is named by that choice unless it has a label of its own.
+    if (VALUE_ROLES.has(role) && tag !== 'INPUT' && tag !== 'SELECT' && !collapse(attr(control, 'aria-label'))) return skip('unnamed');
+    const seen = new Map<Element, string>();
+    const items = controlsNow(
+      (el) => {
+        const ref = seen.get(el) ?? `r${seen.size + 1}`;
+        seen.set(el, ref);
+        return ref;
+      },
+      (el) => seen.get(el),
+    );
+    const ref = seen.get(control);
+    const item = ref === undefined ? undefined : items.find((entry) => entry.kind === 'control' && entry.ref === ref);
+    if (!item) return skip('not_control');
+    if (item.sensitive) return skip('sensitive');
+    const locator = locatorFor(items, item);
+    if (!locator) return skip('unnamed');
+    return { ok: true, op: 'locatorOf', locator, role, tag, editable: isEditable(control), field: clip(collapse(attr(control, 'name')) || collapse(attr(control, 'id')), 64) };
+  }
+
   /** A snapshot in one of the modes of relay contract 2 (see outline/render.ts). */
   function modeSnapshot(generation: number, maxChars: number, mode: OutlineMode, scope: string | undefined, viewportOnly: boolean): PageResponse {
     const state = stateFor(generation);
@@ -460,28 +570,14 @@ export function pageRun(request: PageRequest, byPerson: (event: Event) => boolea
     }
     /** What the walk read, by the ref it gave out; only the refs the text prints are shown. */
     const read = new Map<string, { el: Element; name: string; container: boolean }>();
-    const ctx: WalkContext = {
-      origins: request.origins,
-      roleOf,
-      nameOf,
-      valueOf,
-      isVisible,
-      hasArea,
-      isDisabled,
-      isSensitive,
-      isTextEntry,
-      textOf,
-      holdsSecret,
-      pageOrigin,
-      refFor: (el, name, container) => {
+    const ctx = walkContext(
+      (el, name, container) => {
         const ref = refFor(state, el);
         read.set(ref, { el, name, container });
         return ref;
       },
-      knownRef: (el) => state.ids.get(el),
-      interactiveRoles: INTERACTIVE_ROLES,
-      skipTags: SKIP_TAGS,
-    };
+      (el) => state.ids.get(el),
+    );
     const items = root ? collectItems(ctx, { root, scoped: scope !== undefined, text: mode === 'full' || mode === 'read' || mode === 'outline', measureText: viewportOnly }) : [];
     const url = document.location.href;
     const title = collapse(document.title);
@@ -750,10 +846,14 @@ export function pageRun(request: PageRequest, byPerson: (event: Event) => boolea
   }
 
   try {
-    if (!topGranted()) return { ok: false, code: 'origin_not_granted' };
+    if (!topGranted()) return request.op === 'locatorOf' ? { ok: false, op: 'locatorOf', skipped: 'not_control' } : { ok: false, code: 'origin_not_granted' };
     // Focus this step moves into a same-site frame is the agent's, not the person taking the tab back.
     if (request.op === 'click' || request.op === 'clickOrDescribe' || request.op === 'type' || request.op === 'press') markAgentInput();
     switch (request.op) {
+      case 'locateControl':
+        return locateStep(request.generation, request.locator);
+      case 'locatorOf':
+        return recordTarget(request.target);
       case 'snapshot':
         if (request.mode === undefined) return snapshot(request.generation, request.maxChars);
         return modeSnapshot(request.generation, request.maxChars, request.mode, request.scope, request.viewportOnly === true);

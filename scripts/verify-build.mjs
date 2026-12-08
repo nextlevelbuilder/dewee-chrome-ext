@@ -16,7 +16,7 @@ const pinned = JSON.parse(readFileSync('extension-public-key.json', 'utf8')).key
 const FORBIDDEN_PERMISSIONS = ['declarativeNetRequestWithHostAccess', 'declarativeNetRequestFeedback', 'webRequest', 'webRequestBlocking', 'webNavigation', 'tabs', 'history', 'cookies'];
 // What only the debugger adapter contains: the API itself and two methods of its fixed CDP list.
 const DEBUGGER_MARKERS = ['chrome.debugger', 'Accessibility.getFullAXTree', 'Page.captureScreenshot'];
-const PAGE_SCRIPTS = ['page-runtime.js', 'webmcp-runtime.js', 'page-context-runtime.js', 'overlay-runtime.js'];
+const PAGE_SCRIPTS = ['page-runtime.js', 'webmcp-runtime.js', 'page-context-runtime.js', 'overlay-runtime.js', 'recorder-runtime.js'];
 // The page scripts run in every page an agent uses: no schema library, no extension-page code.
 const PAGE_SCRIPT_MAX_BYTES = 64 * 1024;
 

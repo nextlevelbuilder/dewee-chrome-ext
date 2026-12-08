@@ -93,6 +93,8 @@ const settingsSchema = z.object({
       pageContext: z.boolean().default(false),
       /** Origins whose pages may always be attached while `pageContext` is on; any other page is asked about. */
       pageContextSites: z.array(z.string().max(300)).max(200).catch([]).default([]),
+      /** Offer "Record a workflow" in the side panel (needs a server that serves recipes). Off: no page is listened to. */
+      workflowRecorder: z.boolean().catch(false).default(false),
       /**
        * The indicator inside a tab an agent controls. `minimal`: the frame, the state and the kind of
        * action, with no added delay. `watch`: also names the target, holds its highlight for
@@ -115,6 +117,7 @@ const settingsSchema = z.object({
       askInEditable: false,
       pageContext: false,
       pageContextSites: [],
+      workflowRecorder: false,
       browserIndicator: 'minimal',
       browserAgentCursor: true,
       browserHighlightMs: HIGHLIGHT_MS_DEFAULT,

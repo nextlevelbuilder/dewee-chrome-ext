@@ -59,6 +59,8 @@ export const ACTIONS = [
   'webmcp_discover',
   'webmcp_invoke',
   'resolve_visual',
+  /** Proposed (`recipe_contract: 1`): the steps of a stored recipe, run in one command. */
+  'recipe_run',
 ] as const;
 /** Actions that exist only once attach negotiated the visual contract; a contract 1 Gateway never sends them. */
 export const VISUAL_ACTIONS: readonly (typeof ACTIONS)[number][] = ['resolve_visual'];
@@ -82,6 +84,7 @@ export const ACTION_CLASS: Record<BrowserAction, ActionClass> = {
   webmcp_invoke: 'interact',
   // It names an element and touches nothing: the click that may follow is its own command.
   resolve_visual: 'read',
+  recipe_run: 'interact',
 };
 
 export const PRESS_KEYS = ['Enter', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'PageUp', 'PageDown', 'Home', 'End'] as const;
@@ -123,6 +126,25 @@ export type VisualRefusal = (typeof VISUAL_REFUSALS)[number];
 export const VISUAL_MAX_MASKS = 1024;
 export const VISUAL_MAX_REFS = 400;
 export const VISUAL_NAME_MAX = 200;
+/**
+ * The recipe contract this extension offers at attach (docs/adr/adr-005). It is this extension's
+ * proposal for dewee#3765: a Gateway that does not know the field never gets a `recipe_run` run.
+ */
+export const RECIPE_CONTRACT = 1;
+export const RECIPE_STEP_ACTIONS = ['navigate', 'click', 'type', 'select', 'press', 'wait', 'extract'] as const;
+export type RecipeStepAction = (typeof RECIPE_STEP_ACTIONS)[number];
+export const RECIPE_MAX_STEPS = 30;
+export const RECIPE_MAX_PARAMS = 30;
+export const RECIPE_NAME_MAX = 120;
+export const LOCATOR_NAME_MAX = 300;
+/** A postcondition is carried, not checked here: it is kept small. */
+export const POSTCONDITION_MAX_BYTES = 2_048;
+/** A parameter's name: what a step refers to and `params` binds for one run. */
+export const RECIPE_PARAM_PATTERN = /^[a-z][a-z0-9_]{0,39}$/;
+/** A recipe's `/shortcut` in the composer. */
+export const RECIPE_SHORTCUT_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const DRIFT_REASONS = ['not_found', 'ambiguous'] as const;
+export const MAX_DRIFT_CANDIDATES = 15;
 
 export const SNAPSHOT_DEFAULT_CHARS = 20_000;
 export const SNAPSHOT_MAX_CHARS = 60_000;
@@ -161,6 +183,43 @@ const webmcpArgs = z
     }
   }, 'arguments exceed max byte size');
 
+const jsonWithin = (max: number) => (value: unknown) => {
+  try {
+    return new TextEncoder().encode(JSON.stringify(value) ?? '').byteLength <= max;
+  } catch {
+    return false;
+  }
+};
+const recipeParam = z.string().regex(RECIPE_PARAM_PATTERN);
+const postcondition = z.unknown().refine(jsonWithin(POSTCONDITION_MAX_BYTES), 'postcondition is too large').optional();
+/** The Semantic Locator of a recipe step (src/browser/recipes/locator.ts). */
+export const locatorSchema = z
+  .object({
+    role: z.string().regex(/^[a-z]{1,40}$/),
+    name: z.string().min(1).max(LOCATOR_NAME_MAX),
+    exact: z.boolean().optional(),
+    landmark: z.string().min(1).max(LOCATOR_NAME_MAX + 48).optional(),
+    nth: z.number().int().min(0).max(999).optional(),
+  })
+  .strict();
+/**
+ * One step of a recipe. A recipe holds no input value: `type` and `select` name a parameter, and a
+ * `navigate` address may hold `{{param}}` placeholders.
+ */
+export const recipeStepSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('navigate'), url, postcondition }).strict(),
+  z.object({ action: z.literal('click'), locator: locatorSchema, postcondition }).strict(),
+  z.object({ action: z.literal('type'), locator: locatorSchema, param: recipeParam, submit: z.boolean().optional(), postcondition }).strict(),
+  z.object({ action: z.literal('select'), locator: locatorSchema, param: recipeParam, postcondition }).strict(),
+  z.object({ action: z.literal('press'), key: z.enum(PRESS_KEYS), postcondition }).strict(),
+  z
+    .object({ action: z.literal('wait'), ms: z.number().int().min(0).max(WAIT_MAX_MS).optional(), text: z.string().min(1).max(500).optional(), postcondition })
+    .strict()
+    .refine((step) => (step.ms === undefined) !== (step.text === undefined), 'wait takes either ms or text'),
+  z.object({ action: z.literal('extract'), locator: locatorSchema, postcondition }).strict(),
+]);
+export type RecipeStep = z.infer<typeof recipeStepSchema>;
+
 export const actionParamsSchemas = {
   // Under a shared-tab grant the Gateway names the shared tab here; the guard checks it equals grant_tab.
   tabs: z.object({ tab: tab.optional() }).strict(),
@@ -195,6 +254,23 @@ export const actionParamsSchemas = {
     .strict(),
   /** `capture_id`: the capture the box was drawn on. `box`: a hint, never a place to click. */
   resolve_visual: z.object({ tab, capture_id: z.uuid(), box: normalizedBox }).strict(),
+  recipe_run: z
+    .object({
+      tab,
+      recipe_id: z.string().min(1).max(128),
+      recipe_version: z.number().int().min(1),
+      /** The one exact origin every step runs on; it must be in the grant. */
+      origin: z.string().refine((value) => isExactOrigin(value), 'exact https origin, or http on loopback'),
+      name: z.string().max(RECIPE_NAME_MAX).optional(),
+      steps: z.array(recipeStepSchema).min(1).max(RECIPE_MAX_STEPS),
+      /** What the placeholders stand for in this run. Never stored; never a secret. */
+      params: z
+        .record(recipeParam, z.string().max(TYPE_MAX_CHARS))
+        .refine((bound) => Object.keys(bound).length <= RECIPE_MAX_PARAMS, 'too many parameters')
+        .optional(),
+      postconditions: z.array(z.unknown()).max(RECIPE_MAX_STEPS).refine(jsonWithin(POSTCONDITION_MAX_BYTES * 4), 'postconditions are too large').optional(),
+    })
+    .strict(),
 } satisfies Record<BrowserAction, z.ZodType>;
 
 export type ActionParams = { [A in BrowserAction]: z.infer<(typeof actionParamsSchemas)[A]> };
@@ -322,6 +398,7 @@ export const methodParamsSchemas = {
       webmcp_contract: z.literal(1).optional(),
       // Newest last, so a Gateway that knows none of these names the older field first when it refuses.
       relay_contract: z.literal(RELAY_CONTRACT).optional(),
+      recipe_contract: z.literal(RECIPE_CONTRACT).optional(),
       // Postcondition checks (qgp/contract.ts). Sent only while the person has them turned on.
       qgp_contract: z.literal(1).optional(),
       visual_contract: z.literal(VISUAL_CONTRACT).optional(),
@@ -361,7 +438,7 @@ export const methodResultSchemas = {
   connect: z.unknown(),
   'browser.device.enroll': z.object({ device_id: z.uuid() }),
   // `relay_contract`: the version the Gateway settled on, when it says so (accepting the field is enough).
-  'browser.device.attach': z.object({ device_id: z.uuid(), grants: z.array(grantSchema).default([]), relay_contract: z.number().int().optional(), qgp_contract: z.number().int().optional() }),
+  'browser.device.attach': z.object({ device_id: z.uuid(), grants: z.array(grantSchema).default([]), relay_contract: z.number().int().optional(), recipe_contract: z.number().int().optional(), qgp_contract: z.number().int().optional() }),
   'browser.device.heartbeat': empty,
   'browser.device.list': z.object({ devices: z.array(deviceSchema) }),
   'browser.device.rename': z.object({ device: deviceSchema }),
@@ -512,6 +589,51 @@ export const actionResultSchemas = {
     z.object({ ...visualShape, resolved: z.literal(true), ref, role: z.string().max(64), name: z.string().max(VISUAL_NAME_MAX) }).strict(),
     z.object({ ...visualShape, resolved: z.literal(false), refusal: z.enum(VISUAL_REFUSALS), resnapshot: z.boolean() }).strict(),
   ]),
+  /**
+   * A report, also when the run stopped early: what ran, where it stopped and why. Drift candidates
+   * are page text (untrusted, never a value, never a sensitive field).
+   */
+  recipe_run: z
+    .object({
+      ...pageShape,
+      recipe_id: z.string().min(1).max(128),
+      recipe_version: z.number().int().min(1),
+      status: z.enum(['completed', 'drift', 'failed']),
+      /** Steps that ran to their end, in order from the first. */
+      completed_count: z.number().int().min(0).max(RECIPE_MAX_STEPS),
+      stopped_reason: z.union([z.literal('recipe_drift'), errorCodeSchema]).optional(),
+      /** The step that failed may have changed the page before it failed: look before trying again. */
+      effect_unknown: z.boolean().optional(),
+      steps: z
+        .array(
+          z
+            .object({
+              step_index: z.number().int().min(0),
+              action: z.enum(RECIPE_STEP_ACTIONS),
+              status: z.enum(['ok', 'drift', 'failed']),
+              elapsed_ms: z.number().int().min(0),
+              /** Only `skipped` is sent today: this extension has no verifier (issue #36). */
+              postcondition_verdict: z.enum(['pass', 'fail', 'inconclusive', 'skipped']),
+              code: errorCodeSchema.optional(),
+              /** `extract`: the control as the outline prints it. */
+              extracted: z.object({ role: z.string().max(40), name: z.string().max(LOCATOR_NAME_MAX), state: z.string().max(600) }).strict().optional(),
+            })
+            .strict(),
+        )
+        .max(RECIPE_MAX_STEPS),
+      drift: z
+        .object({
+          step_index: z.number().int().min(0),
+          reason: z.enum(DRIFT_REASONS),
+          role: z.string().max(40),
+          candidates: z
+            .array(z.object({ role: z.string().max(40), name: z.string().max(120), landmark: z.string().max(120), hint: z.string().max(80), disabled: z.boolean() }).strict())
+            .max(MAX_DRIFT_CANDIDATES),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
 } satisfies Record<BrowserAction, z.ZodType>;
 export type ActionResult = { [A in BrowserAction]: z.infer<(typeof actionResultSchemas)[A]> };
 

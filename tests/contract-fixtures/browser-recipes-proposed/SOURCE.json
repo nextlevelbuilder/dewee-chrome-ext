@@ -1,0 +1,7 @@
+{
+  "repo": "nextlevelbuilder/dewee",
+  "issue": "https://github.com/nextlevelbuilder/dewee/issues/3765",
+  "derived": "by hand",
+  "status": "proposal",
+  "note": "dewee#3765 (browser self-learning) is open and names recipe_run, the Semantic Locator, recipe_drift and the draft/verified life cycle, but fixes no JSON. Every shape in contract.json is this extension's proposal (docs/adr/adr-005-declarative-recipes-and-workflow-recorder.md) and states what the extension implements behind the recipe_contract attach field. scripts/sync-dewee-contract.mjs does not touch it. Replace it with a vendored fixture once the Gateway ships its declarations."
+}

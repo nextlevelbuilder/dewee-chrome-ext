@@ -13,6 +13,8 @@
  *   later step of the same command that cannot attach (highlight, click, type) ends with
  *   `debugger_unavailable`, as does any command without fallback. Screenshots never fall back,
  *   and neither does looking up what a box on a screenshot names (`locate`).
+ * - `locateControl` (a recipe step's target) is routed like a snapshot: it hands out a ref, so that
+ *   ref belongs to the adapter that answered.
  * - Scrolling, waiting for text, the focused element and the input watcher always use Standard.
  * - Postcondition checks (`qgpObserve`) read text and digests with Standard and the state of a
  *   debugger ref with the debugger. They never attach a debugger for refs Standard handed out.
@@ -105,7 +107,9 @@ export class EngineRouter implements BrowserApi {
         // The refs of this generation came from the page script: the agent snapshots and captures again.
         if (this.engineFor(tabId, request.generation) !== 'cdp') return { ok: true, op: 'locate', outcome: 'stale_capture' };
         return cdp.run(tabId, request, signal);
-      case 'snapshot': {
+      // A recipe step's `locateControl` hands out a ref like a snapshot does, so it picks the adapter the same way.
+      case 'snapshot':
+      case 'locateControl': {
         const engine = await this.choose(tabId, prefs, signal);
         if (typeof engine !== 'string') return engine;
         // Refs of this generation came from the other adapter: start a new generation instead.

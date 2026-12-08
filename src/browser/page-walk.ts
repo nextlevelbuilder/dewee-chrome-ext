@@ -231,6 +231,7 @@ export function collectItems(ctx: WalkContext, options: WalkOptions): OutlineIte
     state,
     ...place(env, elementOnScreen(el, env)),
     ...(role === 'link' ? { link: true } : {}),
+    ...(ctx.isSensitive(el) ? { sensitive: true as const } : {}),
     own: () => ownHint({ icon: iconOf(el), description: describedBy(el), idents: [attr(el, 'data-testid'), attr(el, 'id'), attr(el, 'name')] }),
     context: () => {
       const row = rowOf(el);

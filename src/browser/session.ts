@@ -164,6 +164,7 @@ export class BrowserSession {
       webmcp: () => s.relay.webmcpContract,
       visual: () => s.relay.visualContract,
       captures: s.captures,
+      recipes: () => s.relay.recipeContract,
       indicator: s.panel.indicator,
       onActivity: (activity, running) => s.panel.onActivity(activity, running),
       onTabsChanged: () => s.persistTabs(),

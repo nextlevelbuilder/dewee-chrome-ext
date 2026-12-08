@@ -11,6 +11,7 @@
  * lists a version this client speaks.
  */
 import { z } from 'zod';
+import { versionList } from './versions';
 
 /** The only envelope version this client builds. */
 export const PAGE_CONTEXT_VERSION = 1;
@@ -83,10 +84,7 @@ export function supportsPageContext(versions: readonly number[] | undefined): bo
 }
 
 /** The versions field of a response, read leniently: a missing or malformed list is an empty one. */
-export const pageContextVersions = z
-  .unknown()
-  .optional()
-  .transform((value) => (Array.isArray(value) ? value.filter((item): item is number => Number.isInteger(item) && item > 0) : []));
+export const pageContextVersions = versionList;
 
 /** At most `max` code points of `text`; never splits a surrogate pair. */
 export function clipCodePoints(text: string, max: number): { text: string; cut: boolean } {
