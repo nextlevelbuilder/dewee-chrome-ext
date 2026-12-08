@@ -46,7 +46,15 @@ const CLASS: Record<BrowserCommand['action'], 'read' | 'interact'> = {
   hover: 'interact',
   history: 'interact',
   extract: 'read',
+  observe: 'read',
+  batch: 'interact',
 };
+
+/** The class a Gateway sends: a batch is `interact` only when one of its steps is. */
+function classOf(action: BrowserCommand['action'], params: Record<string, unknown>): 'read' | 'interact' {
+  if (action !== 'batch' || !Array.isArray(params.steps)) return CLASS[action];
+  return (params.steps as Array<{ action: BrowserCommand['action'] }>).some((step) => CLASS[step.action] === 'interact') ? 'interact' : 'read';
+}
 
 /** A raw `browser.command` payload as the Gateway sends it. */
 export function payload(action: BrowserCommand['action'], params: Record<string, unknown>, overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -59,7 +67,7 @@ export function payload(action: BrowserCommand['action'], params: Record<string,
     channel: 'telegram',
     action,
     params,
-    class: CLASS[action],
+    class: classOf(action, params),
     deadline: new Date(NOW + 60_000).toISOString(),
     ...overrides,
   };

@@ -9,6 +9,7 @@ import { agentsResponse } from '@/api/schemas';
 import {
   ACTION_CLASS,
   ACTIONS,
+  EXTENSION_ACTIONS,
   actionResultSchemas,
   DRIFT_REASONS,
   LOCATOR_NAME_MAX,
@@ -61,7 +62,8 @@ describe('Recipe contract (proposed for dewee#3765)', () => {
   it('adds exactly the listed actions to the relay contract, as interact actions', () => {
     // `resolve_visual` belongs to the visual contract, negotiated in its own field (visual.contract.test.ts).
     // The contract 2 primitives belong to relay contract 2 (relay-v2-primitives.contract.test.ts).
-    const added = ACTIONS.filter((action) => !(action in relay.actions) && !VISUAL_ACTIONS.includes(action) && !RELAY_V2_ACTIONS.includes(action));
+    // Observations and batches are relay extensions negotiated in their own fields (relay-extensions.contract.test.ts).
+    const added = ACTIONS.filter((action) => !EXTENSION_ACTIONS.includes(action) && !(action in relay.actions) && !VISUAL_ACTIONS.includes(action) && !RELAY_V2_ACTIONS.includes(action));
     expect([...added].sort()).toEqual(Object.keys(contract.actions).sort());
     for (const action of added) expect({ action, class: ACTION_CLASS[action] }).toEqual({ action, class: contract.actions[action]?.class });
   });

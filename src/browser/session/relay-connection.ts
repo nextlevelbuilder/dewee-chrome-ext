@@ -13,7 +13,7 @@ import { deviceCapabilities } from '@/shared/build-profile';
 import type { Profile } from '@/shared/settings';
 import { deviceNameFor, platformOs } from '../device-name';
 import type { PanelState } from '../panel-state';
-import { commandCancelSchema, deviceRevokedSchema, grantRevokedSchema, isValidDeviceName, RECIPE_CONTRACT, RELAY_CONTRACT, RELAY_EVENTS, VISUAL_CONTRACT, type EventFrame, type MethodParams } from '../protocol';
+import { BATCH_CONTRACT, commandCancelSchema, deviceRevokedSchema, grantRevokedSchema, isValidDeviceName, OBSERVATION_CONTRACT, RECIPE_CONTRACT, RELAY_CONTRACT, RELAY_EVENTS, VISUAL_CONTRACT, type EventFrame, type MethodParams } from '../protocol';
 import { QGP_CONTRACT } from '../qgp/contract';
 import { RelayError, RelayTransport, relayUrl, type TransportState } from '../transport';
 import { controlKey, deviceKey, grantsKey, type SessionContext } from './context';
@@ -23,7 +23,7 @@ const REFUSED_CODES = new Set(['permission_denied', 'unauthenticated', 'browser_
 /** The Gateway's answer (lowercased) while the workspace has connected browsing turned off. */
 export const FEATURE_DISABLED = 'failed_precondition';
 /** The contracts attach offers on top of the device and its capabilities, newest last. */
-type AttachContracts = Pick<MethodParams<'browser.device.attach'>, 'shared_tab_contract' | 'webmcp_contract' | 'relay_contract' | 'recipe_contract' | 'qgp_contract' | 'visual_contract'>;
+type AttachContracts = Pick<MethodParams<'browser.device.attach'>, 'shared_tab_contract' | 'webmcp_contract' | 'relay_contract' | 'recipe_contract' | 'qgp_contract' | 'visual_contract' | 'observation_contract' | 'batch_contract'>;
 type AttachContract = keyof AttachContracts;
 
 /**
@@ -32,7 +32,7 @@ type AttachContract = keyof AttachContracts;
  */
 function unknownAttachField(error: unknown): AttachContract | undefined {
   if (!(error instanceof RelayError) || error.code.toLowerCase() !== 'invalid_request') return undefined;
-  const fields: AttachContract[] = ['visual_contract', 'qgp_contract', 'recipe_contract', 'relay_contract', 'webmcp_contract', 'shared_tab_contract'];
+  const fields: AttachContract[] = ['batch_contract', 'observation_contract', 'visual_contract', 'qgp_contract', 'recipe_contract', 'relay_contract', 'webmcp_contract', 'shared_tab_contract'];
   return fields.find((field) => error.message === `params must be an object with only the documented fields: json: unknown field "${field}"`);
 }
 
@@ -67,6 +67,12 @@ export class RelayConnection {
   private qgpOffered = false;
   /** The Gateway agreed to the recipe contract in that attach: only then does a `recipe_run` run. */
   recipeContract = false;
+  /** The Gateway agreed to structured observations in that attach. Never true while the person has them off. */
+  observationContract = false;
+  /** The Gateway agreed to micro-batches in that attach. Never true while the person has them off. */
+  batchContract = false;
+  /** Whether the attach that admitted commands offered them: a change of the person's setting attaches again. */
+  private adaptiveOffered = false;
 
   constructor(private readonly s: SessionContext) {}
 
@@ -107,6 +113,8 @@ export class RelayConnection {
           this.s.captures.clear();
           this.qgpContract = false;
           this.recipeContract = false;
+          this.observationContract = false;
+          this.batchContract = false;
           this.s.ticket.cancelRenew();
           if (this.attachedTransport === transport) this.attachedTransport = null;
           this.commandAdmission = false;
@@ -136,7 +144,8 @@ export class RelayConnection {
     }
     try {
       const offered = this.s.qgp.activation === 'on';
-      const { attached, relayContract, webmcpContract, recipeContract, visualContract, qgpContract } = await this.requestDeviceAttach(transport, device.device_id, offered);
+      const adaptive = this.s.adaptive;
+      const { attached, relayContract, webmcpContract, recipeContract, visualContract, qgpContract, observationContract, batchContract } = await this.requestDeviceAttach(transport, device.device_id, offered, adaptive);
       const reconciled = await this.s.grants.reconcileAttached(transport, epoch, attached.grants);
       if (epoch !== this.s.epoch || this.transport !== transport || generation !== this.attachGeneration) return;
       this.s.grants.set(reconciled);
@@ -146,6 +155,9 @@ export class RelayConnection {
       this.qgpContract = qgpContract;
       this.qgpOffered = offered;
       this.recipeContract = recipeContract;
+      this.observationContract = observationContract;
+      this.batchContract = batchContract;
+      this.adaptiveOffered = adaptive;
       this.attachedTransport = transport;
       this.commandAdmission = true;
       // Re-send the person's own Pause/Stop/Resume: the Gateway may hold an older state, or none
@@ -177,9 +189,11 @@ export class RelayConnection {
    * go with it in the same retry. The visual contract is offered only while screenshots can be
    * taken (`advanced` is announced). QGP is offered only while the person has action checks on:
    * with them off the attach is exactly what it was before QGP existed. It is dropped by itself,
-   * and kept when one of the others is dropped.
+   * and kept when one of the others is dropped. Structured observations and micro-batches are
+   * offered only while the person has them on, each dropped by itself, and with relay contract 2,
+   * whose refs and errors they use.
    */
-  private async requestDeviceAttach(transport: RelayTransport, deviceId: string, offerQgp: boolean) {
+  private async requestDeviceAttach(transport: RelayTransport, deviceId: string, offerQgp: boolean, offerAdaptive: boolean) {
     const params = { device_id: deviceId, capabilities: this.liveCapabilities() };
     let contracts: AttachContracts = {
       shared_tab_contract: 1,
@@ -187,6 +201,7 @@ export class RelayConnection {
       relay_contract: RELAY_CONTRACT,
       recipe_contract: RECIPE_CONTRACT,
       ...(offerQgp ? { qgp_contract: QGP_CONTRACT } : {}),
+      ...(offerAdaptive ? { observation_contract: OBSERVATION_CONTRACT, batch_contract: BATCH_CONTRACT } : {}),
       ...(params.capabilities.length > 1 ? { visual_contract: VISUAL_CONTRACT } : {}),
     };
     const without = (...dropped: AttachContract[]): AttachContracts => Object.fromEntries(Object.entries(contracts).filter(([field]) => !dropped.includes(field as AttachContract)));
@@ -199,14 +214,18 @@ export class RelayConnection {
         const qgpContract = contracts.qgp_contract !== undefined && (attached.qgp_contract ?? QGP_CONTRACT) === QGP_CONTRACT;
         // The same for the recipe field.
         const recipeContract = contracts.recipe_contract !== undefined && (attached.recipe_contract ?? RECIPE_CONTRACT) === RECIPE_CONTRACT;
-        return { attached, relayContract, webmcpContract: contracts.webmcp_contract !== undefined, recipeContract, visualContract: contracts.visual_contract !== undefined, qgpContract };
+        // One version each: a Gateway that answers with another did not agree to this one. Both build
+        // on relay contract 2, so a Gateway that settles on contract 1 gets neither.
+        const observationContract = relayContract >= 2 && contracts.observation_contract !== undefined && (attached.observation_contract ?? OBSERVATION_CONTRACT) === OBSERVATION_CONTRACT;
+        const batchContract = relayContract >= 2 && contracts.batch_contract !== undefined && (attached.batch_contract ?? BATCH_CONTRACT) === BATCH_CONTRACT;
+        return { attached, relayContract, webmcpContract: contracts.webmcp_contract !== undefined, recipeContract, visualContract: contracts.visual_contract !== undefined, qgpContract, observationContract, batchContract };
       } catch (error) {
         const unknown = unknownAttachField(error);
         if (unknown === undefined || contracts[unknown] === undefined) throw error;
         // The newest fields are dropped one at a time, each keeping the others.
-        if (unknown === 'recipe_contract' || unknown === 'qgp_contract' || unknown === 'visual_contract') contracts = without(unknown);
-        // A Gateway without relay contract 2 has no recipes and no visual contract either.
-        else if (unknown === 'relay_contract') contracts = without('relay_contract', 'recipe_contract', 'visual_contract');
+        if (unknown === 'recipe_contract' || unknown === 'qgp_contract' || unknown === 'visual_contract' || unknown === 'observation_contract' || unknown === 'batch_contract') contracts = without(unknown);
+        // A Gateway without relay contract 2 has no recipes, no visual contract, no observations and no batches either.
+        else if (unknown === 'relay_contract') contracts = without('relay_contract', 'recipe_contract', 'visual_contract', 'observation_contract', 'batch_contract');
         else if (this.s.kind !== 'gateway') throw error;
         else contracts = unknown === 'webmcp_contract' ? { shared_tab_contract: 1 } : {};
       }
@@ -214,16 +233,18 @@ export class RelayConnection {
   }
 
   /**
-   * The person changed their action-check setting: what was offered at attach no longer matches.
-   * The socket is renewed, so the running commands end and the next attach negotiates from the
-   * setting as it is now (turning checks off takes effect before any further command).
+   * The person changed their action-check or relay-extension setting: what was offered at attach
+   * no longer matches. The socket is renewed, so the running commands end and the next attach
+   * negotiates from the settings as they are now (turning one off takes effect before any further command).
    */
-  qgpPolicyChanged(): void {
+  offerChanged(): void {
     const transport = this.transport;
     if (!transport || this.attachedTransport !== transport || !this.s.device) return;
-    if ((this.s.qgp.activation === 'on') === this.qgpOffered) return;
+    if ((this.s.qgp.activation === 'on') === this.qgpOffered && this.s.adaptive === this.adaptiveOffered) return;
     this.commandAdmission = false;
     this.qgpContract = false;
+    this.observationContract = false;
+    this.batchContract = false;
     transport.renew();
   }
 

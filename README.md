@@ -43,7 +43,7 @@ By default the credential is kept only until Chrome closes. Tick *Remember on th
 - [Authentication threat model](docs/auth-threat-model.md)
 - [Credential request threat model](docs/credential-threat-model.md)
 - [Page context threat model](docs/page-context-threat-model.md)
-- [Connected browser threat model](docs/browser-control-threat-model.md) and [relay contract](docs/connected-browser-relay-contract.md)
+- [Connected browser threat model](docs/browser-control-threat-model.md), [relay contract](docs/connected-browser-relay-contract.md) and the proposed [structured observation and micro-batching](docs/structured-observation-and-batching.md) extensions
 - [Action checks: browser postconditions](docs/qgp-browser-postconditions.md)
 - [Development](docs/development.md) and [contributor workflow](AGENTS.md)
 

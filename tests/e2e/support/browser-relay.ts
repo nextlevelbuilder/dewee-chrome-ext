@@ -8,7 +8,9 @@
  * attach that carries the `relay_contract` field in the Gateway's own words. With
  * `{ relayContract: 2 }` it accepts the field, as a Gateway with relay contract 2 will. The same
  * for `visual_contract`: refused unless `{ visualContract: true }`. Action checks (`qgp_contract`)
- * are refused the same way unless `{ qgpContract: 1 }` is given.
+ * are refused the same way unless `{ qgpContract: 1 }` is given, and the proposed structured
+ * observations (`observation_contract`) and micro-batches (`batch_contract`) unless
+ * `{ observationContract: true }` / `{ batchContract: true }` are.
  *
  * The WebSocket side is a minimal RFC 6455 server (text frames, ping/pong, close), written here so
  * the test needs no extra dependency. It is not a general-purpose implementation.
@@ -129,13 +131,15 @@ export class BrowserRelay {
   readonly capabilities: string[][] = [];
   /** The params of every attach request, refused ones included, in order. */
   readonly attaches: Array<Record<string, unknown>> = [];
+  /** How many `browser.command` events were sent, for the round-trip benchmark. */
+  commandsSent = 0;
   private readonly connections = new Set<Connection>();
   private readonly waiters = new Map<string, (outcome: CommandOutcome) => void>();
   private server: Server | null = null;
   origin = '';
 
   /** `recipeContract`: the Gateway also knows the proposed `recipe_contract` attach field; otherwise it refuses it as any unknown field. */
-  constructor(private readonly options: { relayContract?: 1 | 2; visualContract?: boolean; qgpContract?: 1; recipeContract?: boolean } = {}) {}
+  constructor(private readonly options: { relayContract?: 1 | 2; visualContract?: boolean; qgpContract?: 1; recipeContract?: boolean; observationContract?: boolean; batchContract?: boolean } = {}) {}
 
   async start(): Promise<void> {
     const server = createServer((req, res) => this.http(req, res));
@@ -168,7 +172,11 @@ export class BrowserRelay {
     const grantId = options.grantId ?? this.activeGrant()?.grant_id;
     if (!connection?.deviceId || !grantId) throw new Error('no attached device or grant');
     const commandId = randomUUID();
-    const interact = ['open', 'navigate', 'click', 'type', 'press', 'close', 'recipe_run', 'select', 'hover', 'history'].includes(action);
+    const acts = (name: unknown) => ['open', 'navigate', 'click', 'type', 'press', 'close', 'recipe_run', 'select', 'hover', 'history'].includes(String(name));
+    // A batch is classed by its steps, as the Gateway classes it: interact when any step acts.
+    const steps: Array<{ action?: unknown }> = action === 'batch' && Array.isArray(params.steps) ? params.steps : [];
+    const interact = acts(action) || steps.some((step) => acts(step?.action));
+    this.commandsSent += 1;
     const outcome = new Promise<CommandOutcome>((resolve) => this.waiters.set(commandId, resolve));
     connection.send({
       type: 'event',
@@ -306,6 +314,8 @@ export class BrowserRelay {
       if ('recipe_contract' in params && !this.options.recipeContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "recipe_contract"');
       if ('visual_contract' in params && !this.options.visualContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "visual_contract"');
       if ('qgp_contract' in params && !this.options.qgpContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "qgp_contract"');
+      if ('observation_contract' in params && !this.options.observationContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "observation_contract"');
+      if ('batch_contract' in params && !this.options.batchContract) return fail('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "batch_contract"');
     }
     if ((method === 'browser.device.enroll' || method === 'browser.device.attach') && Array.isArray(params.capabilities)) this.capabilities.push(params.capabilities.map(String));
     switch (method) {
@@ -320,7 +330,7 @@ export class BrowserRelay {
         if (!device || device.revoked_at) return fail('NOT_FOUND', 'unknown device');
         device.online = true;
         connection.deviceId = deviceId;
-        return ok({ device_id: deviceId, grants: this.grantsFor(deviceId), ...('relay_contract' in params ? { relay_contract: 2 } : {}), ...('recipe_contract' in params ? { recipe_contract: 1 } : {}), ...('qgp_contract' in params ? { qgp_contract: 1 } : {}) });
+        return ok({ device_id: deviceId, grants: this.grantsFor(deviceId), ...('relay_contract' in params ? { relay_contract: 2 } : {}), ...('recipe_contract' in params ? { recipe_contract: 1 } : {}), ...('qgp_contract' in params ? { qgp_contract: 1 } : {}), ...('observation_contract' in params ? { observation_contract: 2 } : {}), ...('batch_contract' in params ? { batch_contract: 1 } : {}) });
       }
       case 'browser.device.heartbeat':
         return this.devices.has(deviceId) ? ok({}) : fail('NOT_FOUND', 'unknown device');

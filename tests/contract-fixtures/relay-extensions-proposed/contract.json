@@ -1,0 +1,909 @@
+{
+  "status": "proposed",
+  "attach": {
+    "extension_fields": {
+      "observation_contract": 2,
+      "batch_contract": 1
+    },
+    "refusals": {
+      "observation_contract": "params must be an object with only the documented fields: json: unknown field \"observation_contract\"",
+      "batch_contract": "params must be an object with only the documented fields: json: unknown field \"batch_contract\""
+    }
+  },
+  "limits": {
+    "observe_default_elements": 150,
+    "observe_max_elements": 300,
+    "observe_name_max": 160,
+    "observe_value_max": 200,
+    "observe_group_max": 80,
+    "observe_max_frames": 8,
+    "observe_max_frame_depth": 4,
+    "batch_max_steps": 8,
+    "batch_max_page_reads": 2,
+    "batch_max_params_bytes": 65536,
+    "batch_max_result_bytes": 393216
+  },
+  "batch_actions": {
+    "snapshot": "read",
+    "observe": "read",
+    "scroll": "read",
+    "wait": "read",
+    "click": "interact",
+    "type": "interact",
+    "press": "interact"
+  },
+  "commands": {
+    "observe": {
+      "command_id": "66666666-6666-4666-8666-000000000001",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "observe",
+      "params": {
+        "tab": "t1",
+        "max_elements": 50
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "batch": {
+      "command_id": "66666666-6666-4666-8666-000000000002",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "fill",
+            "action": "type",
+            "params": {
+              "tab": "t1",
+              "ref": "e1",
+              "generation": 4,
+              "text": "ada@example.com"
+            }
+          },
+          {
+            "id": "settle",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 200
+            }
+          },
+          {
+            "id": "look",
+            "action": "observe",
+            "params": {
+              "tab": "t1",
+              "max_elements": 50
+            }
+          }
+        ]
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "batch_read_only": {
+      "command_id": "66666666-6666-4666-8666-000000000003",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "down",
+            "action": "scroll",
+            "params": {
+              "tab": "t1",
+              "direction": "down"
+            }
+          },
+          {
+            "id": "look",
+            "action": "snapshot",
+            "params": {
+              "tab": "t1"
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    }
+  },
+  "results": {
+    "observe": {
+      "schema": "structured_observation_v2",
+      "binding": {
+        "device_id": "11111111-1111-4111-8111-111111111111",
+        "grant_id": "22222222-2222-4222-8222-222222222222",
+        "agent_id": "33333333-3333-4333-8333-333333333333",
+        "tab": "t1"
+      },
+      "tab": "t1",
+      "url": "https://shop.example.test/login",
+      "origin": "https://shop.example.test",
+      "title": "Sign in",
+      "generation": 4,
+      "engine": "standard",
+      "state_hash": "1284531ca6168c3f4b1547150524ff344a5be5d50e2219c5800a644496a6216b",
+      "elements": [
+        {
+          "ref": "e1",
+          "role": "textbox",
+          "name": "Email",
+          "visible": true,
+          "enabled": true,
+          "editable": true,
+          "sensitive": false,
+          "value": "ada@example.com",
+          "group": "Sign in"
+        },
+        {
+          "ref": "e2",
+          "role": "textbox",
+          "name": "Password",
+          "visible": true,
+          "enabled": true,
+          "editable": true,
+          "sensitive": true,
+          "group": "Sign in",
+          "hints": [
+            "password"
+          ]
+        },
+        {
+          "ref": "e3",
+          "role": "checkbox",
+          "name": "Remember me",
+          "visible": true,
+          "enabled": true,
+          "editable": false,
+          "sensitive": false,
+          "checked": false,
+          "group": "Sign in"
+        },
+        {
+          "ref": "e4",
+          "role": "button",
+          "name": "Sign in",
+          "visible": true,
+          "enabled": true,
+          "editable": false,
+          "sensitive": false,
+          "group": "Sign in",
+          "hints": [
+            "high_risk"
+          ]
+        },
+        {
+          "ref": "e5",
+          "role": "link",
+          "name": "Help",
+          "visible": true,
+          "enabled": false,
+          "editable": false,
+          "sensitive": false,
+          "frame": 1
+        }
+      ],
+      "truncated": false,
+      "frames": 1
+    },
+    "batch_completed": {
+      "tab": "t1",
+      "url": "https://shop.example.test/login",
+      "title": "Sign in",
+      "completed_count": 3,
+      "effect_unknown": false,
+      "steps": [
+        {
+          "id": "fill",
+          "action": "type",
+          "ok": true,
+          "result": {
+            "tab": "t1",
+            "url": "https://shop.example.test/login",
+            "title": "Sign in",
+            "value": "ada@example.com"
+          }
+        },
+        {
+          "id": "settle",
+          "action": "wait",
+          "ok": true,
+          "result": {
+            "tab": "t1"
+          }
+        },
+        {
+          "id": "look",
+          "action": "observe",
+          "ok": true,
+          "result": {
+            "schema": "structured_observation_v2",
+            "binding": {
+              "device_id": "11111111-1111-4111-8111-111111111111",
+              "grant_id": "22222222-2222-4222-8222-222222222222",
+              "agent_id": "33333333-3333-4333-8333-333333333333",
+              "tab": "t1"
+            },
+            "tab": "t1",
+            "url": "https://shop.example.test/login",
+            "origin": "https://shop.example.test",
+            "title": "Sign in",
+            "generation": 4,
+            "engine": "standard",
+            "state_hash": "1284531ca6168c3f4b1547150524ff344a5be5d50e2219c5800a644496a6216b",
+            "elements": [
+              {
+                "ref": "e1",
+                "role": "textbox",
+                "name": "Email",
+                "visible": true,
+                "enabled": true,
+                "editable": true,
+                "sensitive": false,
+                "value": "ada@example.com",
+                "group": "Sign in"
+              },
+              {
+                "ref": "e2",
+                "role": "textbox",
+                "name": "Password",
+                "visible": true,
+                "enabled": true,
+                "editable": true,
+                "sensitive": true,
+                "group": "Sign in",
+                "hints": [
+                  "password"
+                ]
+              },
+              {
+                "ref": "e3",
+                "role": "checkbox",
+                "name": "Remember me",
+                "visible": true,
+                "enabled": true,
+                "editable": false,
+                "sensitive": false,
+                "checked": false,
+                "group": "Sign in"
+              },
+              {
+                "ref": "e4",
+                "role": "button",
+                "name": "Sign in",
+                "visible": true,
+                "enabled": true,
+                "editable": false,
+                "sensitive": false,
+                "group": "Sign in",
+                "hints": [
+                  "high_risk"
+                ]
+              },
+              {
+                "ref": "e5",
+                "role": "link",
+                "name": "Help",
+                "visible": true,
+                "enabled": false,
+                "editable": false,
+                "sensitive": false,
+                "frame": 1
+              }
+            ],
+            "truncated": false,
+            "frames": 1
+          }
+        }
+      ]
+    },
+    "batch_stopped": {
+      "tab": "t1",
+      "url": "https://shop.example.test/login",
+      "title": "Sign in",
+      "completed_count": 1,
+      "stopped_reason": "stale_ref",
+      "effect_unknown": false,
+      "steps": [
+        {
+          "id": "fill",
+          "action": "type",
+          "ok": true,
+          "result": {
+            "tab": "t1",
+            "url": "https://shop.example.test/login",
+            "title": "Sign in",
+            "value": "ada@example.com"
+          }
+        },
+        {
+          "id": "go",
+          "action": "click",
+          "ok": false,
+          "error": {
+            "code": "stale_ref",
+            "message": "The page changed; take a new snapshot"
+          }
+        }
+      ]
+    },
+    "batch_effect_unknown": {
+      "tab": "t1",
+      "completed_count": 0,
+      "stopped_reason": "outcome_unknown",
+      "effect_unknown": true,
+      "steps": [
+        {
+          "id": "go",
+          "action": "click",
+          "ok": false,
+          "error": {
+            "code": "outcome_unknown",
+            "message": "The action may have happened"
+          }
+        }
+      ]
+    }
+  },
+  "invalid_commands": {
+    "batch inside a batch": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "batch",
+            "params": {
+              "tab": "t1",
+              "steps": []
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "navigation in a batch": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "navigate",
+            "params": {
+              "tab": "t1",
+              "url": "https://shop.example.test/cart"
+            }
+          }
+        ]
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "opening a tab in a batch": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "open",
+            "params": {
+              "url": "https://shop.example.test/cart"
+            }
+          }
+        ]
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "closing the tab in a batch": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "close",
+            "params": {
+              "tab": "t1"
+            }
+          }
+        ]
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "a screenshot in a batch": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "screenshot",
+            "params": {
+              "tab": "t1"
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "a page tool call in a batch": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "webmcp_invoke",
+            "params": {
+              "tab": "t1",
+              "tool": "pay",
+              "generation": 1,
+              "input": {}
+            }
+          }
+        ]
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "a step on another tab": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "scroll",
+            "params": {
+              "tab": "t2",
+              "direction": "down"
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "a step with an unknown field": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "click",
+            "params": {
+              "tab": "t1",
+              "ref": "e1",
+              "generation": 1,
+              "selector": "#pay"
+            }
+          }
+        ]
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "a step with script": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "click",
+            "params": {
+              "tab": "t1",
+              "ref": "e1",
+              "generation": 1
+            },
+            "script": "document.title"
+          }
+        ]
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "two steps with one id": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "a",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "no steps": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": []
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "more steps than the limit": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "s0",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "s1",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "s2",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "s3",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "s4",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "s5",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "s6",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "s7",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          },
+          {
+            "id": "s8",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "more page reads than the limit": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "snapshot",
+            "params": {
+              "tab": "t1"
+            }
+          },
+          {
+            "id": "b",
+            "action": "snapshot",
+            "params": {
+              "tab": "t1"
+            }
+          },
+          {
+            "id": "c",
+            "action": "snapshot",
+            "params": {
+              "tab": "t1"
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "input declared as a read": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "press",
+            "params": {
+              "tab": "t1",
+              "key": "Enter"
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "a read declared as input": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          }
+        ]
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "a batch without its tab": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "steps": [
+          {
+            "id": "a",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          }
+        ]
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "an unknown batch field": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "batch",
+      "params": {
+        "tab": "t1",
+        "steps": [
+          {
+            "id": "a",
+            "action": "wait",
+            "params": {
+              "tab": "t1",
+              "ms": 10
+            }
+          }
+        ],
+        "continue_on_error": true
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "observe with a selector": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "observe",
+      "params": {
+        "tab": "t1",
+        "selector": "input"
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "observe past the element limit": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "observe",
+      "params": {
+        "tab": "t1",
+        "max_elements": 301
+      },
+      "class": "read",
+      "deadline": "2026-10-14T08:01:00Z"
+    },
+    "observe declared as input": {
+      "command_id": "66666666-6666-4666-8666-000000000004",
+      "device_id": "11111111-1111-4111-8111-111111111111",
+      "grant_id": "22222222-2222-4222-8222-222222222222",
+      "agent_id": "33333333-3333-4333-8333-333333333333",
+      "agent_name": "Researcher",
+      "channel": "telegram",
+      "action": "observe",
+      "params": {
+        "tab": "t1"
+      },
+      "class": "interact",
+      "deadline": "2026-10-14T08:01:00Z"
+    }
+  },
+  "run_ended": {
+    "codes": [
+      "cancelled",
+      "device_paused",
+      "no_grant",
+      "grant_expired",
+      "grant_revoked",
+      "capability_not_granted",
+      "tab_closed",
+      "tab_not_owned"
+    ],
+    "note": "These end the batch command itself, as they end any command: no step report is sent. The command fails with that code, or with outcome_unknown when an earlier step may have changed the page."
+  }
+}

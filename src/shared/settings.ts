@@ -85,6 +85,11 @@ const settingsSchema = z.object({
       askOnSelection: z.boolean().default(false),
       /** Let granted Dewee agents drive tabs in this browser (self-hosted Gateway or Dewee Cloud). Off: no relay socket is opened. */
       connectedBrowser: z.boolean().default(false),
+      /**
+       * Offer the proposed relay extensions at attach: structured observations and policy-checked
+       * micro-batches. Off: attach is exactly what it was without them, and neither ever runs.
+       */
+      adaptiveBrowser: z.boolean().catch(false).default(false),
       /** Where the "Ask Dewee" button sits around the selection; a fixed side avoids other extensions' popups. */
       askButtonPosition: z.enum(ASK_BUTTON_POSITIONS).catch('auto').default('auto'),
       /** Offer "Ask Dewee" inside text fields too, never in sensitive ones. */
@@ -113,6 +118,7 @@ const settingsSchema = z.object({
       showToolDetails: false,
       askOnSelection: false,
       connectedBrowser: false,
+      adaptiveBrowser: false,
       askButtonPosition: 'auto',
       askInEditable: false,
       pageContext: false,

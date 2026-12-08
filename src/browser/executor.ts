@@ -10,12 +10,14 @@ import { MAX_SCREENSHOT_BYTES, type DriverRequest, type DriverResponse, type Scr
 import { approvalPreview, type ApprovalBroker, type ApprovalRequest } from './approvals';
 import type { BrowserApi } from './chrome-api';
 import { isSelectAll } from './keys';
-import { EXTRACT_DEFAULT_CHARS } from './limits';
+import { runBatch, needsPage } from './batch';
+import { EXTRACT_DEFAULT_CHARS, OBSERVE_DEFAULT_ELEMENTS } from './limits';
+import { buildObservation } from './observation-result';
 import { actionTarget } from './indicator/indicator-text';
 import type { Box } from './indicator/overlay-view';
 import { isHighRiskName, isRestrictedUrl, LocalGuard, urlOrigin, type ControlState, type GuardResult } from './policy';
 import {
-  ACTION_CLASS,
+  commandClass,
   SNAPSHOT_DEFAULT_CHARS,
   usesRelayV2,
   usesVisual,
@@ -115,6 +117,12 @@ export interface ExecutorDeps {
   captures?: CaptureStore;
   /** The Gateway agreed to the recipe contract at attach. */
   recipes?(): boolean;
+  /** The Gateway agreed to structured observations at attach, and the person has them turned on. */
+  observation?(): boolean;
+  /** The Gateway agreed to micro-batches at attach, and the person has them turned on. */
+  batch?(): boolean;
+  /** The page adapter that handed out a tab's refs of this generation (engine-router.ts); Standard when not said. */
+  engineFor?(tabId: number, generation: number): 'standard' | 'cdp';
   indicator?: IndicatorHooks;
   /** Checks a command's postconditions after its action (qgp/verifier.ts). Reads only. */
   qgp?: QgpVerifier;
@@ -244,6 +252,9 @@ export class Executor {
     // The same for the visual contract: without it no box is ever looked at.
     if (usesVisual(command) && !(this.deps.visual?.() ?? false)) throw new CommandError('unsupported_capability', 'This connection did not negotiate the visual contract');
     if (command.action === 'recipe_run' && !this.deps.recipes?.()) throw new CommandError('unsupported_capability', 'This connection did not negotiate the recipe contract');
+    // Observations and batches are off unless negotiated and turned on; a batch is checked again per step below.
+    if (command.action === 'observe' && !this.observing()) throw new CommandError('unsupported_capability', 'This connection did not negotiate structured observations');
+    if (command.action === 'batch' && !(this.deps.batch?.() ?? false)) throw new CommandError('unsupported_capability', 'This connection did not negotiate micro-batches');
     await this.checkSharedOrigin(command, grant);
     const activity: Activity = { commandId: command.command_id, grantId: command.grant_id, agentName: command.agent_name ?? '', channel: command.channel ?? '', domain: '', action: command.action };
     this.deps.onActivity(activity, true);
@@ -252,6 +263,10 @@ export class Executor {
     } finally {
       this.deps.onActivity(activity, false);
     }
+  }
+
+  private observing(): boolean {
+    return this.deps.observation?.() ?? false;
   }
 
   /** Grant, agent, capability and local Pause/Stop, plus cancellation; run again before each side effect. */
@@ -337,12 +352,12 @@ export class Executor {
 
     const handle = command.params.tab;
     // The page now in the tab must be in the grant too (navigate included); closing an owned tab and a plain delay are always allowed.
-    const needsPage = command.action !== 'close' && !(command.action === 'wait' && 'ms' in command.params);
-    const target = await guard.checkTab(handle, grant, needsPage);
+    const page = command.action !== 'close' && needsPage(command);
+    const target = await guard.checkTab(handle, grant, page);
     ensure(target);
     const tab = target.tab as OwnedTab;
-    // A command that can send input or navigate runs only with the tab fenced to its grant.
-    const acts = ACTION_CLASS[command.action] === 'interact' && command.action !== 'close';
+    // A command that can send input or navigate runs only with the tab fenced to its grant (a batch with any such step too).
+    const acts = commandClass(command) === 'interact' && command.action !== 'close';
     if (!tabs.lease(handle, acts)) throw new CommandError('busy', 'Another command is using this tab');
     try {
       if (acts) await this.fenced(tab.tabId, grant);
@@ -723,6 +738,48 @@ export class Executor {
           is_error: invoked.isError,
         };
       }
+      case 'observe':
+        return this.observe(command, grant, tab, signal);
+      case 'batch': {
+        // The grant as it stood when the running step was checked: a narrowed grant applies from the next step on.
+        let live = grant;
+        try {
+          return await runBatch(
+            command,
+            {
+              // Each step is checked as the single command it stands for, from the live state, before it starts.
+              check: async (step) => {
+                // The indicator and the panel show the step that runs, not the batch.
+                activity.action = step.action;
+                this.deps.onActivity(activity, true);
+                live = this.recheck(step, signal);
+                if (usesRelayV2(step) && (this.deps.relayContract?.() ?? 1) < 2) throw new CommandError('unsupported_capability', 'This connection did not negotiate relay contract 2');
+                if (step.action === 'observe' && !this.observing()) throw new CommandError('unsupported_capability', 'This connection did not negotiate structured observations');
+                await this.checkSharedOrigin(step, live);
+                ensure(await guard.checkTab(tab.handle, live, needsPage(step)));
+                // A step that acts runs only with the tab fenced to the grant as it is now.
+                if (commandClass(step) === 'interact') await this.fenced(tab.tabId, live);
+              },
+              // The step runs as the single action it names, with every check that action has, against the live grant.
+              run: (step, stepContext) => this.onTab(step, live, tab, signal, stepContext, activity),
+              page: async () => {
+                const now = this.recheck(command, signal);
+                ensure(await guard.checkTab(tab.handle, now, true));
+                return this.landed(tab, now);
+              },
+              fail: (code, message) => new CommandError(code, message),
+              // Step receipts carry the code: a contract 1 Gateway is never sent one it does not know.
+              codeOf: (error) => (error instanceof CommandError ? wireErrorCode(error.code, this.deps.relayContract?.() ?? 1) : 'internal'),
+              messageOf: (error) => (error instanceof CommandError ? error.message : 'internal'),
+            },
+            signal,
+            context,
+          );
+        } finally {
+          // What is reported once the command ends is the batch, not its last step.
+          activity.action = command.action;
+        }
+      }
       case 'recipe_run': {
         // Every page operation of the run is told the recipe's one origin, not the whole grant.
         const pinned: Grant = { ...grant, origins: [command.params.origin] };
@@ -763,6 +820,27 @@ export class Executor {
         );
       }
     }
+  }
+
+  /**
+   * A structured observation: the controls of the page as typed elements, with the refs a snapshot
+   * of this generation hands out. Like a snapshot, a page whose refs went stale is read once more
+   * under a new generation, and nothing read from a page outside the grant is returned.
+   */
+  private async observe(command: Extract<BrowserCommand, { action: 'observe' }>, grant: Grant, tab: OwnedTab, signal: AbortSignal): Promise<ActionResult['observe']> {
+    const { api, tabs, guard } = this.deps;
+    const maxElements = command.params.max_elements ?? OBSERVE_DEFAULT_ELEMENTS;
+    const request = (): DriverRequest => ({ op: 'observe', origins: grant.origins, generation: tab.generation, maxElements });
+    let response = await api.run(tab.tabId, request(), signal);
+    if (!response.ok && response.code === 'stale_ref') {
+      tabs.bump(tab.tabId);
+      this.deps.onTabsChanged();
+      response = await api.run(tab.tabId, request(), signal);
+    }
+    if (!response.ok || response.op !== 'observe') pageError(response);
+    ensure(await guard.checkUrl(response.url, grant));
+    const engine = this.deps.engineFor?.(tab.tabId, tab.generation) === 'cdp' ? 'advanced' : 'standard';
+    return buildObservation({ command, tab: tab.handle, generation: tab.generation, origin: urlOrigin(response.url) ?? '', engine, page: response });
   }
 
   /**

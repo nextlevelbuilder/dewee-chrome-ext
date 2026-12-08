@@ -139,6 +139,8 @@ export class SessionContext {
   /** What each level says, as stored, and whether a workspace is selected (the panel shows both). */
   qgpLevels: QgpLevels = {};
   qgpWorkspace = false;
+  /** The person has the proposed relay extensions (observations, micro-batches) turned on. Off until they do. */
+  adaptive = false;
   /** How the in-page indicator looks and how much it shows (the person's preferences). */
   indicator: IndicatorPrefs = { mode: 'minimal', cursor: true, highlightMs: HIGHLIGHT_MS_DEFAULT, theme: 'system' };
   readonly tabs = new TabRegistry();

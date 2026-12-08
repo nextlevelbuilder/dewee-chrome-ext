@@ -46,6 +46,7 @@ import { addHints } from './outline/hints';
 import type { OutlineItem, OutlineMode } from './outline/items';
 import { render, type Baseline } from './outline/render';
 import { collectItems, type WalkContext } from './page-walk';
+import { observeItems, type ObservedElements } from './observation';
 import { locate, locatorFor, type DriftCandidate, type DriftReason, type Locator } from './recipes/locator';
 import { hasModelContext } from './webmcp-available';
 import { fnv1a, hex8, OBSERVE_NODES_MAX, OBSERVE_TEXT_MAX, OBSERVED_VALUE_MAX, type ObserveItem, type Observation, type RefFound } from './qgp/observe';
@@ -58,6 +59,8 @@ export type PageRequest =
   | { op: 'snapshot'; origins: string[]; generation: number; maxChars: number; mode?: OutlineMode; scope?: string; viewportOnly?: boolean }
   /** What the page offers besides its DOM, read without touching it: WebMCP tools (`document.modelContext`). */
   | { op: 'probe'; origins: string[] }
+  /** The page's controls as typed elements (observation.ts), with refs of this generation. */
+  | { op: 'observe'; origins: string[]; generation: number; maxElements: number }
   | { op: 'describe'; origins: string[]; generation: number; ref: string }
   /** Describes the element that has keyboard focus (the page body when nothing has). */
   | { op: 'focused'; origins: string[] }
@@ -152,6 +155,7 @@ export type PageResponse =
   /** `mode`: the mode the text is in, when one was asked for. `deltaFallback`: a delta was asked for and the whole interactive outline is returned. */
   | { ok: true; op: 'snapshot'; text: string; url: string; title: string; mode?: OutlineMode; deltaFallback?: boolean }
   | { ok: true; op: 'probe'; webmcp: boolean }
+  | ({ ok: true; op: 'observe'; url: string; title: string } & ObservedElements)
   | { ok: true; op: 'describe'; role: string; name: string; sensitive: boolean; editable: boolean }
   | { ok: true; op: 'click' | 'press' | 'scroll' | 'watch' | 'hover' | 'waitCancel' }
   /** value: the label of the option now selected, clipped. */
@@ -659,6 +663,43 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
     return { ok: true, op: 'snapshot', text: written.text, url, title, mode: written.mode, ...(written.deltaFallback ? { deltaFallback: true } : {}) };
   }
 
+  /**
+   * A structured observation (observation.ts): the controls of the whole page as typed elements,
+   * read like an interactive snapshot. The elements returned are what the agent is shown, so only
+   * their refs are bound to their elements (`show`); a control left out by the limits gets no
+   * binding, as a line cut from a snapshot gets none. What a later `delta` compares with is not
+   * touched.
+   */
+  function observeControls(generation: number, maxElements: number): PageResponse {
+    const state = stateFor(generation);
+    if (!state) return { ok: false, code: 'stale_ref' };
+    const read = new Map<string, { el: Element; name: string; container: boolean }>();
+    const ctx = walkContext(
+      (el, name, container) => {
+        const ref = refFor(state, el);
+        read.set(ref, { el, name, container });
+        return ref;
+      },
+      (el) => state.ids.get(el),
+    );
+    const items = document.body ? collectItems(ctx, { root: document.body, scoped: false, text: false, measureText: false }) : [];
+    const observed = observeItems(
+      items,
+      (item) => {
+        const el = item.ref === undefined ? undefined : read.get(item.ref)?.el;
+        if (!el) return { editable: false, highRisk: true };
+        return { editable: isEditable(el), highRisk: isHighRiskTarget(riskRole(tagOf(el), attr(el, 'href'), item.role), item.name) };
+      },
+      maxElements,
+    );
+    for (const element of observed.elements) {
+      const found = read.get(element.ref);
+      if (found) show(state, element.ref, found.el, found.name, found.container);
+    }
+    forgetGone(state);
+    return { ok: true, op: 'observe', ...observed, url: document.location.href, title: collapse(document.title) };
+  }
+
   /** Shown on the page: neither it nor anything around it is hidden, and it has a box. */
   function shown(el: Element): boolean {
     for (let node: Element | null = el; node; node = node.parentElement) {
@@ -969,6 +1010,8 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
         return locateStep(request.generation, request.locator);
       case 'locatorOf':
         return recordTarget(request.target);
+      case 'observe':
+        return observeControls(request.generation, request.maxElements);
       case 'snapshot':
         if (request.mode === undefined) return snapshot(request.generation, request.maxChars);
         return modeSnapshot(request.generation, request.maxChars, request.mode, request.scope, request.viewportOnly === true);
