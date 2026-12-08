@@ -68,7 +68,18 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
     attr: (node, name) => info(node)?.attrs.get(name) ?? null,
     parent: (node) => {
       const here = info(node);
+      // Slotted content is clicked inside the shadow tree: the path goes to its slot, then up from there.
+      if (here?.slot !== undefined && info(here.slot)) return here.slot;
       const up = here?.parent;
+      const host = up === undefined ? undefined : info(up);
+      if (here && host?.shadowRoot !== undefined && here.frame === host.frame && !here.tag.startsWith('#')) {
+        // Chrome reported no slot for a child of a shadow host: assign it by name, as a shadow root
+        // does by default, so a link or submitter around that slot is still seen.
+        const named = here.attrs.get('slot') ?? '';
+        for (const [backend, candidate] of index) {
+          if (candidate.frame === here.frame && candidate.tag === 'SLOT' && !candidate.foreign && (candidate.attrs.get('name') ?? '') === named && rootOf(backend) === host.shadowRoot) return backend;
+        }
+      }
       // The document of a frame ends the click's path: its parent in the index is the frame element.
       return up === undefined || info(up)?.frame !== here?.frame ? null : up;
     },

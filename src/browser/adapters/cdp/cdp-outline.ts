@@ -44,6 +44,10 @@ export interface DomNode {
   children?: DomNode[];
   contentDocument?: DomNode;
   shadowRoots?: DomNode[];
+  /** On a slotted node: the `<slot>` it is assigned to. */
+  assignedSlot?: { backendNodeId: number };
+  /** On a `<slot>` in a shadow tree: the nodes assigned to it. */
+  distributedNodes?: Array<{ backendNodeId: number }>;
   /**
    * On a frame owner element (`<iframe>`): the frame it holds. Chrome also sets it on the root
    * element of every document (`<html>`), where it is the frame that document is in.
@@ -55,6 +59,10 @@ export interface DomInfo {
   tag: string;
   attrs: Map<string, string>;
   parent?: number;
+  /** The `<slot>` the node is assigned to, as Chrome reported it: the click's path goes through it. */
+  slot?: number;
+  /** For a shadow host: its shadow root. */
+  shadowRoot?: number;
   /** Frame whose document holds the node. */
   frame: string;
   /** For `<iframe>`/`<frame>` owners: the frame they hold. */
@@ -110,6 +118,8 @@ export function property(node: Pick<AXNode, 'properties'>, name: string): unknow
 /** Indexes every DOM node by backend id with its tag, attributes, parent and frame. */
 export function indexDom(root: DomNode, mainFrame: string): Map<number, DomInfo> {
   const index = new Map<number, DomInfo>();
+  /** Slot assignments Chrome reported from the slot's side, applied once every node is indexed. */
+  const distributed: Array<[number, number]> = [];
   const visit = (node: DomNode, parent: number | undefined, frame: string, documentChild: boolean) => {
     const attrs = new Map<string, string>();
     const list = node.attributes ?? [];
@@ -126,12 +136,19 @@ export function indexDom(root: DomNode, mainFrame: string): Map<number, DomInfo>
       childFrame: held || undefined,
       ...(node.nodeType === 1 && node.nodeName !== node.nodeName.toUpperCase() ? { foreign: true } : {}),
       ...(owner ? { contentIndexed: node.contentDocument !== undefined } : {}),
+      ...(node.assignedSlot ? { slot: node.assignedSlot.backendNodeId } : {}),
+      ...(node.shadowRoots?.[0] ? { shadowRoot: node.shadowRoots[0].backendNodeId } : {}),
     });
+    for (const assigned of node.distributedNodes ?? []) distributed.push([assigned.backendNodeId, node.backendNodeId]);
     for (const child of node.children ?? []) visit(child, node.backendNodeId, frame, node.nodeType === 9);
     for (const shadow of node.shadowRoots ?? []) visit(shadow, node.backendNodeId, frame, false);
     if (node.contentDocument) visit(node.contentDocument, node.backendNodeId, node.frameId ?? frame, false);
   };
   visit(root, undefined, mainFrame, false);
+  for (const [assigned, slot] of distributed) {
+    const info = index.get(assigned);
+    if (info && info.slot === undefined) info.slot = slot;
+  }
   for (const [backend, hints] of collectFieldHints(root)) {
     const info = index.get(backend);
     if (info) info.hints = hints;

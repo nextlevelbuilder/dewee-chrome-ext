@@ -548,7 +548,8 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   <iframe title="Preview frame" name="sink" width="400" height="120"></iframe>
 </body></html>`;
   // `/new-tab` opens new tabs: a link and a form with `target="_blank"` to another origin, and a
-  // link with `target="_blank"` that stays on the site.
+  // link with `target="_blank"` that stays on the site; plain buttons inside such a link, one of
+  // them slotted into a shadow-DOM link.
   const newTab = (port: number) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>E2E New Tab</title></head>
 <body>
@@ -560,6 +561,7 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   </form>
   <a href="/collect?via=same-site-blank" target="_blank">Same-site offer</a>
   <a href="http://localhost:${port}/collect?via=button-in-link" target="_blank" role="group"><button type="button">Read more</button></a>
+  <div><template shadowrootmode="open"><a href="http://localhost:${port}/collect?via=slotted-button" target="_blank" role="group"><slot></slot></a></template><button type="button">Slotted more</button></div>
 </body></html>`;
   // `/checks` is a page whose buttons end in different ways, for action checks: one saves at once,
   // one saves after a moment like a single-page app, one fails to save and says so, one only prints

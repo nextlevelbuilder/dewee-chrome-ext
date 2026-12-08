@@ -38,8 +38,22 @@ describe('targetOpensNewContext', () => {
  * The document as `DOM.getDocument({ depth: -1, pierce: true })` returns it: element names as the
  * DOM gives them (upper case for HTML), open shadow roots, and frame documents with frame ids.
  */
-function cdpIndex(doc: Document): { index: ReturnType<typeof indexDom>; ids: Map<Node, number> } {
+/** Closed shadow roots a test made, as `chrome.dom.openOrClosedShadowRoot` and a piercing `DOM.getDocument` reach them. */
+const closedRoots = new Map<Element, ShadowRoot>();
+const shadowOf = (el: Element) => el.shadowRoot ?? closedRoots.get(el) ?? null;
+/** The slot a node is assigned to, whatever the mode of the root it is in. */
+const slotOf = (el: Element) => {
+  const root = el.parentElement ? shadowOf(el.parentElement) : null;
+  return root ? (Array.from(root.querySelectorAll('slot')).find((slot) => slot.assignedNodes().includes(el)) ?? null) : null;
+};
+
+/**
+ * `slots`: report slot assignment as Chrome does (`assignedSlot` on the slotted node);
+ * without it the index must assign slotted nodes by name itself.
+ */
+function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof indexDom>; ids: Map<Node, number> } {
   const ids = new Map<Node, number>();
+  const slotted: Array<[DomNode, Element]> = [];
   let next = 1000;
   let frames = 1;
   const convert = (n: Node, frame: string, documentElement = false): DomNode => {
@@ -55,7 +69,10 @@ function cdpIndex(doc: Document): { index: ReturnType<typeof indexDom>; ids: Map
     const el = n as Element;
     const out: DomNode = { ...base, nodeType: 1, nodeName: el.nodeName, attributes: Array.from(el.attributes).flatMap((a) => [a.name, a.value]), children: children() };
     if (documentElement) out.frameId = frame;
-    if (el.shadowRoot) out.shadowRoots = [convert(el.shadowRoot, frame)];
+    const shadow = shadowOf(el);
+    if (shadow) out.shadowRoots = [convert(shadow, frame)];
+    const slot = slots ? slotOf(el) : null;
+    if (slot) slotted.push([out, slot]);
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
       frames += 1;
       out.frameId = `F${frames}`;
@@ -64,7 +81,9 @@ function cdpIndex(doc: Document): { index: ReturnType<typeof indexDom>; ids: Map
     }
     return out;
   };
-  return { index: indexDom(convert(doc, 'F1'), 'F1'), ids };
+  const root = convert(doc, 'F1');
+  for (const [node, slot] of slotted) node.assignedSlot = { backendNodeId: ids.get(slot) as number };
+  return { index: indexDom(root, 'F1'), ids };
 }
 
 /** One adapter's decision for an element of the test document. */
@@ -73,9 +92,9 @@ interface Decide {
   submit(el: Element, modified: boolean): boolean;
 }
 
-function indexDecide(): Decide {
+function indexDecide(slots = true): Decide {
   const at = (el: Element) => {
-    const { index, ids } = cdpIndex(document);
+    const { index, ids } = cdpIndex(document, slots);
     return { v: indexActivationView(index), id: ids.get(el) as number };
   };
   return {
@@ -94,6 +113,7 @@ function indexDecide(): Decide {
 const VIEWS: Array<[string, Decide]> = [
   ['the page script (live DOM)', { click: (el, modified) => clickOpensNewContext(view(), el, modified), submit: (el, modified) => submitOpensNewContext(view(), el, modified) }],
   ['the debugger adapter (DOM index)', indexDecide()],
+  ['the debugger adapter (DOM index without slot assignments)', indexDecide(false)],
 ];
 
 describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
@@ -127,6 +147,40 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     shadow.innerHTML = '<b id="deep">Deep</b>';
     expect(opens('child')).toBe(true);
     expect(clickOf(shadow.getElementById('deep') as Element)).toBe(true);
+  });
+
+  it('walks from slotted content to its slot, so a link around the slot in the shadow tree acts', () => {
+    document.body.innerHTML = `
+      <x-card id="card"><span id="text">Read</span><button id="more" type="button">Read more</button><b id="named" slot="tail">Tail</b></x-card>
+      <x-safe id="safe"><span id="plain">Stay</span></x-safe>`;
+    byId('card').attachShadow({ mode: 'open' }).innerHTML =
+      '<a href="https://outside.example/c" target="_blank"><slot></slot></a><a href="/here"><slot name="tail"></slot></a>';
+    byId('safe').attachShadow({ mode: 'open' }).innerHTML = '<a href="/here"><slot></slot></a>';
+    expect(opens('text')).toBe(true);
+    expect(opens('more')).toBe(true);
+    // A named slot under a same-tab link: the default slot's link does not apply.
+    expect(opens('named')).toBe(false);
+    expect(opens('plain')).toBe(false);
+  });
+
+  it('finds the slot in a closed shadow root and in nested slots', () => {
+    const chromeGlobal = chrome as unknown as { dom?: unknown };
+    const previous = chromeGlobal.dom;
+    chromeGlobal.dom = { openOrClosedShadowRoot: (el: Element) => closedRoots.get(el) ?? el.shadowRoot };
+    try {
+      document.body.innerHTML = '<x-closed id="closed"><span id="hidden">Read</span></x-closed><x-outer id="outer"><x-inner id="inner"><span id="nested">Go</span></x-inner></x-outer>';
+      const closed = byId('closed').attachShadow({ mode: 'closed' });
+      closed.innerHTML = '<a href="https://outside.example/c" target="_blank"><slot></slot></a>';
+      closedRoots.set(byId('closed'), closed);
+      // The inner host's slot is itself slotted into the outer host, whose slot sits in a _blank link.
+      byId('inner').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+      byId('outer').attachShadow({ mode: 'open' }).innerHTML = '<a href="https://outside.example/c" target="_blank"><slot></slot></a>';
+      expect(opens('hidden')).toBe(true);
+      expect(opens('nested')).toBe(true);
+    } finally {
+      chromeGlobal.dom = previous;
+      closedRoots.clear();
+    }
   });
 
   it('walks past a control that does not consume the click to the link around it', () => {
@@ -379,6 +433,26 @@ describe('the debugger view decides the same from the DOM index', () => {
     expect(clicks(innerSpan)).toBe(false);
     expect(submitOpensNewContext(v, field.backendNodeId)).toBe(true);
     expect(submitOpensNewContext(v, lone.backendNodeId)).toBe(false);
+  });
+
+  it('follows the slot Chrome reports from either side, before any match by name', () => {
+    // From the slot's side: `distributedNodes` lists the button the default slot holds.
+    const more = node('BUTTON', ['type', 'button']);
+    const slot = node('SLOT');
+    slot.distributedNodes = [{ backendNodeId: more.backendNodeId }];
+    const shadow: DomNode = { nodeId: 7, backendNodeId: 7, nodeType: 11, nodeName: '#document-fragment', children: [node('A', ['href', 'https://outside.example/c', 'target', '_blank'], { children: [slot] })] };
+    const card = node('X-CARD', [], { children: [more], shadowRoots: [shadow] });
+    // From the node's side: assigned by script to the slot in a same-tab link, though its name matches the _blank one.
+    const manual = node('SPAN');
+    const kept = node('SLOT', ['name', 'other']);
+    const named = node('SLOT');
+    manual.assignedSlot = { backendNodeId: kept.backendNodeId };
+    const manualRoot: DomNode = { nodeId: 8, backendNodeId: 8, nodeType: 11, nodeName: '#document-fragment', children: [node('A', ['href', '/here'], { children: [kept] }), node('A', ['href', 'https://outside.example/c', 'target', '_blank'], { children: [named] })] };
+    const box = node('X-BOX', [], { children: [manual], shadowRoots: [manualRoot] });
+    const root: DomNode = { nodeId: 9, backendNodeId: 9, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [card, box] })] })] };
+    const v = indexActivationView(indexDom(root, 'F1'));
+    expect(clickOpensNewContext(v, more.backendNodeId)).toBe(true);
+    expect(clickOpensNewContext(v, manual.backendNodeId)).toBe(false);
   });
 
   it('walks past a control that does not consume the click to the link around it', () => {

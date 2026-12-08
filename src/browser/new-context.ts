@@ -20,7 +20,10 @@ export interface ActivationView<N> {
   /** Upper-case tag name. */
   tag(node: N): string;
   attr(node: N, name: string): string | null;
-  /** The parent in the event path: crosses a shadow root to its host, stops at the document. */
+  /**
+   * The parent in the event path: a node assigned to a slot goes to that slot, then up through the
+   * shadow tree; a shadow root goes to its host; the walk stops at the document.
+   */
   parent(node: N): N | null;
   /** The form a button or field submits (`form` attribute or the form around it). */
   formOwner(node: N): N | null;
@@ -142,6 +145,28 @@ function frameNames(doc: Document, names: Set<string>, depth = 0): Set<string> {
   return names;
 }
 
+/** The host's shadow root, closed ones included (`chrome.dom` reaches them from the extension's world). */
+function shadowRootOf(host: Element): ShadowRoot | null {
+  try {
+    const dom = typeof chrome === 'undefined' ? undefined : chrome.dom;
+    return dom?.openOrClosedShadowRoot(host as HTMLElement) ?? host.shadowRoot;
+  } catch {
+    return host.shadowRoot;
+  }
+}
+
+/**
+ * The slot `el` is assigned to. `assignedSlot` hides a slot in a closed shadow root, so those are
+ * found by asking the slots of the parent's shadow root which nodes they hold.
+ */
+function assignedSlotOf(el: Element): Element | null {
+  if (el.assignedSlot) return el.assignedSlot;
+  const host = el.parentElement;
+  const root = host === null ? null : shadowRootOf(host);
+  if (root === null) return null;
+  return Array.from(root.querySelectorAll('slot')).find((slot) => slot.assignedNodes().includes(el)) ?? null;
+}
+
 /** The page script's view: live DOM elements of the tab's top document `top` and its frames. */
 export function domActivationView(top: Document): ActivationView<Element> {
   let names: Set<string> | null = null;
@@ -149,6 +174,9 @@ export function domActivationView(top: Document): ActivationView<Element> {
     tag: (el) => el.tagName.toUpperCase(),
     attr: (el, name) => el.getAttribute(name),
     parent: (el) => {
+      // Slotted content is rendered, and clicked, inside the shadow tree: a link around the slot acts.
+      const slot = assignedSlotOf(el);
+      if (slot !== null) return slot;
       if (el.parentElement) return el.parentElement;
       const root = el.parentNode;
       // A shadow root: the click goes on to its host.
