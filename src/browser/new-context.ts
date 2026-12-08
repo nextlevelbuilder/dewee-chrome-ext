@@ -69,10 +69,26 @@ function isSubmitter<N>(view: ActivationView<N>, node: N): boolean {
   return tag === 'INPUT' && (type === 'submit' || type === 'image');
 }
 
-/** The target of the form's submission with this submitter (null: submitted without one). */
+/**
+ * A chosen target, or the document's `<base target>` when there is none. Chrome treats an empty
+ * target like a missing one here (`target=""` under `<base target="_blank">` opens a new tab).
+ */
+function orBaseTarget<N>(view: ActivationView<N>, node: N, chosen: string | null): string | null {
+  return chosen === null || chosen === '' ? view.baseTarget(node) : chosen;
+}
+
+/** The target of the link's navigation. */
+function linkTarget<N>(view: ActivationView<N>, link: N): string | null {
+  return orBaseTarget(view, link, view.attr(link, 'target'));
+}
+
+/**
+ * The target of the form's submission with this submitter (null: submitted without one). A present
+ * `formtarget` replaces the form's `target` even when empty; only the result falls back to the base.
+ */
 function submissionTarget<N>(view: ActivationView<N>, form: N, submitter: N | null): string | null {
   const own = submitter === null ? null : view.attr(submitter, 'formtarget');
-  return own ?? view.attr(form, 'target') ?? view.baseTarget(form);
+  return orBaseTarget(view, form, own !== null ? own : view.attr(form, 'target'));
 }
 
 /**
@@ -85,7 +101,7 @@ export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified
   const passed: N[] = [];
   let node: N | null = el;
   for (let steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
-    if (isLink(view, node)) return modified || targetOpensNewContext(view.attr(node, 'target') ?? view.baseTarget(node), (name) => view.hasFrame(name));
+    if (isLink(view, node)) return modified || targetOpensNewContext(linkTarget(view, node), (name) => view.hasFrame(name));
     // Chrome lets a click go on to an enclosing link unless an element on the way consumed it. Only
     // a submitter with a form and a label that forwards the click are taken to consume it: any other
     // button or input (`type=button`, a submitter with no form, a text field, a checkbox) and a label

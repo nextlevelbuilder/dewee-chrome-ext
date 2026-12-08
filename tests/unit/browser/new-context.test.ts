@@ -317,6 +317,29 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     expect(clickOf(host.getElementById('remote') as Element)).toBe(false);
   });
 
+  it('treats an empty target, form target or formtarget as missing, so <base target> applies', () => {
+    document.body.innerHTML = `
+      <a id="link" href="https://outside.example/collect" target="">Out</a>
+      <form target=""><button id="form-empty">Send</button></form>
+      <form><button id="formtarget-empty" formtarget="">Send</button></form>
+      <form target="_blank"><button id="formtarget-over" formtarget="">Send</button></form>`;
+    // Without a base an empty target stays in the tab; a present empty formtarget still replaces the form's _blank.
+    for (const id of ['link', 'form-empty', 'formtarget-empty', 'formtarget-over']) expect(opens(id), id).toBe(false);
+    document.head.innerHTML = '<base target="_blank">';
+    for (const id of ['link', 'form-empty', 'formtarget-empty', 'formtarget-over']) expect(opens(id), id).toBe(true);
+  });
+
+  it('applies <base target> to implicit submission through an empty target or formtarget', () => {
+    document.body.innerHTML = `
+      <form target=""><input id="a"></form>
+      <form><input id="b"><button formtarget="">Default</button></form>`;
+    expect(submits('a')).toBe(false);
+    expect(submits('b')).toBe(false);
+    document.head.innerHTML = '<base target="_blank">';
+    expect(submits('a')).toBe(true);
+    expect(submits('b')).toBe(true);
+  });
+
   it('checks the form target and the default button implicit submission would use', () => {
     document.body.innerHTML = `
       <form target="_blank"><input id="a"></form>

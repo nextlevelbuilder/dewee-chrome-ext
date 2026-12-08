@@ -564,6 +564,22 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
   <div><template shadowrootmode="open"><a href="http://localhost:${port}/collect?via=slotted-button" target="_blank" role="group"><slot></slot></a></template><button type="button">Slotted more</button></div>
   <p><span role="button" aria-label="Slotted text"><template shadowrootmode="open"><a href="http://localhost:${port}/collect?via=slotted-text" target="_blank" role="group"><slot></slot></a></template>Slotted text</span></p>
 </body></html>`;
+  // `/new-tab-base` sets `<base target="_blank">`: a link and a form whose own target is empty take
+  // the base target, so both open new tabs.
+  const newTabBase = (port: number) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>E2E New Tab Base</title><base target="_blank"></head>
+<body>
+  <h1>New tab by base</h1>
+  <a href="http://localhost:${port}/collect?via=empty-target" target="">Empty target offer</a>
+  <form action="http://localhost:${port}/collect" method="get" target="">
+    <input name="via" type="hidden" value="empty-form-target">
+    <button type="submit">Send empty target</button>
+  </form>
+  <form action="http://localhost:${port}/collect" method="get">
+    <input name="via" type="hidden" value="empty-formtarget">
+    <button type="submit" formtarget="">Send empty formtarget</button>
+  </form>
+</body></html>`;
   // `/checks` is a page whose buttons end in different ways, for action checks: one saves at once,
   // one saves after a moment like a single-page app, one fails to save and says so, one only prints
   // "Saved" and changes nothing, one does nothing at all, one removes an element, and a link goes
@@ -607,6 +623,7 @@ export async function startPageServer(): Promise<{ port: number; collected: stri
     if (req.url?.startsWith('/out?to=')) return void res.writeHead(302, { Location: decodeURIComponent(req.url.slice('/out?to='.length)) }).end();
     if (req.url === '/leak') return void html(leak(port));
     if (req.url === '/new-tab') return void html(newTab(port));
+    if (req.url === '/new-tab-base') return void html(newTabBase(port));
     if (req.url === '/frames') return void html(frames(port));
     if (req.url === '/nested-frames') return void html(nestedFrames);
     if (req.url === '/middle') return void html(middle);
