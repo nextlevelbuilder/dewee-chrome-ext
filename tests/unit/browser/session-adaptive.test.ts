@@ -184,6 +184,14 @@ describe('relay extensions: turned on', () => {
     expect(t.socket().methods()).toContain('browser.command.ack');
   });
 
+  it('keeps both out of force when the Gateway accepts them but settles on relay contract 1', async () => {
+    const t = await started();
+    t.socket().reply(t.socket().last('browser.device.attach'), { device_id: DEVICE_ID, grants: [grant()], relay_contract: 1, observation_contract: 2, batch_contract: 1 });
+    await flush();
+    for (const raw of [observe(), batch()]) expect(await t.command(raw)).toMatchObject({ ok: false, error: { code: 'unsupported_capability' } });
+    expect(t.socket().methods()).not.toContain('browser.command.ack');
+  });
+
   it('does not retry a refusal that is not about the request', async () => {
     const t = await started();
     t.socket().refuse(t.attaches()[0]!, 'FAILED_PRECONDITION', 'connected browsing is not enabled');

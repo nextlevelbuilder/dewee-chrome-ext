@@ -740,36 +740,46 @@ export class Executor {
       }
       case 'observe':
         return this.observe(command, grant, tab, signal);
-      case 'batch':
-        return runBatch(
-          command,
-          {
-            // Each step is checked as the single command it stands for, from the live state, before it starts.
-            check: async (step) => {
-              // The indicator and the panel show the step that runs, not the batch.
-              activity.action = step.action;
-              this.deps.onActivity(activity, true);
-              const live = this.recheck(step, signal);
-              if (usesRelayV2(step) && (this.deps.relayContract?.() ?? 1) < 2) throw new CommandError('unsupported_capability', 'This connection did not negotiate relay contract 2');
-              if (step.action === 'observe' && !this.observing()) throw new CommandError('unsupported_capability', 'This connection did not negotiate structured observations');
-              await this.checkSharedOrigin(step, live);
-              ensure(await guard.checkTab(tab.handle, live, needsPage(step)));
+      case 'batch': {
+        // The grant as it stood when the running step was checked: a narrowed grant applies from the next step on.
+        let live = grant;
+        try {
+          return await runBatch(
+            command,
+            {
+              // Each step is checked as the single command it stands for, from the live state, before it starts.
+              check: async (step) => {
+                // The indicator and the panel show the step that runs, not the batch.
+                activity.action = step.action;
+                this.deps.onActivity(activity, true);
+                live = this.recheck(step, signal);
+                if (usesRelayV2(step) && (this.deps.relayContract?.() ?? 1) < 2) throw new CommandError('unsupported_capability', 'This connection did not negotiate relay contract 2');
+                if (step.action === 'observe' && !this.observing()) throw new CommandError('unsupported_capability', 'This connection did not negotiate structured observations');
+                await this.checkSharedOrigin(step, live);
+                ensure(await guard.checkTab(tab.handle, live, needsPage(step)));
+                // A step that acts runs only with the tab fenced to the grant as it is now.
+                if (commandClass(step) === 'interact') await this.fenced(tab.tabId, live);
+              },
+              // The step runs as the single action it names, with every check that action has, against the live grant.
+              run: (step, stepContext) => this.onTab(step, live, tab, signal, stepContext, activity),
+              page: async () => {
+                const now = this.recheck(command, signal);
+                ensure(await guard.checkTab(tab.handle, now, true));
+                return this.landed(tab, now);
+              },
+              fail: (code, message) => new CommandError(code, message),
+              // Step receipts carry the code: a contract 1 Gateway is never sent one it does not know.
+              codeOf: (error) => (error instanceof CommandError ? wireErrorCode(error.code, this.deps.relayContract?.() ?? 1) : 'internal'),
+              messageOf: (error) => (error instanceof CommandError ? error.message : 'internal'),
             },
-            // The step runs as the single action it names, with every check that action has.
-            run: (step, stepContext) => this.onTab(step, grant, tab, signal, stepContext, activity),
-            page: async () => {
-              const live = this.recheck(command, signal);
-              ensure(await guard.checkTab(tab.handle, live, true));
-              return this.landed(tab, live);
-            },
-            fail: (code, message) => new CommandError(code, message),
-            // Step receipts carry the code: a contract 1 Gateway is never sent one it does not know.
-            codeOf: (error) => (error instanceof CommandError ? wireErrorCode(error.code, this.deps.relayContract?.() ?? 1) : 'internal'),
-            messageOf: (error) => (error instanceof CommandError ? error.message : 'internal'),
-          },
-          signal,
-          context,
-        );
+            signal,
+            context,
+          );
+        } finally {
+          // What is reported once the command ends is the batch, not its last step.
+          activity.action = command.action;
+        }
+      }
       case 'recipe_run': {
         // Every page operation of the run is told the recipe's one origin, not the whole grant.
         const pinned: Grant = { ...grant, origins: [command.params.origin] };

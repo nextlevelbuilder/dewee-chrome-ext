@@ -214,9 +214,10 @@ export class RelayConnection {
         const qgpContract = contracts.qgp_contract !== undefined && (attached.qgp_contract ?? QGP_CONTRACT) === QGP_CONTRACT;
         // The same for the recipe field.
         const recipeContract = contracts.recipe_contract !== undefined && (attached.recipe_contract ?? RECIPE_CONTRACT) === RECIPE_CONTRACT;
-        // One version each: a Gateway that answers with another did not agree to this one.
-        const observationContract = contracts.observation_contract !== undefined && (attached.observation_contract ?? OBSERVATION_CONTRACT) === OBSERVATION_CONTRACT;
-        const batchContract = contracts.batch_contract !== undefined && (attached.batch_contract ?? BATCH_CONTRACT) === BATCH_CONTRACT;
+        // One version each: a Gateway that answers with another did not agree to this one. Both build
+        // on relay contract 2, so a Gateway that settles on contract 1 gets neither.
+        const observationContract = relayContract >= 2 && contracts.observation_contract !== undefined && (attached.observation_contract ?? OBSERVATION_CONTRACT) === OBSERVATION_CONTRACT;
+        const batchContract = relayContract >= 2 && contracts.batch_contract !== undefined && (attached.batch_contract ?? BATCH_CONTRACT) === BATCH_CONTRACT;
         return { attached, relayContract, webmcpContract: contracts.webmcp_contract !== undefined, recipeContract, visualContract: contracts.visual_contract !== undefined, qgpContract, observationContract, batchContract };
       } catch (error) {
         const unknown = unknownAttachField(error);

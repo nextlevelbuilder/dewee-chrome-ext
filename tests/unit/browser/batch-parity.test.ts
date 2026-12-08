@@ -116,6 +116,27 @@ describe('a batch step is refused exactly where the single command is', () => {
     expect(batched.inputs).toEqual([]);
   });
 
+  it('runs every step against the grant as it is when that step starts, not as it was when the batch did', async () => {
+    const other = 'https://cdn.example.test';
+    const hook: { fire?: () => void } = {};
+    const t = baseSetup({ batch: true, observation: true, grant: grant({ origins: [ORIGIN, other] }), sleep: async (ms) => void (ms === WAIT_MS && hook.fire?.()) });
+    t.ownTab();
+    // The Gateway narrows the grant while the first step waits.
+    hook.fire = () => t.setGrant(grant({ origins: [ORIGIN] }));
+    const steps = [
+      { id: 'w', action: 'wait', params: { tab: 't1', ms: WAIT_MS } },
+      { id: 'look', action: 'snapshot', params: { tab: 't1' } },
+      { id: 'go', action: 'click', params: { tab: 't1', ref: 'e1', generation: 1 } },
+    ] as BatchStep[];
+    const report = actionResultSchemas.batch.parse(await t.run(command('batch', { tab: 't1', steps })).promise);
+    expect(report.steps.map((step) => (step.ok ? 'ok' : step.error.code))).toEqual(['ok', 'ok', 'ok']);
+    const reads = t.pageCalls.filter((call) => call.op === 'snapshot' || call.op === 'clickOrDescribe');
+    expect(reads.length).toBeGreaterThan(0);
+    for (const call of reads) expect((call as { origins: string[] }).origins).toEqual([ORIGIN]);
+    // The click step ran with the tab fenced to the narrowed grant.
+    expect(t.events.at(-1 - t.events.slice().reverse().findIndex((event) => event.startsWith('hold:')))).toBe(`hold:7:${ORIGIN}`);
+  });
+
   it('refuses a step once its shared tab shows another site, as it refuses the single command', async () => {
     const handle = 's_0123456789abcdefghijkl';
     const run = async (asBatch: boolean) => {
