@@ -384,11 +384,13 @@ describe('CdpAdapter: the in-page indicator under relay contract 2', () => {
     for (const own of INDICATOR_TEXT) expect(wire).not.toContain(own);
   };
 
-  it('leaves the indicator out of every snapshot mode, so the agent can neither read nor press it', async () => {
-    for (const mode of MODES) {
-      const plain = await setup().snap({ mode });
-      const shown = await setup({ indicator: OVERLAY_HOST_ID }).snap({ mode });
-      expect(shown.text, mode).toBe(plain.text);
+  it('leaves the indicator out of every snapshot mode, whole page or on screen only, so the agent can neither read nor press it', async () => {
+    const requests: Array<Partial<Extract<DriverRequest, { op: 'snapshot' }>>> = [...MODES.map((mode) => ({ mode })), { viewportOnly: true }, { mode: 'full', viewportOnly: true }];
+    for (const request of requests) {
+      const plain = await setup().snap(request);
+      const shown = await setup({ indicator: OVERLAY_HOST_ID }).snap(request);
+      // The same text, refs included: none is handed out for the indicator.
+      expect(shown.text, JSON.stringify(request)).toBe(plain.text);
       leaksNone(shown.text);
     }
   });
@@ -407,15 +409,21 @@ describe('CdpAdapter: the in-page indicator under relay contract 2', () => {
       expect(result).toMatchObject({ ok: true, op: 'locateControl', found: false, drift: 'not_found' });
       leaksNone(JSON.stringify(result));
     }
-    const status = await locate(t, { role: 'status', name: 'Dewee' });
-    expect(status).toMatchObject({ ok: true, found: false });
-    leaksNone(JSON.stringify(status));
+    // A name match that is not exact reaches no further.
+    await expect(locate(t, { role: 'button', name: 'Stop' })).resolves.toMatchObject({ ok: true, found: false, drift: 'not_found' });
+    for (const name of ['Dewee', 'controlling']) {
+      const status = await locate(t, { role: 'status', name });
+      expect(status).toMatchObject({ ok: true, found: false });
+      leaksNone(JSON.stringify(status));
+    }
   });
 
   it('leaves the indicator out of a structured observation', async () => {
-    const t = setup({ indicator: OVERLAY_HOST_ID });
-    const observed = await t.adapter.run(1, { op: 'observe', origins: [ORIGIN], generation: 1, maxElements: 100 });
+    const observe = (t: ReturnType<typeof setup>) => t.adapter.run(1, { op: 'observe', origins: [ORIGIN], generation: 1, maxElements: 500 });
+    const plain = await observe(setup());
+    const observed = await observe(setup({ indicator: OVERLAY_HOST_ID }));
     expect(observed).toMatchObject({ ok: true });
+    expect(observed).toEqual(plain);
     leaksNone(JSON.stringify(observed));
   });
 

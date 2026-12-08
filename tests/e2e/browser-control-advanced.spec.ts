@@ -156,6 +156,24 @@ test('reads the accessibility tree with the same redaction, acts, and lets go af
   for (const pageData of ['ada@example.test', 'Clicked next', 'hunter2', 'E2E Shop', 'textbox']) expect(stored).not.toContain(pageData);
 });
 
+test('types into and clicks elements that first have to be scrolled into view', async ({ serviceWorker, openPanel, context }) => {
+  await connectAdvanced(serviceWorker, openPanel);
+  const { text, generation } = await openSite('/below', 'E2E Below');
+  const page = context.pages().find((p) => p.url().startsWith(siteOrigin))!;
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+  // The field sits windows below the top: the page scrolls, and the hit test must use the scrolled point.
+  expect(await run('type', { tab: 't1', ref: refOf(text, 'Note'), generation, text: 'from below' })).toMatchObject({ ok: true, result: { value: 'from below' } });
+  const atField = await page.evaluate(() => window.scrollY);
+  expect(atField).toBeGreaterThan(0);
+  await expect(page.locator('#note')).toHaveValue('from below');
+
+  // The button is further down still, so the page is already scrolled before it scrolls again.
+  expect(await run('click', { tab: 't1', ref: refOf(text, 'Save note'), generation })).toMatchObject({ ok: true });
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(atField);
+  await expect(page.locator('#saved')).toHaveText('Saved: from below');
+});
+
 test('takes a JPEG screenshot of the viewport under the size limit and keeps none of it', async ({ serviceWorker, openPanel }) => {
   const panel = await connectAdvanced(serviceWorker, openPanel);
   await openSite();

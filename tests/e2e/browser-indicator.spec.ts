@@ -336,4 +336,32 @@ test.describe('Advanced build', () => {
     for (const word of own.filter((word) => word !== 'Stop')) expect(JSON.stringify(located)).not.toContain(word);
     expect((await inspect(serviceWorker))?.state).toBe('active');
   });
+
+  test('no relay contract 2 snapshot mode lists the indicator or hands out a ref for its buttons', async ({ serviceWorker, openPanel }) => {
+    // A Gateway that speaks relay contract 2, so the snapshot modes are on offer.
+    await relay.stop();
+    relay = new BrowserRelay({ relayContract: 2 });
+    await relay.start();
+    ({ connectBrowser, run } = connectedBrowser(relay, () => siteOrigin));
+    const panel = await connectBrowser(serviceWorker, openPanel);
+    const enable = panel.getByRole('dialog', { name: 'Browser control' }).getByRole('checkbox', { name: /Let agents use Chrome’s debugger/ });
+    await enable.click();
+    await expect(enable).toBeChecked();
+    await expect.poll(() => relay.capabilities.at(-1)).toEqual(['standard', 'advanced']);
+    expect(relay.attaches.at(-1)).toMatchObject({ relay_contract: 2 });
+
+    expect(await run('open', { url: `${siteOrigin}/app` })).toMatchObject({ ok: true });
+    await expect.poll(async () => (await inspect(serviceWorker))?.state).toBe('active');
+    expect((await inspect(serviceWorker))?.buttons).toEqual(['Pause', 'Stop']);
+
+    const modes: Array<Record<string, unknown>> = [{ mode: 'interactive' }, { mode: 'full' }, { mode: 'read' }, { mode: 'outline' }, { mode: 'delta' }, { mode: 'interactive', viewport_only: true }];
+    for (const params of modes) {
+      const snap = await run('snapshot', { tab: 't1', max_chars: 60_000, ...params });
+      expect(snap, JSON.stringify(params)).toMatchObject({ ok: true });
+      const text = (snap.result as { text: string }).text;
+      for (const own of ['AI is controlling', 'Pause', 'Stop', 'Dewee ·', AGENT.name]) expect(text, JSON.stringify(params)).not.toContain(own);
+    }
+    // The indicator is still there for the person.
+    expect(await inspect(serviceWorker)).toMatchObject({ mounted: true, state: 'active', buttons: ['Pause', 'Stop'] });
+  });
 });

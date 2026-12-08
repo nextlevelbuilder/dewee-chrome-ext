@@ -1447,6 +1447,31 @@ describe('CdpAdapter: which element a box names', () => {
     await expect(clicked.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toMatchObject({ ok: true });
     expect(clicked.sent.find((s) => s.method === 'DOM.getNodeForLocation')?.params).toMatchObject({ x: 60, y: 265 });
     expect(clicked.inputs().filter((s) => s.method === 'Input.dispatchMouseEvent').every((s) => s.params?.x === 60 && s.params?.y === 145)).toBe(true);
+
+    // Typing checks the field the same way before it focuses it.
+    const typed = setup({ viewport: () => ({ pageX: 0, pageY: 120 }) });
+    await snapshot(typed);
+    await expect(typed.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'x', submit: false })).resolves.toMatchObject({ ok: true, op: 'type' });
+    const field = typed.sent.find((s) => s.method === 'DOM.getContentQuads')?.params?.backendNodeId as number;
+    // The fake puts node n at viewport y = n * 20 + 5.
+    expect(typed.sent.find((s) => s.method === 'DOM.getNodeForLocation')?.params).toMatchObject({ x: 60, y: field * 20 + 5 + 120 });
+  });
+
+  it('clicks and types on a scrolled page where Chrome finds the element only at its point of the document', async () => {
+    // Chrome finds the element only at its document point (viewport point plus the scroll offset); anywhere else is the body.
+    const t = setup({ viewport: () => ({ pageX: 0, pageY: 120 }) });
+    const reply = t.debuggerApi.sendCommand;
+    let measured = 0;
+    t.debuggerApi.sendCommand = vi.fn(async (target, method, params) => {
+      const answer = await reply(target, method, params);
+      if (method === 'DOM.getContentQuads') measured = (params as { backendNodeId: number }).backendNodeId;
+      if (method !== 'DOM.getNodeForLocation') return answer;
+      const at = params as { x: number; y: number };
+      return { backendNodeId: at.x === 60 && at.y === measured * 20 + 5 + 120 ? measured : 3 };
+    });
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toMatchObject({ ok: true });
+    await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'x', submit: false })).resolves.toMatchObject({ ok: true });
   });
 
   it('names nothing where no element with a ref is', async () => {
