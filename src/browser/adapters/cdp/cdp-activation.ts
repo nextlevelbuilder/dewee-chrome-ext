@@ -9,9 +9,12 @@
  * names a frame of this tab only when an `<iframe>`/`<frame>` carries it whose document the index
  * holds (an in-process frame) and whose origin is the acting document's, in the acting document or
  * in a same-origin document below it: what the page script, which can only ask a same-origin frame
- * its name, would also see. A target naming anything else (a sibling or parent frame, a frame of
- * another origin, an out-of-process frame, a blank or `srcdoc` frame with no origin of its own in the
- * frame tree) counts as a new window and is refused.
+ * its name, would also see. An `about:blank` or `srcdoc` frame has no origin of its own in the frame
+ * tree; it takes its parent's (HTML's origin inheritance), so it counts as same-origin when its
+ * parent document is one of those frames and its owner neither sandboxes it into another origin nor
+ * names a page to load (`keepsParentOrigin`). A target naming anything else (a sibling or parent
+ * frame, a frame of another origin, an out-of-process frame, a blank frame under a frame of another
+ * or unknown origin) counts as a new window and is refused.
  */
 import { pingOutside, type ActivationView } from '../../new-context';
 import type { DomInfo } from './cdp-outline';
@@ -22,6 +25,24 @@ export interface ActivationScope {
   origins: readonly string[];
   /** The origin of each frame of the tab's frame tree, by frame id; null when it has none of its own. */
   frameOrigins: ReadonlyMap<string, string | null>;
+  /** Child frames whose document is `about:blank` or `srcdoc`: their origin is their parent's when their owner keeps it. */
+  blank: ReadonlySet<string>;
+}
+
+/**
+ * The owner is an `<iframe>` or `<frame>` whose blank document is its parent's own. Not when it is
+ * sandboxed without `allow-same-origin` (the document then has an origin of its own), and not when
+ * its `src` names a page: a blank document takes the origin of whoever navigated the frame to it,
+ * so a frame that loaded another origin's page and went blank afterwards may still belong to that
+ * origin, which nothing read here can tell apart. `srcdoc` content always comes from the parent.
+ */
+export function keepsParentOrigin(info: DomInfo): boolean {
+  if (info.tag !== 'IFRAME' && info.tag !== 'FRAME') return false;
+  const sandbox = info.attrs.get('sandbox');
+  if (sandbox !== undefined && !sandbox.toLowerCase().split(/\s+/).includes('allow-same-origin')) return false;
+  if (info.attrs.has('srcdoc')) return true;
+  const src = (info.attrs.get('src') ?? '').trim().toLowerCase();
+  return src === '' || src === 'about:blank' || src.startsWith('javascript:');
 }
 
 const FORM_CONTROLS = new Set(['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OUTPUT', 'FIELDSET', 'OBJECT']);
@@ -121,12 +142,18 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>, scope: 
     }
     return forms;
   };
-  /** A frame owner whose document the index holds and whose frame shows exactly this origin. */
-  const sameOriginOwner = (owner: DomInfo, origin: string): boolean =>
-    (owner.tag === 'IFRAME' || owner.tag === 'FRAME') && owner.contentIndexed === true && owner.childFrame !== undefined && scope.frameOrigins.get(owner.childFrame) === origin;
   /**
-   * The frame of the node's document and every frame below it, through same-origin frames only,
-   * with that origin. Empty when the node's frame has no origin of its own in the frame tree.
+   * A frame owner in one of `frames` (all of `origin`) whose document the index holds and whose
+   * frame shows exactly this origin, or is a blank or `srcdoc` frame that inherits it from there.
+   */
+  const sameOriginOwner = (owner: DomInfo, frames: ReadonlySet<string>, origin: string): boolean => {
+    if (!frames.has(owner.frame) || (owner.tag !== 'IFRAME' && owner.tag !== 'FRAME') || owner.contentIndexed !== true || owner.childFrame === undefined) return false;
+    return scope.frameOrigins.get(owner.childFrame) === origin || (scope.blank.has(owner.childFrame) && keepsParentOrigin(owner));
+  };
+  /**
+   * The frame of the node's document and every frame below it, through same-origin frames only
+   * (blank and `srcdoc` ones inheriting it included), with that origin. Empty when the node's frame
+   * has no origin of its own in the frame tree.
    */
   const framesFrom = (node: number): { frames: Set<string>; origin: string | null } => {
     const start = info(node)?.frame;
@@ -136,7 +163,7 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>, scope: 
     for (let grew = true; grew; ) {
       grew = false;
       for (const candidate of index.values()) {
-        if (frames.has(candidate.frame) && sameOriginOwner(candidate, origin) && !frames.has(candidate.childFrame as string)) {
+        if (sameOriginOwner(candidate, frames, origin) && !frames.has(candidate.childFrame as string)) {
           frames.add(candidate.childFrame as string);
           grew = true;
         }
@@ -206,12 +233,13 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>, scope: 
     },
     // Only an element that holds a frame (an SVG-namespaced `iframe`, say, holds none), in the
     // acting node's document or below it: a sibling frame a sandboxed document names is a new window.
-    // The frame must be same-origin with the acting document, so its `name` attribute is that origin's
-    // own markup and no other origin's script can have renamed the frame behind it.
+    // The frame must be same-origin with the acting document (a blank or `srcdoc` one by inheriting
+    // it), so its `name` attribute is that origin's own markup and no other origin's script can have
+    // renamed the frame behind it.
     hasFrame: (node, name) => {
       const { frames, origin } = framesFrom(node);
       if (origin === null) return false;
-      return [...index.values()].some((owner) => frames.has(owner.frame) && sameOriginOwner(owner, origin) && owner.attrs.get('name') === name);
+      return [...index.values()].some((owner) => sameOriginOwner(owner, frames, origin) && owner.attrs.get('name') === name);
     },
     pingLeavesGrant: (link) => pingOutside(info(link)?.attrs.get('ping') ?? null, baseOf(link), scope.origins),
     documentElements: (node) => {

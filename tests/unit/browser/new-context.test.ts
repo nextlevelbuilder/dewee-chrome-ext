@@ -56,10 +56,12 @@ const slotOf = (el: Element | Text) => {
  * `slots`: report slot assignment as Chrome does (`assignedSlot` on the slotted node);
  * without it the index must assign slotted nodes by name itself.
  */
-function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof indexDom>; ids: Map<Node, number>; frameOrigins: Map<string, string | null> } {
+function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof indexDom>; ids: Map<Node, number>; frameOrigins: Map<string, string | null>; blank: Set<string> } {
   const ids = new Map<Node, number>();
-  // jsdom's frames are all same-origin with the page, as the frame tree would list them.
+  // jsdom's frames are all same-origin with the page. As Chrome's frame tree lists them, a frame with
+  // no src (or a srcdoc) shows bout:blank (bout:srcdoc): no origin of its own, inherited.
   const frameOrigins = new Map<string, string | null>([['F1', location.origin]]);
+  const blank = new Set<string>();
   const slotted: Array<[DomNode, Element]> = [];
   const slotFor = (out: DomNode, n: Element | Text) => {
     const slot = slots ? slotOf(n) : null;
@@ -91,7 +93,9 @@ function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof index
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
       frames += 1;
       out.frameId = `F${frames}`;
-      frameOrigins.set(out.frameId, location.origin);
+      const inherits = el.hasAttribute('srcdoc') || !el.hasAttribute('src');
+      frameOrigins.set(out.frameId, inherits ? null : location.origin);
+      if (inherits) blank.add(out.frameId);
       const inner = (el as HTMLIFrameElement).contentDocument;
       if (inner) out.contentDocument = convert(inner, out.frameId);
     }
@@ -99,7 +103,7 @@ function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof index
   };
   const root = convert(doc, 'F1');
   for (const [node, slot] of slotted) node.assignedSlot = { backendNodeId: ids.get(slot) as number };
-  return { index: indexDom(root, 'F1'), ids, frameOrigins };
+  return { index: indexDom(root, 'F1'), ids, frameOrigins, blank };
 }
 
 /** One adapter's decision for an element of the test document. */
@@ -112,8 +116,8 @@ interface Decide {
 
 function indexDecide(slots = true): Decide {
   const at = (el: Element) => {
-    const { index, ids, frameOrigins } = cdpIndex(document, slots);
-    return { v: indexActivationView(index, { origins: origins(), frameOrigins }), id: ids.get(el) as number };
+    const { index, ids, frameOrigins, blank } = cdpIndex(document, slots);
+    return { v: indexActivationView(index, { origins: origins(), frameOrigins, blank }), id: ids.get(el) as number };
   };
   return {
     click: (el, modified) => {
@@ -150,7 +154,7 @@ const VIEWS: Array<[string, Decide]> = [
   ['the debugger adapter (DOM index without slot assignments)', indexDecide(false)],
 ];
 
-describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
+describe.each(VIEWS)('the new-context decision through %s', (name, decide) => {
   const clickOf = (el: Element, modified = false) => decide.click(el, modified);
   const opens = (id: string, modified = false) => clickOf(byId(id), modified);
   const submits = (id: string, modified = false) => decide.submit(byId(id), modified);
@@ -529,7 +533,24 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     // A sandboxed frame may not navigate its sibling: Chrome opens a window named x instead.
     expect(clickOf(inner.getElementById('sibling') as Element)).toBe(true);
     expect(clickOf(inner.getElementById('sibling-form') as Element)).toBe(true);
-    expect(clickOf(inner.getElementById('down') as Element)).toBe(false);
+    // Acting inside a blank frame: the page script asks the child its name; the debugger adapter
+    // never acts in a document with no origin of its own (it refuses such a ref first), so it refuses.
+    expect(clickOf(inner.getElementById('down') as Element)).toBe(!name.startsWith('the page script'));
+  });
+
+  it('keeps a target that names a blank or srcdoc frame of the tab, and refuses a name no frame carries', () => {
+    document.body.innerHTML = `
+      <iframe id="sink" name="sink"></iframe><iframe id="doc" name="doc" srcdoc="<p>Preview</p>"></iframe>
+      <a id="framed" href="/x" target="sink">Framed</a><a id="to-doc" href="/x" target="doc">Doc</a><a id="elsewhere" href="/x" target="nowhere">Elsewhere</a>
+      <form action="/preview" target="sink"><input id="q"><button id="preview">Preview</button></form>`;
+    // A browser names the frame's window after the attribute; jsdom leaves it empty.
+    (byId('sink') as HTMLIFrameElement).contentWindow!.name = 'sink';
+    (byId('doc') as HTMLIFrameElement).contentWindow!.name = 'doc';
+    expect(opens('framed')).toBe(false);
+    expect(opens('to-doc')).toBe(false);
+    expect(opens('preview')).toBe(false);
+    expect(submits('q')).toBe(false);
+    expect(opens('elsewhere')).toBe(true);
   });
 
   it('lets nothing consume a trusted press: an enclosing link or opening form refuses it wherever the release lands', () => {
@@ -723,7 +744,7 @@ describe('the page script refuses before any input', () => {
 describe('the debugger view decides the same from the DOM index', () => {
   const SHOP = 'https://shop.example.test';
   /** The grant and the frame tree's origins: the main frame shows the granted origin. */
-  const scope = (frames: Record<string, string | null> = {}) => ({ origins: [SHOP], frameOrigins: new Map<string, string | null>(Object.entries({ F1: SHOP, ...frames })) });
+  const scope = (frames: Record<string, string | null> = {}, blank: string[] = []) => ({ origins: [SHOP], frameOrigins: new Map<string, string | null>(Object.entries({ F1: SHOP, ...frames })), blank: new Set(blank) });
   let next = 100;
   const node = (nodeName: string, attributes: string[] = [], extra: Partial<DomNode> = {}): DomNode => {
     next += 1;
@@ -855,6 +876,39 @@ describe('the debugger view decides the same from the DOM index', () => {
     // A document with no origin of its own in the frame tree proves no frame name.
     const unknown = indexActivationView(indexDom(root, 'F1'), scope({ F1: null, F2: SHOP }));
     expect(clickOpensNewContext(unknown, links.same.backendNodeId)).toBe(true);
+  });
+
+  it('gives a blank or srcdoc frame its parent\'s origin, only under a frame that qualifies itself', () => {
+    const doc = (id: number, children: DomNode[] = []): DomNode => ({ nodeId: id, backendNodeId: id, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: `F${id - 40}`, children: [node('BODY', [], { children })] })] });
+    const frame = (name: string, id: number, attrs: string[] = [], children: DomNode[] = [], held = true) => node('IFRAME', ['name', name, ...attrs], { frameId: `F${id - 40}`, ...(held ? { contentDocument: doc(id, children) } : {}) });
+    const names = ['blank', 'srcdoc', 'nested', 'real', 'under-cross', 'srcdoc-under-cross', 'sandboxed', 'allowed', 'src-page', 'unheld', 'unlisted'] as const;
+    const links = Object.fromEntries(names.map((name) => [name, node('A', ['href', '/x', 'target', name])])) as Record<(typeof names)[number], DomNode>;
+    const owners = [
+      // No src: about:blank, the page's own document.
+      frame('blank', 42, [], [frame('nested', 43, [], [frame('real', 44)])]),
+      frame('srcdoc', 45, ['srcdoc', '<p>x</p>']),
+      // A frame of another origin: blank frames in it take that origin, not the acting document's.
+      node('IFRAME', ['name', 'cross'], { frameId: 'F6', contentDocument: doc(46, [frame('under-cross', 47), frame('srcdoc-under-cross', 48, ['srcdoc', '<p>x</p>'])]) }),
+      // Sandboxed into an opaque origin of its own, unless allow-same-origin.
+      frame('sandboxed', 49, ['sandbox', 'allow-scripts']),
+      frame('allowed', 50, ['sandbox', 'allow-scripts allow-same-origin']),
+      // Blank now, but its src named a page: whoever navigated it there may own it.
+      frame('src-page', 51, ['src', 'https://other.example.test/p']),
+      // Out of process: no document held.
+      frame('unheld', 52, [], [], false),
+      // Blank, but not listed as blank in the frame tree.
+      frame('unlisted', 53),
+    ];
+    const root: DomNode = { nodeId: 40, backendNodeId: 40, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [...Object.values(links), ...owners] })] })] };
+    const blanks = ['F2', 'F3', 'F5', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'];
+    const tree = { F2: null, F3: null, F4: SHOP, F5: null, F6: 'https://other.example.test', F7: null, F8: null, F9: null, F10: null, F11: null, F12: null, F13: null };
+    const v = indexActivationView(indexDom(root, 'F1'), scope(tree, blanks));
+    const clicks = (n: DomNode) => clickOpensNewContext(v, n.backendNodeId);
+    for (const name of ['blank', 'srcdoc', 'nested', 'real', 'allowed'] as const) expect(clicks(links[name]), name).toBe(false);
+    for (const name of ['under-cross', 'srcdoc-under-cross', 'sandboxed', 'src-page', 'unheld', 'unlisted'] as const) expect(clicks(links[name]), name).toBe(true);
+    // A blank frame under an acting document of unknown origin inherits nothing to compare.
+    const unknown = indexActivationView(indexDom(root, 'F1'), scope({ ...tree, F1: null }, blanks));
+    expect(clickOpensNewContext(unknown, links.blank.backendNodeId)).toBe(true);
   });
 
   it('resolves a ping against the base URL Chrome reports for the link\'s document', () => {

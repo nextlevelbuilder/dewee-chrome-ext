@@ -42,7 +42,7 @@ import { choiceNeedsApproval, isHighRiskName, isHighRiskTarget, riskRole } from 
 import type { PageErrorDetails, PageRequest } from '../../snapshot';
 import type { DriverErrorCode, DriverRequest, DriverResponse, LocateRefusal, PageDriver } from '../page-driver';
 import { CdpFailure, type CdpClient, type CdpMethod } from './cdp-client';
-import { indexActivationView } from './cdp-activation';
+import { indexActivationView, keepsParentOrigin } from './cdp-activation';
 import { clickOpensNewContext, enterOpensNewContext, pressOpensNewContext, submitOpensNewContext } from '../../new-context';
 import { addHints } from '../../outline/hints';
 import { overflows, type OutlineItem, type OutlineMode } from '../../outline/items';
@@ -236,22 +236,6 @@ function pressEntersUnreadDocument(index: Map<number, DomInfo>, hit: number, ref
 const INHERITING_URLS = new Set(['about:blank', 'about:srcdoc']);
 /** Blank frames nested inside each other that are followed up to a frame with an origin of its own. */
 const MAX_BLANK_DEPTH = 16;
-
-/**
- * The owner is an `<iframe>` or `<frame>` whose blank document is its parent's own. Not when it is
- * sandboxed without `allow-same-origin` (the document then has an origin of its own), and not when
- * its `src` names a page: a blank document takes the origin of whoever navigated the frame to it,
- * so a frame that loaded another origin's page and went blank afterwards may still belong to that
- * origin, which nothing read here can tell apart. `srcdoc` content always comes from the parent.
- */
-function keepsParentOrigin(info: DomInfo): boolean {
-  if (info.tag !== 'IFRAME' && info.tag !== 'FRAME') return false;
-  const sandbox = info.attrs.get('sandbox');
-  if (sandbox !== undefined && !sandbox.toLowerCase().split(/\s+/).includes('allow-same-origin')) return false;
-  if (info.attrs.has('srcdoc')) return true;
-  const src = (info.attrs.get('src') ?? '').trim().toLowerCase();
-  return src === '' || src === 'about:blank' || src.startsWith('javascript:');
-}
 
 /**
  * The owner holds an `about:blank` or `srcdoc` document that counts as the granted main page's
@@ -472,7 +456,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         if (request.key === 'Enter' && focused !== undefined) {
           // Enter activates a focused link or button and submits the form of any focused control but
           // a text area; with Shift it does so into a new window.
-          const view = indexActivationView(await this.document(tabId, frames.main), { origins: request.origins, frameOrigins: frames.origins });
+          const view = indexActivationView(await this.document(tabId, frames.main), { origins: request.origins, frameOrigins: frames.origins, blank: frames.blank });
           if (enterOpensNewContext(view, focused, modifiers.includes('Shift'))) return fail('origin_not_granted');
         }
         if (isSelectAll(request.key, modifiers)) {
@@ -687,13 +671,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   private async pressOpens(tabId: number, hit: number, ref: number, origins: readonly string[]): Promise<boolean> {
     const frames = await this.frames(tabId);
     const index = await this.document(tabId, frames.main);
-    return pressEntersUnreadDocument(index, hit, ref) || pressOpensNewContext(indexActivationView(index, { origins, frameOrigins: frames.origins }), hit);
+    return pressEntersUnreadDocument(index, hit, ref) || pressOpensNewContext(indexActivationView(index, { origins, frameOrigins: frames.origins, blank: frames.blank }), hit);
   }
 
   /** The activation decision's view of a document index, with the grant and the origin of each frame now. */
   private async activation(tabId: number, origins: readonly string[], index: Map<number, DomInfo>) {
     const frames = await this.frames(tabId);
-    return indexActivationView(index, { origins, frameOrigins: frames.origins });
+    return indexActivationView(index, { origins, frameOrigins: frames.origins, blank: frames.blank });
   }
 
   /**
@@ -702,7 +686,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    */
   private inForm(index: Map<number, DomInfo>, backend: number): boolean {
     if (index.get(backend)?.attrs.has('form')) return true;
-    if (indexActivationView(index, { origins: [], frameOrigins: new Map() }).parserFormOwners(backend).length > 0) return true;
+    if (indexActivationView(index, { origins: [], frameOrigins: new Map(), blank: new Set() }).parserFormOwners(backend).length > 0) return true;
     for (let node = index.get(backend)?.parent, depth = 0; node !== undefined && depth < 512; node = index.get(node)?.parent, depth += 1) {
       if (index.get(node)?.tag === 'FORM') return true;
     }
