@@ -191,7 +191,8 @@ export function qgpSuite(profile: 'standard' | 'advanced'): void {
 
     // Reports are metadata: no text, value, name or path of the page is in one, and none is stored.
     for (const report of reports) {
-      const sent = JSON.stringify(report);
+      // Random ids (command, device, grant) are hex UUIDs and can contain a short token such as 4821 by chance.
+      const sent = JSON.stringify(report).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>');
       for (const data of PAGE_DATA) expect(sent, data).not.toContain(data);
       expect(report.subject).toMatchObject({ tab: 't1', origin: siteOrigin });
     }
