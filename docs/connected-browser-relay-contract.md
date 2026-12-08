@@ -261,8 +261,10 @@ Without any of them the result is the v1 outline, byte for byte.
 - `scope` is a ref from a snapshot of the tab's current generation; only that element and what is
   inside it is read. It has no `generation` of its own: a ref from an older generation is
   `stale_ref`, an unknown one `element_not_found`. Landmarks get refs (`[e1] main`,
-  `[e4] nav "Primary"`) so they can be used as a scope. A landmark ref is valid only there:
-  `click` or `type` on one fails with `element_not_interactable`.
+  `[e4] nav "Primary"`) so they can be used as a scope. A landmark ref names a region, never a
+  control: it is accepted as a `scope` and by `extract`, `scroll` and `wait` `until`, and `click`,
+  `type`, `select` or `hover` on one fails with `element_not_interactable` before any input.
+  `interactive` leaves out a landmark that holds nothing to use; `full` keeps it.
 - `viewport_only: true` keeps only what is on screen now.
 - When the text does not fit `max_chars`, whole lines are left out in this order: site chrome off
   screen, the rest of the page off screen, the main content off screen, site chrome on screen,
@@ -314,7 +316,73 @@ left the grant's origins or the read failed. The agent then takes an ordinary `s
 `document.modelContext`. It is read in the isolated world like every other WebMCP check, and is a
 hint only; `webmcp_discover` stays the source of truth.
 
-Contract 2 adds no action, error code, press key or capability.
+### Contract 2 action primitives
+
+Contract 2 also adds four actions, more `scroll`, `wait` and `press` params, four error codes and
+error details. All of them exist only on a connection that settled on contract 2: a contract 1
+connection refuses each with `unsupported_capability` before anything touches the page, and never
+sees the new codes or details. No capability is added; the actions run in Standard mode (page
+script) and in Advanced mode (the debugger adapter, with the same fixed CDP method list).
+
+| Action | Class | Params | Result |
+|---|---|---|---|
+| `select` | interact | `{tab, ref, generation, value? \| label?, return_snapshot?}` (exactly one of `value`, `label`) | `{tab, url, title, value?}` (+ the inline snapshot fields): `value` is the label of the option now selected |
+| `hover` | interact | `{tab, ref, generation}` | `{tab}` |
+| `history` | interact | `{tab, op:"back"\|"forward"\|"reload"}` | `{tab, url, title}` |
+| `extract` | read | `{tab, ref, generation, kind:"text"\|"table"\|"links"\|"attr", attr?, max_chars?}` (`attr` with `kind:"attr"` only; `max_chars` default 20000, max 60000) | `{tab, url, title, generation, kind, text? \| rows? \| links? \| value?, truncated}` |
+
+- **`select`** chooses one option of a native `<select>` or an ARIA listbox/combobox, matching
+  `value` exactly, else `label` exactly, then `label` whatever the case. A missing or disabled option
+  is `element_not_found` and nothing changes. A dropdown that is a sensitive field is
+  `sensitive_field`. An option whose label (or the dropdown's name) reads as a high-risk action asks
+  the person in the side panel first, like `click`; in Advanced mode no key is sent when the
+  keyboard would pass such an option on the way.
+- **`hover`** moves the pointer over the element and presses nothing. A disabled element may be
+  hovered; a covered one is refused.
+- **`history`** goes back, forward or reloads the agent's own tab. A step with nowhere to go is
+  `invalid_params`. The landing page is checked against the grant like any navigation
+  (`origin_not_granted`), and the generation is bumped.
+- **`extract`** reads one element without the rest of the page: its visible text (one line per
+  block), the table it is, sits in or (for a landmark ref) holds as rows of cells (at most 200 rows,
+  50 cells, 300 characters a cell), its visible `http(s)` links resolved (at most 200), or one
+  allowlisted attribute (`href`, `title`, `aria-label`, `alt`, `placeholder`, `role`; an address only
+  when it is `http(s)`, else `null`). Hidden content, scripts and frames inside the element are left
+  out, and every sensitive field reads `[redacted]`, whichever kind is asked. A `table` request where
+  there is no table is `element_not_found`.
+- **`scroll`** takes `{tab, ref?, generation?, direction:"up"|"down"|"left"|"right"|"into_view",
+  amount?}`. With a `ref` it scrolls the nearest scrollable container around that element (or the
+  region a landmark ref names) instead of the window; `into_view` brings the element into view and
+  needs a ref. `ref` and `generation` go together.
+- **`wait`** takes `{tab, until, ...}`: `until: "text" | "text_gone" | "url_contains"` with `text`,
+  `until: "ref_visible" | "ref_gone"` with `ref` and `generation`, or `until: "dom_idle"` (no DOM
+  change for 500 ms). The page watches for it itself; it ends at 10 s with `timeout`. Text the
+  snapshot hides (sensitive values, hidden content) never satisfies `text`, so a wait cannot probe
+  for it. `url_contains` checks the tab's address against the grant on every poll.
+- **`press`** takes `modifiers?: ("Shift"|"Control"|"Alt"|"Meta")[]` and the key `a`. Only these
+  combinations pass: `Shift` with Tab, Enter or an arrow key, and `Control` or `Meta` with `a`
+  (select all, only in an editable field that is not sensitive). `Alt`, two modifiers and every
+  browser shortcut cannot be written and are `invalid_params`.
+
+**Error codes.** On a contract 2 connection four codes refine `element_not_interactable`;
+a contract 1 connection still gets `element_not_interactable` for each:
+
+| Code | Meaning | `details` |
+|---|---|---|
+| `element_obscured` | Something covers the element where the press would land | `obscured_by_role`: `dialog`, `banner`, `menu`, `tooltip` or `overlay` |
+| `element_disabled` | The element is disabled | |
+| `element_not_visible` | The element is not shown | |
+| `human_step_required` | A step only the person can do is in the way | `reason`: `login_required`, `captcha_detected`, `mfa_required` or `payment_form` |
+
+**Error details.** On a contract 2 connection an error may carry
+`details: {obscured_by_role?, reason?, next_step?}`. `next_step` is one of `snapshot` (after
+`stale_ref`, `element_not_found` and `outcome_unknown`), `dismiss_overlay` (`element_obscured`),
+`scroll_into_view` (`element_not_visible`), `wait_and_retry` (`element_disabled`) and `ask_person`
+(`sensitive_field`, `human_step_required`). Every value is a fixed word from these lists, so nothing
+read from the page travels in `details`. A contract 1 connection gets no `details`.
+
+The additions are checked against
+`tests/contract-fixtures/connected-browser-relay-v2/action-primitives.json`, written by hand from
+`nextlevelbuilder/dewee#3764` until the Gateway exports it.
 
 ## Visual contract 1
 
