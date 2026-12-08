@@ -34,8 +34,17 @@ export interface ActivationView<N> {
    * inside the shadow tree, so a press on the host's box can land on it and act through the slot.
    */
   textSlots(node: N): N[];
+  /** Outside the HTML namespace (an SVG `<a>`, say). In a document that is not HTML, every element. */
+  foreign(node: N): boolean;
   /** The form a button or field submits (`form` attribute or the form around it). */
   formOwner(node: N): N | null;
+  /**
+   * For a form-associated HTML element with no `form` attribute that `formOwner` finds no form for:
+   * every HTML form of its tree. The parser ties a control to the form still open when it was
+   * parsed (`<div><form></div><button>`, a `<form>` inside a `<table>`), which neither the
+   * attribute nor the ancestors show, so any of them may be the one it submits.
+   */
+  parserFormOwners(node: N): N[];
   /** The control a `label` activates. */
   labelControl(node: N): N | null;
   /**
@@ -49,8 +58,13 @@ export interface ActivationView<N> {
    * must not hide the one that opens a new tab, so all are checked.
    */
   baseTargets(node: N): string[];
-  /** A frame of this tab carries the name, so a target naming it stays in the (fenced) tab. */
-  hasFrame(name: string): boolean;
+  /**
+   * A frame inside the node's document (at any depth) carries the name, so a target naming it from
+   * there stays in the (fenced) tab. Chrome navigates only a frame the acting document may navigate
+   * and makes a new window otherwise (a sandboxed document may not navigate a sibling), so a name
+   * that only a sibling, parent or cousin frame carries counts as a new window.
+   */
+  hasFrame(node: N, name: string): boolean;
 }
 
 const SAME_CONTEXT = new Set(['_self', '_parent', '_top']);
@@ -72,7 +86,25 @@ export function targetOpensNewContext(target: string | null, hasFrame: (name: st
 
 function isLink<N>(view: ActivationView<N>, node: N): boolean {
   const tag = view.tag(node);
-  return (tag === 'A' && (view.attr(node, 'href') !== null || view.attr(node, 'xlink:href') !== null)) || (tag === 'AREA' && view.attr(node, 'href') !== null);
+  return (tag === 'A' || tag === 'AREA') && view.attr(node, 'href') !== null;
+}
+
+/**
+ * An `<a>` outside the HTML namespace. Chrome takes an SVG link's target from `xlink:show="new"`
+ * and its target and address from SMIL animation (`<set attributeName="target">`), none of which
+ * its attributes show, so it is refused whatever they say. The agent can `open` an address instead.
+ */
+function isForeignLink<N>(view: ActivationView<N>, node: N): boolean {
+  return view.tag(node) === 'A' && view.foreign(node);
+}
+
+/**
+ * The forms a submitter or field may submit. `definite`: its `form` attribute or the form around it;
+ * otherwise the forms the parser may have tied it to (`parserFormOwners`).
+ */
+function formsOf<N>(view: ActivationView<N>, node: N): { forms: N[]; definite: boolean } {
+  const form = view.formOwner(node);
+  return form !== null ? { forms: [form], definite: true } : { forms: view.parserFormOwners(node), definite: false };
 }
 
 /** A button or input that submits its form when activated. */
@@ -89,7 +121,7 @@ function isSubmitter<N>(view: ActivationView<N>, node: N): boolean {
  * `<base target="_blank">` opens a new tab). Any base of the document that opens one counts.
  */
 function opensWith<N>(view: ActivationView<N>, node: N, chosen: string | null): boolean {
-  const frame = (name: string) => view.hasFrame(name);
+  const frame = (name: string) => view.hasFrame(node, name);
   if (chosen !== null && chosen !== '') return targetOpensNewContext(chosen, frame);
   return view.baseTargets(node).some((base) => targetOpensNewContext(base, frame));
 }
@@ -115,6 +147,10 @@ function submissionOpens<N>(view: ActivationView<N>, form: N, submitter: N | nul
 export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified = false, depth = 0): boolean {
   // A host whose text is slotted: the press may land on that text, whose path runs through the slot.
   if (view.textSlots(el).some((slot) => clickOpensNewContext(view, slot, modified, depth))) return true;
+  // Checked over the whole path first: a submitter or label below the link must not hide it.
+  for (let node: N | null = el, steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
+    if (isForeignLink(view, node)) return true;
+  }
   const passed: N[] = [];
   let node: N | null = el;
   for (let steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
@@ -125,8 +161,11 @@ export function clickOpensNewContext<N>(view: ActivationView<N>, el: N, modified
     // with no control leave the walk going, so a link around them is still checked. That refuses a
     // checkbox inside a `target="_blank"` link, which Chrome would not follow: refusing is the safe side.
     if (isSubmitter(view, node)) {
-      const form = view.formOwner(node);
-      if (form !== null) return modified || submissionOpens(view, form, node);
+      const { forms, definite } = formsOf(view, node);
+      if (forms.some((form) => modified || submissionOpens(view, form, node))) return true;
+      // Only a form the submitter surely has consumes the click; one the parser may have tied it to
+      // does not, so a link around the submitter is still checked.
+      if (definite) return false;
     } else if (view.tag(node) === 'LABEL' && depth === 0) {
       // A label on the path of the click it forwarded ignores that click, so it is walked past there.
       const control = view.labelControl(node);
@@ -221,9 +260,23 @@ function deepElements(doc: Document): Element[] {
   return out;
 }
 
-/** The page script's view: live DOM elements of the tab's top document `top` and its frames. */
-export function domActivationView(top: Document): ActivationView<Element> {
-  let names: Set<string> | null = null;
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+
+/**
+ * Chrome reports the form the parser tied an element to in `.form`, but this view still takes
+ * every form of the element's tree as a possible owner when `.form` is null, as the debugger view
+ * (which cannot ask) does: both adapters then refuse the same activations.
+ */
+function parserOwners(el: Element): Element[] {
+  if (el.namespaceURI !== HTML_NS || !FORM_CONTROLS.has(el.tagName.toUpperCase()) || el.hasAttribute('form') || (el as HTMLButtonElement).form) return [];
+  const root = el.getRootNode() as Document | ShadowRoot;
+  if (typeof root.querySelectorAll !== 'function') return [];
+  return Array.from(root.querySelectorAll('form')).filter((form) => form.namespaceURI === HTML_NS);
+}
+
+/** The page script's view: live DOM elements of the tab's documents (a same-origin frame's included). */
+export function domActivationView(): ActivationView<Element> {
+  const names = new Map<Document, Set<string>>();
   const deep = new Map<Document, Element[]>();
   const all = (doc: Document) => {
     let list = deep.get(doc);
@@ -251,12 +304,20 @@ export function domActivationView(top: Document): ActivationView<Element> {
       }
       return [...slots];
     },
+    foreign: (el) => el.namespaceURI !== HTML_NS,
     formOwner: (el) => (FORM_CONTROLS.has(el.tagName.toUpperCase()) ? ((el as HTMLButtonElement).form ?? null) : null),
+    parserFormOwners: parserOwners,
     labelControl: (el) => (el as HTMLLabelElement).control ?? null,
-    formButtons: (form) => all(form.ownerDocument).filter((el) => ['BUTTON', 'INPUT'].includes(el.tagName.toUpperCase()) && (el as HTMLButtonElement).form === form),
+    formButtons: (form) => all(form.ownerDocument).filter((el) => ['BUTTON', 'INPUT'].includes(el.tagName.toUpperCase()) && ((el as HTMLButtonElement).form === form || parserOwners(el).includes(form))),
     // Compared by tag, not a selector, so an SVG-namespaced `<base>` is checked too.
     baseTargets: (el) => all(el.ownerDocument).flatMap((node) => (node.tagName.toUpperCase() === 'BASE' && node.hasAttribute('target') ? [node.getAttribute('target') as string] : [])),
-    hasFrame: (name) => (names ??= frameNames(top, new Set())).has(name),
+    // From the element's own document down: the page script also acts in same-origin frames.
+    hasFrame: (el, name) => {
+      const doc = el.ownerDocument;
+      let known = names.get(doc);
+      if (known === undefined) names.set(doc, (known = frameNames(doc, new Set())));
+      return known.has(name);
+    },
   };
 }
 
@@ -267,10 +328,9 @@ export function domActivationView(top: Document): ActivationView<Element> {
  * a page that reorders its buttons) gets past it.
  */
 export function submitOpensNewContext<N>(view: ActivationView<N>, field: N, modified = false): boolean {
-  const form = view.formOwner(field);
-  if (form === null) return false;
-  if (modified) return true;
-  return submissionOpens(view, form, null) || view.formButtons(form).some((node) => isSubmitter(view, node) && submissionOpens(view, form, node));
+  return formsOf(view, field).forms.some(
+    (form) => modified || submissionOpens(view, form, null) || view.formButtons(form).some((node) => isSubmitter(view, node) && submissionOpens(view, form, node)),
+  );
 }
 
 /**

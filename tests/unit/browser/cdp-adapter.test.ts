@@ -2125,6 +2125,27 @@ describe('CdpAdapter: activations that would open a new tab or window', () => {
     await expect(t.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'kept', submit: false })).resolves.toMatchObject({ ok: true, op: 'type' });
   });
 
+  it('refuses a field or button the parser may have tied to a form it is not inside (`<div><form></div><button>`)', async () => {
+    /** An empty form before the field (5) and the Next button (7), as the DOM shows `<div><form ...></div>` followed by them. */
+    const formBefore = (t: ReturnType<typeof setup>, attrs: string[]) => rewrite(t, (children) => [el(40, 'DIV', [], { children: [el(43, 'FORM', attrs)] }), ...children]);
+    const click = setup();
+    formBefore(click, ['action', `${ADS}/collect`, 'target', '_blank']);
+    await snapshot(click);
+    await expect(click.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    await expect(click.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'secret-typed', submit: true })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(click.inputs()).toEqual([]);
+    const enter = setup({ focus: 5 });
+    formBefore(enter, ['target', '_blank']);
+    await expect(enter.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(enter.inputs()).toEqual([]);
+    // A form that stays in the tab: typed and submitted, but whether the form went is left to the executor.
+    const calm = setup();
+    formBefore(calm, ['action', '/search']);
+    await snapshot(calm);
+    const typed = await calm.adapter.run(1, { op: 'type', origins, generation: 1, ref: 'e1', text: 'me@example.test', submit: true });
+    expect(typed).toEqual({ ok: true, op: 'type', value: 'me@example.test' });
+  });
+
   it('refuses Enter on a focused field or button whose form opens a new tab, and Shift+Enter on any link', async () => {
     const field = setup({ focus: 5 });
     inForm(field, ['target', '_blank']);

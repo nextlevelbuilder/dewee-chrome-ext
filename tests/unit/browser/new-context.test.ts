@@ -5,7 +5,7 @@ import { pageRun, type PageRequest } from '@/browser/snapshot';
 
 const STATE_KEY = '__deweeBrowserControl';
 const origins = () => [location.origin];
-const view = () => domActivationView(document);
+const view = () => domActivationView();
 const byId = (id: string) => document.getElementById(id) as Element;
 
 beforeEach(() => {
@@ -275,7 +275,8 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     expect(opens('own')).toBe(false);
     expect(opens('g-submit')).toBe(false);
     expect(opens('g-blank')).toBe(true);
-    expect(opens('orphan')).toBe(false);
+    // A button in no form may still be tied to one by the parser: a form of its tree aimed at a new tab refuses it.
+    expect(opens('orphan')).toBe(true);
     document.head.innerHTML = '<base target="_blank">';
     expect(opens('g-submit')).toBe(true);
   });
@@ -367,7 +368,8 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     expect(submits('b')).toBe(true);
     expect(submits('c')).toBe(false);
     expect(submits('c', true)).toBe(true);
-    expect(submits('d')).toBe(false);
+    // In no form, but the parser may have tied it to the first form, which opens a new tab.
+    expect(submits('d')).toBe(true);
   });
 
   it('checks every submitter of the form, not only the default one', () => {
@@ -458,6 +460,57 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
       chromeGlobal.dom = previous;
       closedRoots.clear();
     }
+  });
+
+  it('refuses any click through an SVG <a>, whatever its target and href attributes say', () => {
+    // xlink:show="new" opens a new window with no target; SMIL can set the target and the address.
+    document.body.innerHTML = `
+      <svg><a href="https://outside.example/1" xlink:show="new"><rect id="show" width="10" height="10"></rect></a></svg>
+      <svg><a href="https://outside.example/2" target="_self"><set attributeName="target" to="_blank" begin="0s"></set><rect id="smil-target" width="10" height="10"></rect></a></svg>
+      <svg><a target="_blank"><set attributeName="href" to="https://outside.example/3"></set><rect id="smil-href" width="10" height="10"></rect></a></svg>
+      <svg><a href="https://outside.example/4" xlink:show="new"><foreignObject width="10" height="10"><div id="html-inside">go</div></foreignObject></a></svg>
+      <svg><a href="https://outside.example/5" xlink:show="new"><foreignObject width="10" height="10"><form><button id="submitter">Go</button></form></foreignObject></a></svg>
+      <svg><rect id="plain-shape" width="10" height="10"></rect></svg>`;
+    for (const id of ['show', 'smil-target', 'smil-href', 'html-inside', 'submitter']) {
+      expect(opens(id), id).toBe(true);
+      expect(decide.enter(byId(id), false), `Enter ${id}`).toBe(true);
+    }
+    expect(opens('plain-shape')).toBe(false);
+  });
+
+  it('takes every form of the tree as a possible owner of a control the parser may have tied to one', () => {
+    // `</div>` closes the form but the parser still ties the button and field after it to that form.
+    document.body.innerHTML = '<div><form action="https://outside.example/4" target="_blank"></div><button id="after">Go</button><input id="field">';
+    expect(opens('after')).toBe(true);
+    expect(submits('field')).toBe(true);
+    expect(decide.enter(byId('field'), false)).toBe(true);
+    // In a table the parser inserts the form and pops it at once: the cell's button is not inside it.
+    document.body.innerHTML = '<table><form action="https://outside.example/4b" target="_blank"><tr><td><input id="cell" type="submit" value="Go"></td></tr></form></table>';
+    expect(byId('cell').closest('form')).toBeNull();
+    expect(opens('cell')).toBe(true);
+    // Forms that stay in the tab: nothing is refused, and a possible owner does not consume the click.
+    document.body.innerHTML = `
+      <div><form action="/search"></form></div><button id="after">Go</button><input id="field">
+      <a href="https://outside.example/c" target="_blank"><button id="in-link">Go</button></a>`;
+    expect(opens('after')).toBe(false);
+    expect(submits('field')).toBe(false);
+    expect(opens('in-link')).toBe(true);
+    // A button with a form attribute naming no form is in no form: the parser does not tie it.
+    document.body.innerHTML = '<form target="_blank"></form><button id="named" form="missing">Go</button>';
+    expect(opens('named')).toBe(false);
+  });
+
+  it('counts a target as a frame of the tab only when the frame is inside the acting document', () => {
+    document.body.innerHTML = '<iframe id="x" name="x"></iframe><iframe id="inner" name="inner"></iframe><a id="top-link" href="/x" target="x">Top</a>';
+    (byId('x') as HTMLIFrameElement).contentWindow!.name = 'x';
+    const inner = (byId('inner') as HTMLIFrameElement).contentDocument as Document;
+    inner.body.innerHTML = '<a id="sibling" href="https://outside.example/5" target="x">Go</a><form target="x"><button id="sibling-form">Go</button></form><iframe id="child" name="child"></iframe><a id="down" href="/y" target="child">Down</a>';
+    (inner.getElementById('child') as HTMLIFrameElement).contentWindow!.name = 'child';
+    expect(opens('top-link')).toBe(false);
+    // A sandboxed frame may not navigate its sibling: Chrome opens a window named x instead.
+    expect(clickOf(inner.getElementById('sibling') as Element)).toBe(true);
+    expect(clickOf(inner.getElementById('sibling-form') as Element)).toBe(true);
+    expect(clickOf(inner.getElementById('down') as Element)).toBe(false);
   });
 });
 
@@ -579,7 +632,8 @@ describe('the debugger view decides the same from the DOM index', () => {
     expect(clicks(wrapper)).toBe(true);
     expect(clicks(innerSpan)).toBe(false);
     expect(submitOpensNewContext(v, field.backendNodeId)).toBe(true);
-    expect(submitOpensNewContext(v, lone.backendNodeId)).toBe(false);
+    // In no form by its ancestors, so possibly the parser's: the document's _blank form counts.
+    expect(submitOpensNewContext(v, lone.backendNodeId)).toBe(true);
   });
 
   it('follows the slot Chrome reports from either side, before any match by name', () => {

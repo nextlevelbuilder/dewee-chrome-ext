@@ -877,7 +877,7 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
 
   /** A click on the element would open a new tab or window, which the navigation fence cannot hold (new-context.ts). */
   function opensNewContext(el: Element): boolean {
-    return clickOpensNewContext(domActivationView(document), el);
+    return clickOpensNewContext(domActivationView(), el);
   }
 
   /** Presses the element where a pointer at its centre lands on it. Marks `acted` before the first event. */
@@ -1071,7 +1071,7 @@ export function pageRun(request: PageRequest | RecordRequest, byPerson: (event: 
         if (isSensitive(el)) return { ok: false, code: 'sensitive_field' };
         if (!isEditable(el)) return { ok: false, code: 'element_not_interactable' };
         // A submit that would open a new tab or window is refused before anything is typed.
-        if (request.submit && submitOpensNewContext(domActivationView(document), el)) return { ok: false, code: 'origin_not_granted' };
+        if (request.submit && submitOpensNewContext(domActivationView(), el)) return { ok: false, code: 'origin_not_granted' };
         const reach = reachable(el);
         if (!reach.ok) return reach;
         (el as HTMLElement).focus({ preventScroll: true });

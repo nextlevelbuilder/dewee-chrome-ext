@@ -5,9 +5,9 @@
  * form in the frame's document, shadow trees included, is offered to the decision.
  *
  * Frames are known here by their `name` attribute only (nothing is evaluated in the page), so a
- * target names a frame of this tab when an `<iframe>`/`<frame>` of a document the index holds
- * carries it. A target naming anything else, an out-of-process frame included, counts as a new
- * window and is refused.
+ * target names a frame of this tab when an `<iframe>`/`<frame>` of the acting document, or of a
+ * document below it that the index holds, carries it. A target naming anything else (a sibling or
+ * parent frame, an out-of-process frame) counts as a new window and is refused.
  */
 import type { ActivationView } from '../../new-context';
 import type { DomInfo } from './cdp-outline';
@@ -76,6 +76,32 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
     }
     return null;
   };
+  /** See `ActivationView.parserFormOwners`: the HTML forms of the element's own tree. */
+  const parserOwners = (node: number): number[] => {
+    const here = info(node);
+    if (!here || here.foreign || !FORM_CONTROLS.has(here.tag) || here.attrs.has('form') || within(node, (up) => up.tag === 'FORM') !== null) return [];
+    const root = rootOf(node);
+    const forms: number[] = [];
+    for (const [backend, candidate] of index) {
+      if (candidate.tag === 'FORM' && !candidate.foreign && candidate.frame === here.frame && rootOf(backend) === root) forms.push(backend);
+    }
+    return forms;
+  };
+  /** The frame of the node's document and every frame below it whose document the index holds. */
+  const framesFrom = (node: number): Set<string> => {
+    const start = info(node)?.frame;
+    const frames = new Set<string>(start === undefined ? [] : [start]);
+    for (let grew = frames.size > 0; grew; ) {
+      grew = false;
+      for (const candidate of index.values()) {
+        if (candidate.childFrame !== undefined && frames.has(candidate.frame) && !frames.has(candidate.childFrame)) {
+          frames.add(candidate.childFrame);
+          grew = true;
+        }
+      }
+    }
+    return frames;
+  };
   const view: ActivationView<number> = {
     tag: (node) => info(node)?.tag ?? '',
     attr: (node, name) => info(node)?.attrs.get(name) ?? null,
@@ -108,6 +134,9 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
       }
       return within(node, (up) => up.tag === 'FORM');
     },
+    // Chrome gives non-HTML elements (and every element of a non-HTML document) lower-case names.
+    foreign: (node) => info(node)?.foreign === true,
+    parserFormOwners: parserOwners,
     labelControl: (node) => {
       const here = info(node);
       if (!here) return null;
@@ -123,7 +152,7 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
     },
     formButtons: (form) => {
       const frame = info(form)?.frame;
-      return [...index.keys()].filter((backend) => info(backend)?.frame === frame && ['BUTTON', 'INPUT'].includes(info(backend)?.tag ?? '') && view.formOwner(backend) === form);
+      return [...index.keys()].filter((backend) => info(backend)?.frame === frame && ['BUTTON', 'INPUT'].includes(info(backend)?.tag ?? '') && (view.formOwner(backend) === form || parserOwners(backend).includes(form)));
     },
     // Every `<base target>` of the node's document: shadow trees and SVG-namespaced ones included.
     baseTargets: (node) => {
@@ -136,8 +165,12 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
       }
       return targets;
     },
-    // Only an element that holds a frame (an SVG-namespaced `iframe`, say, holds none).
-    hasFrame: (name) => [...index.values()].some((node) => (node.tag === 'IFRAME' || node.tag === 'FRAME') && node.childFrame !== undefined && node.attrs.get('name') === name),
+    // Only an element that holds a frame (an SVG-namespaced `iframe`, say, holds none), in the
+    // acting node's document or below it: a sibling frame a sandboxed document names is a new window.
+    hasFrame: (node, name) => {
+      const frames = framesFrom(node);
+      return [...index.values()].some((owner) => (owner.tag === 'IFRAME' || owner.tag === 'FRAME') && owner.childFrame !== undefined && frames.has(owner.frame) && owner.attrs.get('name') === name);
+    },
   };
   return view;
 }

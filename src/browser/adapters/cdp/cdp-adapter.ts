@@ -654,9 +654,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     return clickOpensNewContext(indexActivationView(await this.document(tabId, frames.main)), backend);
   }
 
-  /** The element sits in a form (inside a `<form>`, or tied to one by its `form` attribute). */
+  /**
+   * The element sits in a form (inside a `<form>`, tied to one by its `form` attribute, or maybe
+   * tied to one by the parser, which only the page could tell).
+   */
   private inForm(index: Map<number, DomInfo>, backend: number): boolean {
     if (index.get(backend)?.attrs.has('form')) return true;
+    if (indexActivationView(index).parserFormOwners(backend).length > 0) return true;
     for (let node = index.get(backend)?.parent, depth = 0; node !== undefined && depth < 512; node = index.get(node)?.parent, depth += 1) {
       if (index.get(node)?.tag === 'FORM') return true;
     }
