@@ -334,6 +334,7 @@ export function Settings() {
             <PrefToggle pref="workflowRecorder" label={t('settings.workflowRecorder')} hint={t('settings.workflowRecorder.hint')} settings={settings} update={update} />
             <PrefToggle pref="connectedBrowser" label={t('settings.connectedBrowser')} hint={t('settings.connectedBrowser.hint')} settings={settings} update={update} />
             {settings?.prefs.connectedBrowser ? <BrowserIndicator settings={settings} update={update} /> : null}
+            {settings?.prefs.connectedBrowser ? <PrefToggle pref="adaptiveBrowser" label={t('settings.adaptiveBrowser')} hint={t('settings.adaptiveBrowser.hint')} settings={settings} update={update} /> : null}
           </div>
           <p className="privacy muted small">
             <IconLock size={13} />

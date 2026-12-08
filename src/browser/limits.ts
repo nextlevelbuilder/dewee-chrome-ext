@@ -21,3 +21,14 @@ export const EXTRACT_HREF_MAX = 2048;
 export const NEEDLE_MAX = 500;
 /** `wait` until `dom_idle`: the page counts as settled after this long without a DOM change. */
 export const DOM_IDLE_MS = 500;
+
+/** Structured observation: elements returned when the command names no limit, and the most it may ask for. */
+export const OBSERVE_DEFAULT_ELEMENTS = 150;
+export const OBSERVE_MAX_ELEMENTS = 300;
+/** The longest accessible name, value and group (nearest heading) of one observed element. */
+export const OBSERVE_NAME_MAX = 160;
+export const OBSERVE_VALUE_MAX = 200;
+export const OBSERVE_GROUP_MAX = 80;
+/** Frames observed besides the top document, and how deep they may nest. */
+export const OBSERVE_MAX_FRAMES = 8;
+export const OBSERVE_MAX_FRAME_DEPTH = 4;

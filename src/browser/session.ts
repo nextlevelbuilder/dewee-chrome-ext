@@ -165,6 +165,10 @@ export class BrowserSession {
       visual: () => s.relay.visualContract,
       captures: s.captures,
       recipes: () => s.relay.recipeContract,
+      // Both must hold when the command runs: the Gateway agreed at attach, and the person still has them on.
+      observation: () => s.relay.observationContract && s.adaptive,
+      batch: () => s.relay.batchContract && s.adaptive,
+      engineFor: (tabId, generation) => s.router.engineFor(tabId, generation),
       indicator: s.panel.indicator,
       onActivity: (activity, running) => s.panel.onActivity(activity, running),
       onTabsChanged: () => s.persistTabs(),
@@ -179,6 +183,7 @@ export class BrowserSession {
       relayContract: () => s.relay.relayContract,
       // Both must hold when the command arrives: the Gateway agreed at attach, and the person still has checks on.
       qgp: () => (s.relay.qgpContract && s.qgp.activation === 'on' ? s.qgp : null),
+      extensions: () => ({ observation: s.relay.observationContract && s.adaptive, batch: s.relay.batchContract && s.adaptive }),
       now: s.now,
     });
   }
@@ -204,6 +209,7 @@ export class BrowserSession {
     const selected = selection?.workspaceId;
     s.qgpLevels = { connection: selection?.qgp, workspace: selected === undefined ? undefined : selection?.workspaces[selected]?.qgp };
     s.qgpWorkspace = selected !== undefined;
+    s.adaptive = settings.prefs.adaptiveBrowser;
     s.qgp = profile ? resolveQgpPolicy(s.qgpLevels, s.router.advancedAvailable && s.cdp.prefs.enabled) : QGP_OFF;
     let user: string | null = null;
     let unidentified = false;
@@ -232,7 +238,7 @@ export class BrowserSession {
       void s.grants.refresh();
     }
     // The setting changed under a live connection: attach again, so what was negotiated matches it.
-    s.relay.qgpPolicyChanged();
+    s.relay.offerChanged();
     s.panel.broadcast();
   }
 

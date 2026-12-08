@@ -6,7 +6,7 @@
 import type { Activity, IndicatorHooks } from '../executor';
 import { BROWSER_PORT, HANDOFF_REASONS, type HandoffReason, type PanelState } from '../panel-state';
 import { grantExpired } from '../policy';
-import { ACTION_CLASS, type BrowserCommand, type BrowserErrorCode } from '../protocol';
+import { commandClass, type BrowserCommand, type BrowserErrorCode } from '../protocol';
 import type { QgpReport } from '../qgp/contract';
 import { resolveQgpPolicy } from '../qgp/policy';
 import { prefersVietnamese, TabMarker, type ActionApi } from '../tab-marker';
@@ -79,7 +79,7 @@ export class PanelProjector {
       const reason = outcome.ok ? undefined : HANDOFF_REASONS.find((code) => code === (outcome.code as string));
       if (reason) this.handoffs.set(handle, { id: command.command_id, agentName: activity.agentName, domain: activity.domain, reason });
       // The agent acted in the tab again: the step is behind it.
-      else if (outcome.ok && ACTION_CLASS[command.action] === 'interact') this.handoffs.delete(handle);
+      else if (outcome.ok && commandClass(command) === 'interact') this.handoffs.delete(handle);
     }
     this.timeline = [
       {

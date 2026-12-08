@@ -10,6 +10,7 @@ import { HINT_MAX } from '@/browser/outline/hints';
 import { DELTA_MAX_SHARE } from '@/browser/outline/render';
 import {
   ACTIONS,
+  EXTENSION_ACTIONS,
   actionParamsSchemas,
   actionResultSchemas,
   ERROR_CODES_V1,
@@ -67,8 +68,11 @@ const keysOf = (schema: unknown): string[] => {
 };
 const V2_PARAMS = ['mode', 'scope', 'viewport_only', 'return_snapshot'];
 const V2_RESULTS = ['mode', 'delta_fallback', 'generation', 'snapshot_text', 'snapshot_mode', 'webmcp_available'];
-/** The actions of the relay contract itself; `resolve_visual` belongs to the visual contract (see visual.contract.test.ts). */
-const RELAY_ACTIONS = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action));
+/**
+ * The actions of the relay contract itself; `resolve_visual` belongs to the visual contract (see visual.contract.test.ts),
+ * `observe` and `batch` to the relay extensions (relay-extensions.contract.test.ts).
+ */
+const RELAY_ACTIONS = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !EXTENSION_ACTIONS.includes(action));
 /** Results that carried a generation in contract 1 already. */
 const V1_GENERATION: Action[] = ['snapshot', 'webmcp_discover'];
 
@@ -101,7 +105,7 @@ describe('Connected Browser Relay contract 2', () => {
   });
 
   it('adds exactly the listed parameters, to exactly the listed actions', () => {
-    for (const action of ACTIONS.filter((name) => !RECIPE_ACTIONS.includes(name))) {
+    for (const action of ACTIONS.filter((name) => !RECIPE_ACTIONS.includes(name) && !EXTENSION_ACTIONS.includes(name))) {
       const added = keysOf(actionParamsSchemas[action]).filter((key) => V2_PARAMS.includes(key));
       expect({ action, added: added.sort() }).toEqual({ action, added: [...(contract.params[action] ?? [])].sort() });
     }

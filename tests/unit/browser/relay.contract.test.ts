@@ -11,6 +11,7 @@ import { MAX_SCREENSHOT_BYTES } from '@/browser/adapters/page-driver';
 import {
   ACTION_CLASS,
   ACTIONS,
+  EXTENSION_ACTIONS,
   CAPABILITIES,
   ERROR_CODES_V1,
   GRANT_MAX_AGENTS,
@@ -52,7 +53,8 @@ describe('Connected Browser Relay contract (Dewee Gateway)', () => {
     // `resolve_visual` exists only under the visual contract (see visual.contract.test.ts): a contract 1 Gateway never sends it.
     // `recipe_run` belongs to the recipe contract, negotiated in its own field (recipes.contract.test.ts).
     // The contract 2 primitives are in their own fixture (relay-v2-primitives.contract.test.ts).
-    const actions = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !(action in recipes.actions) && !(RELAY_V2_ACTIONS as readonly string[]).includes(action));
+    // Observations and batches are relay extensions negotiated in their own fields (relay-extensions.contract.test.ts).
+    const actions = ACTIONS.filter((action) => !EXTENSION_ACTIONS.includes(action) && !VISUAL_ACTIONS.includes(action) && !(action in recipes.actions) && !(RELAY_V2_ACTIONS as readonly string[]).includes(action));
     expect(sorted(actions)).toEqual(sorted(Object.keys(contract.actions)));
     for (const action of actions) expect({ action, class: ACTION_CLASS[action] }).toEqual({ action, class: contract.actions[action]?.class });
   });

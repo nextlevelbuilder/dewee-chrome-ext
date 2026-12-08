@@ -88,6 +88,28 @@ the workflow also asks for `changed`. A page that fakes state as well as text (d
 without saving) passes a state check; only an application receipt (`receipt`, WebMCP) is evidence
 the application itself gives. The benchmark covers one fixture page.
 
+## Structured observation and micro-batches
+
+Off by default; the person turns them on in Settings, and they exist on a connection only when the
+server accepted them at attach together with relay contract 2
+([structured-observation-and-batching.md](structured-observation-and-batching.md)). Otherwise
+`observe` and `batch` are refused with `unsupported_capability` before the command is acknowledged.
+
+| Threat | Control |
+|---|---|
+| An observation leaks what the text snapshot hides | It is collected from the same walk as the outline, by the same code, on both engines: a sensitive field has no value (the result schema refuses one that has), hidden elements, hidden inputs and cross-origin frames are not listed, and a field the debugger's DOM read does not know counts as sensitive. The extension's own indicator is never listed. Names, values, element and frame counts are capped. Nothing of it is stored or logged. |
+| A forged, stale or unseen reference is acted on | An observation hands out the snapshot's own refs for the tab's current generation and engine, and only the refs it lists are bound. Actions still take only `ref` + `generation`; there is no selector, coordinate, node id or script on the wire. |
+| The state hash is used to skip a check | The extension computes and reports it and never reads it back. Every action checks the live grant, origin, generation and element. |
+| A batch does what its steps could not do one by one | A step is one of `snapshot`, `observe`, `scroll`, `wait`, `click`, `type`, `press` on the batch's one tab, validated against that action's own schema (contract 2 parameters only on a contract 2 connection) before anything runs. Opening, navigating, closing, screenshots, page tools and nested batches are not steps. A batch that sends input needs `browser.control`. A test runs every refusal of a single command as a batch step and requires the same code with no input sent. |
+| A batch outruns Pause, Stop, revoke, expiry, a redirect or the person | Before every step: control state, grant, agent, capability, shared-tab origin, tab ownership, the tab's current URL and Chrome site access, and whether the person is using the tab. The navigation fence and the tab lease are held for the whole batch. The first failure ends the batch; nothing after it runs and nothing is retried. Pause, Stop, a revoke, a closed tab and the deadline end the command itself, with `outcome_unknown` if an earlier step had sent input. |
+| An ordinary step earns approval for a risky one | A risky click, a submit and Enter ask the person at their own step, every time, and are denied without an open side panel. |
+| A side effect is repeated after a reconnect, timeout or worker restart | A batch is one command id: acknowledged once, run at most once, never resumed halfway. Its report says which steps ran and whether the last one may have changed the page (`effect_unknown`). |
+| A batch keeps the debugger attached | One debugger session per command, as before: released when the batch ends, is cancelled or loses its grant. |
+
+Residual: batching lets an allowed agent act faster inside its grant, so a mistaken plan does more
+before the person notices; the step, page-read and size limits bound it, and Pause/Stop take effect
+before the next step. The wire shapes are a proposal the Gateway has not implemented or reviewed yet.
+
 ## Residual risks
 
 - The navigation fence covers documents in the agent's own tab. It does not cover: a new tab or window a page opens from that tab (`target="_blank"`, `window.open`), whose first request still goes out although the agent can never read it (#76); the requests a granted page makes itself (images, `fetch`, beacons, WebSockets); and navigations a page starts on its own while no agent may act (a shared tab between commands, any tab while paused). After a worker restart the rules are rebuilt on attach, before any command is admitted. See [ADR-004](adr/adr-004-block-off-grant-navigation.md#6-what-this-does-not-cover).

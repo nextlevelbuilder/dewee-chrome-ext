@@ -4,7 +4,7 @@
  * here, the local Pause/Stop state, the tab's real current URL, tab ownership and Chrome's own
  * host permission for the origin. Any failed check refuses the command; nothing is relaxed.
  */
-import { ACTION_CLASS, type BrowserCommand, type BrowserErrorCode, type Grant } from './protocol';
+import { commandClass, type BrowserCommand, type BrowserErrorCode, type Grant } from './protocol';
 import type { OwnedTab, TabRegistry } from './tabs';
 
 export type ControlState = 'active' | 'paused' | 'stopped';
@@ -75,7 +75,7 @@ export class LocalGuard {
     if (grant.revoked_at) return refuse('grant_revoked', 'The grant was revoked');
     if (grantExpired(grant, this.deps.now())) return refuse('grant_expired', 'The grant expired');
     if (!grant.agent_ids.includes(command.agent_id)) return refuse('no_grant', 'This agent is not in the grant');
-    const needs = ACTION_CLASS[command.action] === 'read' ? 'browser.read' : 'browser.control';
+    const needs = commandClass(command) === 'read' ? 'browser.read' : 'browser.control';
     if (!grant.capabilities.includes(needs)) return refuse('capability_not_granted', `The grant does not allow ${needs}`);
     if ((command.action === 'screenshot' || command.action === 'resolve_visual') && !screenshots) return refuse('unsupported_capability', 'Screenshots need the advanced build with the debugger turned on');
     return this.checkSharedTab(command, grant);

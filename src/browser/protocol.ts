@@ -9,7 +9,21 @@
  */
 import { z } from 'zod';
 import { COMBO_KEYS, isAllowedKeyPress, PRESS_KEYS, PRESS_MODIFIERS, type PressKey } from './keys';
-import { EXTRACT_CELL_MAX, EXTRACT_HREF_MAX, EXTRACT_MAX_CHARS, EXTRACT_MAX_COLS, EXTRACT_MAX_LINKS, EXTRACT_MAX_ROWS, NEEDLE_MAX, TYPED_VALUE_MAX } from './limits';
+import {
+  EXTRACT_CELL_MAX,
+  EXTRACT_HREF_MAX,
+  EXTRACT_MAX_CHARS,
+  EXTRACT_MAX_COLS,
+  EXTRACT_MAX_LINKS,
+  EXTRACT_MAX_ROWS,
+  NEEDLE_MAX,
+  OBSERVE_GROUP_MAX,
+  OBSERVE_MAX_ELEMENTS,
+  OBSERVE_MAX_FRAMES,
+  OBSERVE_NAME_MAX,
+  OBSERVE_VALUE_MAX,
+  TYPED_VALUE_MAX,
+} from './limits';
 
 export { PRESS_KEYS, PRESS_MODIFIERS, TYPED_VALUE_MAX };
 export type { PressKey };
@@ -99,7 +113,16 @@ export const ACTIONS = [
   'hover',
   'history',
   'extract',
+  /** Proposed (`observation_contract: 2`): the page as typed elements. */
+  'observe',
+  /** Proposed (`batch_contract: 1`): a few allowlisted steps on one tab, in one command. */
+  'batch',
 ] as const;
+/**
+ * Actions of the relay extensions this extension proposes (structured observations, micro-batches),
+ * each negotiated in its own attach field and only while the person has them turned on.
+ */
+export const EXTENSION_ACTIONS: readonly (typeof ACTIONS)[number][] = ['observe', 'batch'];
 /** Actions that exist only once attach negotiated the visual contract; a contract 1 Gateway never sends them. */
 export const VISUAL_ACTIONS: readonly (typeof ACTIONS)[number][] = ['resolve_visual'];
 /** Actions that exist only once attach negotiated relay contract 2. */
@@ -130,6 +153,9 @@ export const ACTION_CLASS: Record<BrowserAction, ActionClass> = {
   hover: 'interact',
   history: 'interact',
   extract: 'read',
+  observe: 'read',
+  // The most a batch can need: one whose steps only read is `read` (see `commandClass`).
+  batch: 'interact',
 };
 
 export const HISTORY_OPS = ['back', 'forward', 'reload'] as const;
@@ -199,6 +225,29 @@ export const RECIPE_PARAM_PATTERN = /^[a-z][a-z0-9_]{0,39}$/;
 export const RECIPE_SHORTCUT_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const DRIFT_REASONS = ['not_found', 'ambiguous'] as const;
 export const MAX_DRIFT_CANDIDATES = 15;
+
+/**
+ * The relay extensions this extension proposes for dewee#3764 / dewee#1672
+ * (docs/structured-observation-and-batching.md). A Gateway that does not know a field never gets
+ * an `observe` or a `batch` run.
+ */
+export const OBSERVATION_CONTRACT = 2;
+export const BATCH_CONTRACT = 1;
+export const OBSERVATION_SCHEMA = 'structured_observation_v2';
+/**
+ * Actions a batch may carry: reads of the tab and input to it. Each step runs exactly as the action
+ * does alone (same checks, same confirmation). Never in a batch: anything that opens, leaves or
+ * closes a page or a tab, screenshots, WebMCP, recipes and `batch` itself.
+ */
+export const BATCH_ACTIONS = ['snapshot', 'observe', 'scroll', 'wait', 'click', 'type', 'press'] as const;
+export type BatchAction = (typeof BATCH_ACTIONS)[number];
+export const BATCH_MAX_STEPS = 8;
+/** Steps of one batch that read the page (`snapshot`, `observe`): their results are the large ones. */
+export const BATCH_MAX_PAGE_READS = 2;
+/** The serialized `steps` of a batch command, in bytes. */
+export const BATCH_MAX_PARAMS_BYTES = 64 * 1024;
+/** The serialized receipts of a batch result, in bytes; a step whose result would pass it fails the batch there. */
+export const BATCH_MAX_RESULT_BYTES = 384 * 1024;
 
 export const SNAPSHOT_DEFAULT_CHARS = 20_000;
 export const SNAPSHOT_MAX_CHARS = 60_000;
@@ -276,7 +325,7 @@ export const recipeStepSchema = z.discriminatedUnion('action', [
 ]);
 export type RecipeStep = z.infer<typeof recipeStepSchema>;
 
-export const actionParamsSchemas = {
+const singleParamsSchemas = {
   // Under a shared-tab grant the Gateway names the shared tab here; the guard checks it equals grant_tab.
   tabs: z.object({ tab: tab.optional() }).strict(),
   open: z.object({ url, return_snapshot: returnSnapshot }).strict(),
@@ -368,9 +417,45 @@ export const actionParamsSchemas = {
     })
     .strict()
     .refine((params) => (params.kind === 'attr') === (params.attr !== undefined), 'attr goes with kind "attr" only'),
-} satisfies Record<BrowserAction, z.ZodType>;
+  observe: z.object({ tab, max_elements: z.number().int().min(1).max(OBSERVE_MAX_ELEMENTS).optional() }).strict(),
+} satisfies Record<Exclude<BrowserAction, 'batch'>, z.ZodType>;
+
+export const utf8Bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+const stepId = z.string().regex(/^[A-Za-z0-9_-]{1,32}$/);
+/** One step of a batch: the params of its own action, which are checked in full before anything runs. */
+export type BatchStep = { [A in BatchAction]: { id: string; action: A; params: z.infer<(typeof singleParamsSchemas)[A]> } }[BatchAction];
+
+/**
+ * A batch is about one tab. Each step must be a valid command of its action on that tab, and may
+ * not ask for an inline snapshot (that would be a page read the read limit does not count).
+ */
+const batchParamsSchema = z
+  .object({ tab, steps: z.array(z.object({ id: stepId, action: z.enum(BATCH_ACTIONS), params: z.record(z.string(), z.unknown()) }).strict()).min(1).max(BATCH_MAX_STEPS) })
+  .strict()
+  .superRefine((params, ctx) => {
+    const fail = (message: string) => ctx.addIssue({ code: 'custom', message });
+    if (utf8Bytes(params.steps) > BATCH_MAX_PARAMS_BYTES) fail('the steps exceed the batch size limit');
+    if (new Set(params.steps.map((step) => step.id)).size !== params.steps.length) fail('step ids must be unique');
+    if (params.steps.filter((step) => step.action === 'snapshot' || step.action === 'observe').length > BATCH_MAX_PAGE_READS) fail('too many page reads in one batch');
+    for (const step of params.steps) {
+      const parsed = singleParamsSchemas[step.action].safeParse(step.params);
+      if (!parsed.success || (parsed.data as { tab: string }).tab !== params.tab || 'return_snapshot' in step.params) fail(`step ${step.id} is not a valid ${step.action} on the batch tab`);
+    }
+  })
+  .transform((params) => ({
+    tab: params.tab,
+    steps: params.steps.map((step) => ({ id: step.id, action: step.action, params: singleParamsSchemas[step.action].parse(step.params) }) as BatchStep),
+  }));
+
+export const actionParamsSchemas = { ...singleParamsSchemas, batch: batchParamsSchema } satisfies Record<BrowserAction, z.ZodType>;
 
 export type ActionParams = { [A in BrowserAction]: z.infer<(typeof actionParamsSchemas)[A]> };
+
+/** `interact` when the command, or any step of a batch, sends input: the grant must then allow control. */
+export function commandClass(command: { action: BrowserAction; params: unknown }): ActionClass {
+  if (command.action === 'batch') return (command.params as ActionParams['batch']).steps.some((step) => ACTION_CLASS[step.action] === 'interact') ? 'interact' : 'read';
+  return ACTION_CLASS[command.action];
+}
 
 /** The `browser.command` event payload; `params` is checked per action in a second step. */
 export const commandEnvelopeSchema = z
@@ -431,7 +516,7 @@ export function parseCommand(payload: unknown): ParsedCommand {
   if (!envelope.success) return { ok: false, commandId: commandId.success ? commandId.data.command_id : undefined, code: 'invalid_params' };
   const { action, params } = envelope.data;
   const parsedParams = actionParamsSchemas[action].safeParse(params);
-  if (!parsedParams.success || envelope.data.class !== ACTION_CLASS[action]) return { ok: false, commandId: envelope.data.command_id, code: 'invalid_params' };
+  if (!parsedParams.success || envelope.data.class !== commandClass({ action, params: parsedParams.data })) return { ok: false, commandId: envelope.data.command_id, code: 'invalid_params' };
   return { ok: true, command: { ...envelope.data, action, params: parsedParams.data } as BrowserCommand };
 }
 
@@ -513,6 +598,10 @@ export const methodParamsSchemas = {
       recipe_contract: z.literal(RECIPE_CONTRACT).optional(),
       // Postcondition checks (qgp/contract.ts). Sent only while the person has them turned on.
       qgp_contract: z.literal(1).optional(),
+      // The proposed relay extensions (docs/structured-observation-and-batching.md): sent only while
+      // the person has them turned on. Each is dropped by itself when a Gateway does not know it.
+      observation_contract: z.literal(OBSERVATION_CONTRACT).optional(),
+      batch_contract: z.literal(BATCH_CONTRACT).optional(),
       visual_contract: z.literal(VISUAL_CONTRACT).optional(),
     })
     .strict(),
@@ -558,7 +647,12 @@ export const methodResultSchemas = {
   connect: z.unknown(),
   'browser.device.enroll': z.object({ device_id: z.uuid() }),
   // `relay_contract`: the version the Gateway settled on, when it says so (accepting the field is enough).
-  'browser.device.attach': z.object({ device_id: z.uuid(), grants: z.array(grantSchema).default([]), relay_contract: z.number().int().optional(), recipe_contract: z.number().int().optional(), qgp_contract: z.number().int().optional() }),
+  'browser.device.attach': z.object({ device_id: z.uuid(), grants: z.array(grantSchema).default([]), relay_contract: z.number().int().optional(),
+    recipe_contract: z.number().int().optional(),
+    qgp_contract: z.number().int().optional(),
+    observation_contract: z.number().int().optional(),
+    batch_contract: z.number().int().optional(),
+  }),
   'browser.device.heartbeat': empty,
   'browser.device.list': z.object({ devices: z.array(deviceSchema) }),
   'browser.device.rename': z.object({ device: deviceSchema }),
@@ -655,7 +749,27 @@ export type Capture = z.infer<typeof captureSchema>;
 
 const visualShape = { tab, url, title: z.string(), generation, capture_id: z.uuid() };
 
-export const actionResultSchemas = {
+/** One element of a structured observation (observation.ts says where each field comes from). */
+const observedElementSchema = z
+  .object({
+    ref,
+    role: z.string().max(64),
+    name: z.string().max(OBSERVE_NAME_MAX),
+    visible: z.literal(true),
+    enabled: z.boolean(),
+    editable: z.boolean(),
+    sensitive: z.boolean(),
+    value: z.string().max(OBSERVE_VALUE_MAX).optional(),
+    checked: z.boolean().optional(),
+    group: z.string().max(OBSERVE_GROUP_MAX).optional(),
+    frame: z.number().int().min(1).max(OBSERVE_MAX_FRAMES).optional(),
+    hints: z.array(z.enum(['password', 'high_risk'])).max(2).optional(),
+  })
+  .strict()
+  // A sensitive field never carries what it holds.
+  .refine((element) => !element.sensitive || (element.value === undefined && element.checked === undefined), 'a sensitive element has no value');
+
+const singleResultSchemas = {
   tabs: z.object({ tabs: z.array(z.object({ tab, url: z.string(), title: z.string(), active: z.boolean() }).strict()) }).strict(),
   open: z.object({ ...pageShape, ...inlineSnapshot, ...webmcpAvailable }).strict(),
   navigate: z.object({ ...pageShape, ...inlineSnapshot, ...webmcpAvailable }).strict(),
@@ -776,7 +890,65 @@ export const actionResultSchemas = {
       truncated: z.boolean(),
     })
     .strict(),
-} satisfies Record<BrowserAction, z.ZodType>;
+  /**
+   * The page as typed elements: the same refs, generation and engine as a snapshot of that
+   * document, bound to the device, grant, agent and tab it was read for. `state_hash`: SHA-256 of
+   * what is observed (observation-result.ts); equal hashes mean nothing observable changed.
+   */
+  observe: z
+    .object({
+      schema: z.literal(OBSERVATION_SCHEMA),
+      binding: z.object({ device_id: z.uuid(), grant_id: z.uuid(), agent_id: z.uuid(), tab }).strict(),
+      tab,
+      url,
+      origin: z.string().min(1).max(300),
+      title: z.string(),
+      generation,
+      engine: z.enum(['standard', 'advanced']),
+      state_hash: z.string().regex(/^[0-9a-f]{64}$/),
+      elements: z.array(observedElementSchema).max(OBSERVE_MAX_ELEMENTS),
+      truncated: z.boolean(),
+      frames: z.number().int().min(0).max(OBSERVE_MAX_FRAMES),
+    })
+    .strict(),
+} satisfies Record<Exclude<BrowserAction, 'batch'>, z.ZodType>;
+
+const stepError = z.object({ code: errorCodeSchema, message: z.string().max(500) }).strict();
+const stepReceipt = z.union([
+  // Each step's own result is checked against its action's schema before it goes in.
+  z.object({ id: stepId, action: z.enum(BATCH_ACTIONS), ok: z.literal(true), result: z.record(z.string(), z.unknown()) }).strict(),
+  z.object({ id: stepId, action: z.enum(BATCH_ACTIONS), ok: z.literal(false), error: stepError }).strict(),
+]);
+export type StepReceipt = z.infer<typeof stepReceipt>;
+
+/**
+ * The report of a batch that ran. `steps`: one receipt per step that started, in order:
+ * `completed_count` successful ones, then at most one failed one, after which nothing ran.
+ * `effect_unknown`: the failed step may have changed the page (look before doing anything else).
+ * `url`/`title`: the granted page the tab shows afterwards; absent when it left the grant.
+ */
+const batchResultSchema = z
+  .object({
+    tab,
+    url: url.optional(),
+    title: z.string().optional(),
+    steps: z.array(stepReceipt).min(1).max(BATCH_MAX_STEPS),
+    completed_count: z.number().int().min(0).max(BATCH_MAX_STEPS),
+    stopped_reason: errorCodeSchema.optional(),
+    effect_unknown: z.boolean(),
+  })
+  .strict()
+  .refine((result) => {
+    const failed = result.steps.filter((step) => !step.ok);
+    const last = result.steps[result.steps.length - 1];
+    if (failed.length > 1 || result.completed_count !== result.steps.length - failed.length) return false;
+    if (failed.length === 1) return last !== undefined && !last.ok && result.stopped_reason === last.error.code;
+    return result.stopped_reason === undefined && !result.effect_unknown;
+  }, 'the receipts and the summary disagree');
+
+export const actionResultSchemas = { ...singleResultSchemas, batch: batchResultSchema } satisfies Record<BrowserAction, z.ZodType>;
+/** The result schema of one step of a batch, by its action. */
+export const stepResultSchema = (action: BatchAction): z.ZodType => singleResultSchemas[action];
 export type ActionResult = { [A in BrowserAction]: z.infer<(typeof actionResultSchemas)[A]> };
 
 // ---------- Frames ----------

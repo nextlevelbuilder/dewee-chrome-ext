@@ -1,0 +1,10 @@
+{
+  "status": "proposed",
+  "author": "nextlevelbuilder/dewee-chrome-ext",
+  "tracks": [
+    "nextlevelbuilder/dewee#3764",
+    "nextlevelbuilder/dewee#1672"
+  ],
+  "spec": "docs/structured-observation-and-batching.md",
+  "note": "Not vendored from the Gateway: no Gateway implementation exists yet. When the Gateway declares these shapes, replace this directory with a fixture synced from it (scripts/sync-dewee-contract.mjs) and add SOURCE.json."
+}

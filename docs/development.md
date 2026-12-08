@@ -100,7 +100,7 @@ Both servers close in `afterEach`. The relay's API key is a fixed test value, no
 ```bash
 pnpm build:e2e:advanced
 pnpm exec playwright test tests/e2e/browser-control-advanced.spec.ts
-pnpm bench:browser   # Standard vs Advanced snapshot/click latency (DEWEE_BENCH_ROUNDS, default 20)
+pnpm bench:browser   # Standard vs Advanced latency, and single commands vs observation + micro-batch (DEWEE_BENCH_ROUNDS, default 20; writes test-results/bench-browser/adaptive.{json,md})
 ```
 
 `tests/e2e/browser-qgp.spec.ts` (Standard) and `tests/e2e/browser-qgp-advanced.spec.ts` (Advanced, debugger on) run the same action-check suite, `tests/e2e/support/qgp-suite.ts`. The relay stand-in accepts `qgp_contract` only with `new BrowserRelay({ qgpContract: 1 })` and otherwise refuses it as today's Gateway does; the page server's `/checks` page has a button that saves, one that saves late, one that fails to save, one that only prints "Saved", one that does nothing, one that removes an element, and a link. See [qgp-browser-postconditions.md](qgp-browser-postconditions.md).

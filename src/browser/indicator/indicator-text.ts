@@ -93,6 +93,9 @@ const ACTION_KEYS: Record<string, CopyKey> = {
   hover: 'hover',
   history: 'history',
   extract: 'read',
+  observe: 'read',
+  // Each step of a batch is shown by its own action while it runs; this is only the batch as a whole.
+  batch: 'read',
 };
 
 const TARGET_MAX = 40;

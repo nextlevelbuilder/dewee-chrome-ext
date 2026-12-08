@@ -10,6 +10,7 @@ import { CDP_METHODS } from '@/browser/adapters/cdp/cdp-client';
 import {
   ACTION_CLASS,
   ACTIONS,
+  EXTENSION_ACTIONS,
   actionParamsSchemas,
   actionResultSchemas,
   ERROR_CODES_V1,
@@ -68,7 +69,7 @@ describe('Connected Browser visual contract 1', () => {
   it('adds one read-class action and nothing else: no error code, no key, no debugger command', () => {
     expect([...VISUAL_ACTIONS]).toEqual(Object.keys(contract.actions));
     // The contract 2 primitives are negotiated by relay_contract (relay-v2-primitives.contract.test.ts).
-    expect(ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !RECIPE_ACTIONS.includes(action) && !RELAY_V2_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
+    expect(ACTIONS.filter((action) => !EXTENSION_ACTIONS.includes(action) && !VISUAL_ACTIONS.includes(action) && !RECIPE_ACTIONS.includes(action) && !RELAY_V2_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
     for (const [action, kind] of Object.entries(contract.actions)) expect(ACTION_CLASS[action as Action]).toBe(kind);
     expect([...ERROR_CODES_V1].sort()).toEqual([...v1.error_codes].sort());
     expect([...PRESS_KEYS]).toEqual(v1.press_keys);
@@ -82,9 +83,10 @@ describe('Connected Browser visual contract 1', () => {
     expect(attach.safeParse({ ...contract.attach.request, visual_contract: true }).success).toBe(false);
     const { visual_contract: _left, ...withoutField } = contract.attach.request;
     expect(attach.safeParse(withoutField).success).toBe(true);
-    // Recipes and action checks negotiate their own fields, which are no part of this contract; they sit before this one.
+    // Recipes, action checks and the relay extensions negotiate their own fields, which are no part of this contract; they sit before this one.
+    const own = ['recipe_contract', 'qgp_contract', 'observation_contract', 'batch_contract'];
     const fields = Object.keys(shapeOf(attach));
-    expect(fields.filter((field) => field !== 'recipe_contract' && field !== 'qgp_contract')).toEqual(contract.attach.field_order);
+    expect(fields.filter((field) => !own.includes(field))).toEqual(contract.attach.field_order);
     expect(fields.at(-1)).toBe(contract.attach.field);
     expect(contract.attach.field_order.at(-1)).toBe(contract.attach.field);
     expect(contract.attach.rejection.message).toBe(`params must be an object with only the documented fields: json: unknown field "${contract.attach.field}"`);
@@ -168,7 +170,8 @@ describe('Connected Browser visual contract 1', () => {
   });
 
   it('keeps a click to a ref: no action takes a point or a box as its target', () => {
-    for (const action of ACTIONS.filter((name) => ACTION_CLASS[name] === 'interact')) {
+    // A batch carries steps of these same actions, each checked against its own schema (relay-extensions.contract.test.ts).
+    for (const action of ACTIONS.filter((name) => ACTION_CLASS[name] === 'interact' && !EXTENSION_ACTIONS.includes(name))) {
       expect({ action, keys: Object.keys(shapeOf(actionParamsSchemas[action])).filter((key) => ['x', 'y', 'box', 'point', 'coordinate', 'coordinates', 'capture_id'].includes(key)) }).toEqual({ action, keys: [] });
     }
     expect(Object.keys(shapeOf(actionParamsSchemas.resolve_visual)).sort()).toEqual(['box', 'capture_id', 'tab']);

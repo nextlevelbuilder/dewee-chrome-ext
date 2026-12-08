@@ -76,9 +76,9 @@ export const RECEIPT_RECHECK_MS = 500;
  * Codes the page or the person answers with before any input went out: an element that could not
  * be used, a refusal, a denial. After input, the adapters answer `outcome_unknown` instead.
  */
-const NO_EFFECT: ReadonlySet<BrowserErrorCode> = new Set(['stale_ref', 'element_not_found', 'element_not_interactable', 'element_obscured', 'element_disabled', 'element_not_visible', 'human_step_required', 'sensitive_field', 'approval_denied', 'invalid_params', 'unsupported_capability', 'busy']);
+export const NO_EFFECT: ReadonlySet<BrowserErrorCode> = new Set(['stale_ref', 'element_not_found', 'element_not_interactable', 'element_obscured', 'element_disabled', 'element_not_visible', 'human_step_required', 'sensitive_field', 'approval_denied', 'invalid_params', 'unsupported_capability', 'busy']);
 /** The run itself was ended (the grant, the device, the tab): reported as the command's error, like any command. */
-const RUN_ENDED: ReadonlySet<BrowserErrorCode> = new Set(['cancelled', 'device_paused', 'no_grant', 'grant_expired', 'grant_revoked', 'capability_not_granted', 'tab_closed', 'tab_not_owned']);
+export const RUN_ENDED: ReadonlySet<BrowserErrorCode> = new Set(['cancelled', 'device_paused', 'no_grant', 'grant_expired', 'grant_revoked', 'capability_not_granted', 'tab_closed', 'tab_not_owned']);
 /** Parameter names that say the value is a credential; `hasSecretWord` knows the password and code words. */
 const CREDENTIAL_PARAM = /token|secret|credential|api_?key|auth|session|cookie/;
 const PLACEHOLDER = /\{\{\s*([a-z][a-z0-9_]{0,39})\s*\}\}/g;

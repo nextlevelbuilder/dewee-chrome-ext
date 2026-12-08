@@ -17,7 +17,7 @@
  */
 import { CommandError, type ExecutionContext } from './executor';
 import { RelayError } from './transport';
-import { ACTION_CLASS, actionResultSchemas, parseCommand, wireErrorCode, type BrowserCommand, type BrowserErrorCode, type ErrorDetails, type MethodParams, type NextStep } from './protocol';
+import { actionResultSchemas, commandClass, parseCommand, wireErrorCode, type BrowserCommand, type BrowserErrorCode, type ErrorDetails, type MethodParams, type NextStep } from './protocol';
 import { explainQgp, parseQgp, qgpReportSchema, splitQgp, type QgpReport } from './qgp/contract';
 import { narrowForCommand, type QgpPolicy } from './qgp/policy';
 import { failureReport } from './qgp/verifier';
@@ -48,6 +48,11 @@ export interface RunnerDeps {
    * that contract knows them: under contract 1 no newer code and no `details`.
    */
   relayContract?(): number;
+  /**
+   * The proposed relay extensions this connection negotiated and the person has turned on. An
+   * `observe` or a `batch` outside them is refused whole, before its ack.
+   */
+  extensions?(): { observation: boolean; batch: boolean };
   now?(): number;
 }
 
@@ -117,6 +122,9 @@ export class CommandRunner {
     if (deadline <= this.now()) return this.fail(command.command_id, 'timeout');
     if (this.running.size >= MAX_IN_FLIGHT) return this.fail(command.command_id, 'busy');
 
+    const refused = this.unnegotiated(command);
+    if (refused) return this.fail(command.command_id, 'unsupported_capability', new CommandError('unsupported_capability', refused));
+
     const controller = new AbortController();
     const context: ExecutionContext = { sideEffect: false };
     if (split.qgp !== undefined) {
@@ -145,10 +153,12 @@ export class CommandRunner {
       const checked = actionResultSchemas[command.action].safeParse(result);
       // A result that cannot be reported (say, a page url over the limit) after an interaction does
       // not undo it: the action may have run, so the agent must not simply repeat it.
-      if (!checked.success) throw new CommandError(ACTION_CLASS[command.action] === 'interact' || context.sideEffect ? 'outcome_unknown' : 'internal');
+      if (!checked.success) throw new CommandError(commandClass(command) === 'interact' || context.sideEffect ? 'outcome_unknown' : 'internal');
       // The report goes beside the result: the action ran, and what the checks found is said apart from that.
       const report = this.checked(context.qgp?.report);
-      this.deps.onFinished?.(command, { ok: true }, report);
+      // A batch that stopped early ran, but the timeline shows the step that stopped it (a handoff among them).
+      const stopped = command.action === 'batch' ? (checked.data as { stopped_reason?: BrowserErrorCode }).stopped_reason : undefined;
+      this.deps.onFinished?.(command, stopped ? { ok: false, code: stopped } : { ok: true }, report);
       await this.deps.result({ command_id: command.command_id, ok: true, result: checked.data as Record<string, unknown>, ...(report ? { qgp: report } : {}) }).catch(() => undefined);
     } catch (error) {
       const code = this.codeFor(error, controller.signal, context);
@@ -198,6 +208,16 @@ export class CommandRunner {
           resolve(outcome);
         });
     });
+  }
+
+  /** Why a command of a relay extension cannot run on this connection, or null when it can. */
+  private unnegotiated(command: BrowserCommand): string | null {
+    if (command.action !== 'observe' && command.action !== 'batch') return null;
+    const on = this.deps.extensions?.() ?? { observation: false, batch: false };
+    if (command.action === 'batch' && !on.batch) return 'This connection did not negotiate micro-batches (batch_contract)';
+    const observes = command.action === 'observe' || command.params.steps.some((step) => step.action === 'observe');
+    if (observes && !on.observation) return 'This connection did not negotiate structured observations (observation_contract)';
+    return null;
   }
 
   private codeFor(error: unknown, signal: AbortSignal, context: ExecutionContext): BrowserErrorCode {

@@ -47,6 +47,7 @@ import { overflows, type OutlineItem, type OutlineMode } from '../../outline/ite
 import { locate, type Locator } from '../../recipes/locator';
 import { render, type Baseline } from '../../outline/render';
 import { collectAxItems } from './cdp-items';
+import { observeAxItems } from './cdp-observe';
 import { ariaOptions, axLinks, axTable, axText, indexAx, nativeOptions, pickOption, type AxIndex } from './cdp-read';
 import { formatOutline, indexDom, isEditableNode, isSensitiveNode, isTextEntryNode, nameOf, property, roleOf, shownName, titleOf, type AXNode, type DomInfo, type DomNode } from './cdp-outline';
 import { clipBox, cssToNormalized, isPlainViewport, measurePixelRatio, pickTarget, quadsBounds, sameViewport, type EdgeBox, type ViewportMetrics } from '../../visual/geometry';
@@ -364,6 +365,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         return this.snapshot(tabId, request.origins, request.generation, request.maxChars, request.mode === undefined ? undefined : { mode: request.mode, scope: request.scope, viewportOnly: request.viewportOnly === true });
       case 'locateControl':
         return this.locateControl(tabId, request.origins, request.generation, request.locator);
+      case 'observe':
+        return this.observeControls(tabId, request.origins, request.generation, request.maxElements);
       case 'describe': {
         const target = await this.target(tabId, request.origins, request.generation, request.ref);
         const { described } = await this.describe(tabId, target);
@@ -1319,6 +1322,35 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     const { ref, role, name, state: shown } = located.item;
     if (ref === undefined) return fail('internal');
     return { ok: true, op: 'locateControl', found: true, ref, role, name, state: shown };
+  }
+
+  /**
+   * A structured observation (observation.ts): the same reads and items as an interactive
+   * snapshot, its controls as typed elements. Refs are handed out exactly as a snapshot hands
+   * them out; what a later `delta` compares with is not touched.
+   */
+  private async observeControls(tabId: number, origins: string[], generation: number, maxElements: number): Promise<DriverResponse> {
+    const page = await this.pageTrees(tabId, origins, generation);
+    if (!page) return fail('origin_not_granted');
+    const { frames, dom, trees, granted, state, refFor } = page;
+    const items = collectAxItems({
+      trees,
+      mainFrame: frames.main,
+      dom,
+      grantedFrames: granted,
+      baseUrl: frames.mainUrl,
+      text: false,
+      refFor,
+      landmarkRef: (backend) => {
+        const ref = state.byBackend.get(backend);
+        return ref !== undefined && state.byRef.get(ref)?.container ? ref : undefined;
+      },
+    });
+    const observed = observeAxItems(items, dom, maxElements);
+    // The page must not have moved to another site while it was read.
+    const after = await this.frames(tabId);
+    if (!origins.includes(after.origins.get(after.main) ?? '')) return fail('origin_not_granted');
+    return { ok: true, op: 'observe', ...observed, url: frames.mainUrl, title: titleOf(trees, frames.main) };
   }
 
   private async snapshot(tabId: number, origins: string[], generation: number, maxChars: number, modes?: ModeRequest): Promise<DriverResponse> {

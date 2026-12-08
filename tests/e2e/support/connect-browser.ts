@@ -3,11 +3,11 @@ import type { Page, Worker } from '@playwright/test';
 import { expect } from '../fixtures';
 import { AGENT, RELAY_API_KEY, type BrowserRelay, type CommandOutcome } from './browser-relay';
 
-export function connectedBrowser(relay: BrowserRelay, siteOrigin: () => string) {
+export function connectedBrowser(relay: BrowserRelay, siteOrigin: () => string, prefs: { adaptiveBrowser?: boolean } = {}) {
   /** A self-hosted profile with its API key and "Connected browser" on, written where the extension keeps them. */
   async function seedProfile(worker: Worker): Promise<void> {
     await worker.evaluate(
-      async ({ origin, key }) => {
+      async ({ origin, key, adaptiveBrowser }) => {
         await chrome.storage.session.set({ 'credential:p_e2e': { kind: 'api_key', apiKey: key } });
         await chrome.storage.local.set({
           settings: {
@@ -15,11 +15,11 @@ export function connectedBrowser(relay: BrowserRelay, siteOrigin: () => string) 
             profiles: [{ id: 'p_e2e', name: 'Local gateway', kind: 'gateway', origin, remember: false }],
             activeProfileId: 'p_e2e',
             selections: {},
-            prefs: { theme: 'system', locale: 'en', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: true },
+            prefs: { theme: 'system', locale: 'en', showReasoning: false, showToolDetails: false, askOnSelection: false, connectedBrowser: true, adaptiveBrowser },
           },
         });
       },
-      { origin: relay.origin, key: RELAY_API_KEY },
+      { origin: relay.origin, key: RELAY_API_KEY, adaptiveBrowser: prefs.adaptiveBrowser ?? false },
     );
   }
 
@@ -66,4 +66,31 @@ export function refOf(text: string, name: string): string {
   const ref = text.split('\n').find((line) => /\[e\d+\]/.test(line) && line.includes(`"${name}"`))?.match(/\[(e\d+)\]/)?.[1];
   if (!ref) throw new Error(`no ref for ${name} in:\n${text}`);
   return ref;
+}
+
+/** The Chrome tab id of the tab showing a page of `origin`. */
+export async function tabIdOf(worker: Worker, origin: string): Promise<number> {
+  const id = await worker.evaluate(async (prefix) => (await chrome.tabs.query({})).find((t) => t.url?.startsWith(prefix))?.id ?? -1, origin);
+  if (id < 0) throw new Error('no site tab');
+  return id;
+}
+
+/**
+ * Whether the extension's debugger holds the tab showing `origin`, as Chrome enforces it: Chrome
+ * allows one debugger client per extension per tab, so a probe attach from the same worker fails
+ * while the adapter is attached (and is detached at once otherwise). `getTargets().attached`
+ * cannot tell, because Playwright's own CDP session counts as attached on every page.
+ */
+export async function debuggerHoldsTab(worker: Worker, origin: string): Promise<boolean> {
+  const tabId = await tabIdOf(worker, origin);
+  return worker.evaluate(async (id) => {
+    try {
+      await chrome.debugger.attach({ tabId: id }, '1.3');
+    } catch (error) {
+      if (String(error).includes('Another debugger')) return true;
+      throw error;
+    }
+    await chrome.debugger.detach({ tabId: id });
+    return false;
+  }, tabId);
 }

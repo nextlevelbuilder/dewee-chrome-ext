@@ -6,6 +6,13 @@ extension. The design decisions and threat model are in
 [adr-026-connected-browser.md](https://github.com/nextlevelbuilder/dewee/blob/dev/docs/adr/adr-026-connected-browser.md). This file is the
 contract both repositories build against; change it in both places together.
 
+Two relay extensions on top of relay contract 2, structured observations (`observe`) and
+micro-batches (`batch`), are proposed by the extension and negotiated per attach
+(`observation_contract`, `batch_contract`, sent before `visual_contract` and dropped with
+`relay_contract`); they are described in
+[structured-observation-and-batching.md](structured-observation-and-batching.md) and change
+nothing here. A Gateway that does not know them never sees them in use.
+
 ## Principles
 
 - The extension is an executor, never an agent. It runs a fixed set of semantic
