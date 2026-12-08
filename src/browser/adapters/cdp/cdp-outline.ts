@@ -40,6 +40,8 @@ export interface DomNode {
   nodeName: string;
   /** The text of a text node. */
   nodeValue?: string;
+  /** On a document: the base URL it resolves relative URLs against (`<base href>` included). */
+  baseURL?: string;
   attributes?: string[];
   children?: DomNode[];
   contentDocument?: DomNode;
@@ -74,6 +76,8 @@ export interface DomInfo {
   foreign?: boolean;
   /** For frame owners: Chrome returned the frame's document here (an in-process frame), so its fields are indexed. */
   contentIndexed?: boolean;
+  /** For a document: its base URL, as Chrome reported it. */
+  baseUrl?: string;
   /** For an editable element that is not a form control: what names it (see field-hints.ts). */
   hints?: string[];
   /** The node is, or is inside, a sensitive editable that is not a form control. */
@@ -136,6 +140,7 @@ export function indexDom(root: DomNode, mainFrame: string): Map<number, DomInfo>
       childFrame: held || undefined,
       ...(node.nodeType === 1 && node.nodeName !== node.nodeName.toUpperCase() ? { foreign: true } : {}),
       ...(owner ? { contentIndexed: node.contentDocument !== undefined } : {}),
+      ...(node.nodeType === 9 && node.baseURL ? { baseUrl: node.baseURL } : {}),
       ...(node.assignedSlot ? { slot: node.assignedSlot.backendNodeId } : {}),
       ...(node.shadowRoots?.[0] ? { shadowRoot: node.shadowRoots[0].backendNodeId } : {}),
     });

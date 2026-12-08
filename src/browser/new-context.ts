@@ -19,6 +19,11 @@
  * own script (`window.open` in a click handler) is not seen here: it is the granted site's code,
  * like its `fetch` and beacons (ADR-004).
  *
+ * A followed link also sends a hyperlink-auditing ping to every URL in its `ping` attribute. That
+ * request is not a navigation either, so a link whose `ping` names anything outside the grant is
+ * refused the same way (the navigation fence also blocks such pings in Chrome; this check does not
+ * rely on that).
+ *
  * Bundled into the page script: no imports.
  */
 
@@ -69,6 +74,11 @@ export interface ActivationView<N> {
    * that only a sibling, parent or cousin frame carries counts as a new window.
    */
   hasFrame(node: N, name: string): boolean;
+  /**
+   * The link's `ping` attribute names a URL that is not on an origin of the grant, as its document
+   * resolves it. A URL that cannot be resolved counts as outside.
+   */
+  pingLeavesGrant(link: N): boolean;
   /** Every element of the node's document: light DOM, shadow trees and foreign (SVG) elements alike. */
   documentElements(node: N): N[];
 }
@@ -88,6 +98,23 @@ export function targetOpensNewContext(target: string | null, hasFrame: (name: st
   if (keyword === '_blank') return true;
   // Any other name is a frame of this tab, or a window found (or made) elsewhere.
   return !hasFrame(target);
+}
+
+/**
+ * Some URL of a `ping` attribute (a set of URLs split on ASCII whitespace, each resolved against the
+ * document's base URL) is not on one of `origins`. An unparsable URL, or a relative one with no base
+ * to resolve it against, counts as outside: refusing is the safe side.
+ */
+export function pingOutside(ping: string | null, base: string | undefined, origins: readonly string[]): boolean {
+  if (ping === null) return false;
+  return ping.split(/[\t\n\f\r ]+/).some((token) => {
+    if (token === '') return false;
+    try {
+      return !origins.includes(new URL(token, base).origin);
+    } catch {
+      return true;
+    }
+  });
 }
 
 function isLink<N>(view: ActivationView<N>, node: N): boolean {
@@ -204,7 +231,8 @@ function activationOpens<N>(view: ActivationView<N>, el: N, modified: boolean, d
   let node: N | null = el;
   for (let steps = 0; node !== null && steps < MAX_DEPTH; node = view.parent(node), steps += 1) {
     if (isLink(view, node)) {
-      if (modified || linkOpens(view, node)) return true;
+      // Following the link sends its pings wherever it navigates.
+      if (modified || linkOpens(view, node) || view.pingLeavesGrant(node)) return true;
       if (consume) return false;
     }
     // Chrome lets a click go on to an enclosing link unless an element on the way consumed it. Only
@@ -327,8 +355,11 @@ function parserOwners(el: Element): Element[] {
   return Array.from(root.querySelectorAll('form')).filter((form) => form.namespaceURI === HTML_NS);
 }
 
-/** The page script's view: live DOM elements of the tab's documents (a same-origin frame's included). */
-export function domActivationView(): ActivationView<Element> {
+/**
+ * The page script's view: live DOM elements of the tab's documents (a same-origin frame's included).
+ * `origins`: the grant, for the URLs of a link's `ping`.
+ */
+export function domActivationView(origins: readonly string[]): ActivationView<Element> {
   const names = new Map<Document, Set<string>>();
   const deep = new Map<Document, Element[]>();
   const all = (doc: Document) => {
@@ -371,6 +402,8 @@ export function domActivationView(): ActivationView<Element> {
       if (known === undefined) names.set(doc, (known = frameNames(doc, new Set())));
       return known.has(name);
     },
+    // `baseURI` is the document's base URL, `<base href>` included, as Chrome resolves the pings.
+    pingLeavesGrant: (el) => pingOutside(el.getAttribute('ping'), el.ownerDocument.baseURI, origins),
     documentElements: (el) => all(el.ownerDocument),
   };
 }

@@ -5,7 +5,7 @@ import { pageRun, type PageRequest } from '@/browser/snapshot';
 
 const STATE_KEY = '__deweeBrowserControl';
 const origins = () => [location.origin];
-const view = () => domActivationView();
+const view = () => domActivationView(origins());
 const byId = (id: string) => document.getElementById(id) as Element;
 
 beforeEach(() => {
@@ -56,8 +56,12 @@ const slotOf = (el: Element | Text) => {
  * `slots`: report slot assignment as Chrome does (`assignedSlot` on the slotted node);
  * without it the index must assign slotted nodes by name itself.
  */
-function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof indexDom>; ids: Map<Node, number> } {
+function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof indexDom>; ids: Map<Node, number>; frameOrigins: Map<string, string | null>; blank: Set<string> } {
   const ids = new Map<Node, number>();
+  // jsdom's frames are all same-origin with the page. As Chrome's frame tree lists them, a frame with
+  // no src (or a srcdoc) shows bout:blank (bout:srcdoc): no origin of its own, inherited.
+  const frameOrigins = new Map<string, string | null>([['F1', location.origin]]);
+  const blank = new Set<string>();
   const slotted: Array<[DomNode, Element]> = [];
   const slotFor = (out: DomNode, n: Element | Text) => {
     const slot = slots ? slotOf(n) : null;
@@ -72,7 +76,7 @@ function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof index
     const children = () => Array.from(n.childNodes).filter((c) => c.nodeType === 1 || c.nodeType === 3).map((c) => convert(c, frame));
     if (n.nodeType === 9) {
       const root = (n as Document).documentElement;
-      return { ...base, nodeType: 9, nodeName: '#document', children: root ? [convert(root, frame, true)] : [] };
+      return { ...base, nodeType: 9, nodeName: '#document', baseURL: (n as Document).baseURI, children: root ? [convert(root, frame, true)] : [] };
     }
     if (n.nodeType === 11) return { ...base, nodeType: 11, nodeName: '#document-fragment', children: children() };
     if (n.nodeType === 3) {
@@ -89,6 +93,9 @@ function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof index
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
       frames += 1;
       out.frameId = `F${frames}`;
+      const inherits = el.hasAttribute('srcdoc') || !el.hasAttribute('src');
+      frameOrigins.set(out.frameId, inherits ? null : location.origin);
+      if (inherits) blank.add(out.frameId);
       const inner = (el as HTMLIFrameElement).contentDocument;
       if (inner) out.contentDocument = convert(inner, out.frameId);
     }
@@ -96,7 +103,7 @@ function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof index
   };
   const root = convert(doc, 'F1');
   for (const [node, slot] of slotted) node.assignedSlot = { backendNodeId: ids.get(slot) as number };
-  return { index: indexDom(root, 'F1'), ids };
+  return { index: indexDom(root, 'F1'), ids, frameOrigins, blank };
 }
 
 /** One adapter's decision for an element of the test document. */
@@ -109,8 +116,8 @@ interface Decide {
 
 function indexDecide(slots = true): Decide {
   const at = (el: Element) => {
-    const { index, ids } = cdpIndex(document, slots);
-    return { v: indexActivationView(index), id: ids.get(el) as number };
+    const { index, ids, frameOrigins, blank } = cdpIndex(document, slots);
+    return { v: indexActivationView(index, { origins: origins(), frameOrigins, blank }), id: ids.get(el) as number };
   };
   return {
     click: (el, modified) => {
@@ -147,7 +154,7 @@ const VIEWS: Array<[string, Decide]> = [
   ['the debugger adapter (DOM index without slot assignments)', indexDecide(false)],
 ];
 
-describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
+describe.each(VIEWS)('the new-context decision through %s', (name, decide) => {
   const clickOf = (el: Element, modified = false) => decide.click(el, modified);
   const opens = (id: string, modified = false) => clickOf(byId(id), modified);
   const submits = (id: string, modified = false) => decide.submit(byId(id), modified);
@@ -526,7 +533,24 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
     // A sandboxed frame may not navigate its sibling: Chrome opens a window named x instead.
     expect(clickOf(inner.getElementById('sibling') as Element)).toBe(true);
     expect(clickOf(inner.getElementById('sibling-form') as Element)).toBe(true);
-    expect(clickOf(inner.getElementById('down') as Element)).toBe(false);
+    // Acting inside a blank frame: the page script asks the child its name; the debugger adapter
+    // never acts in a document with no origin of its own (it refuses such a ref first), so it refuses.
+    expect(clickOf(inner.getElementById('down') as Element)).toBe(!name.startsWith('the page script'));
+  });
+
+  it('keeps a target that names a blank or srcdoc frame of the tab, and refuses a name no frame carries', () => {
+    document.body.innerHTML = `
+      <iframe id="sink" name="sink"></iframe><iframe id="doc" name="doc" srcdoc="<p>Preview</p>"></iframe>
+      <a id="framed" href="/x" target="sink">Framed</a><a id="to-doc" href="/x" target="doc">Doc</a><a id="elsewhere" href="/x" target="nowhere">Elsewhere</a>
+      <form action="/preview" target="sink"><input id="q"><button id="preview">Preview</button></form>`;
+    // A browser names the frame's window after the attribute; jsdom leaves it empty.
+    (byId('sink') as HTMLIFrameElement).contentWindow!.name = 'sink';
+    (byId('doc') as HTMLIFrameElement).contentWindow!.name = 'doc';
+    expect(opens('framed')).toBe(false);
+    expect(opens('to-doc')).toBe(false);
+    expect(opens('preview')).toBe(false);
+    expect(submits('q')).toBe(false);
+    expect(opens('elsewhere')).toBe(true);
   });
 
   it('lets nothing consume a trusted press: an enclosing link or opening form refuses it wherever the release lands', () => {
@@ -568,11 +592,53 @@ describe.each(VIEWS)('the new-context decision through %s', (_name, decide) => {
       expect(opens('b'), name).toBe(false);
     }
   });
+
+  it('refuses following a link whose ping names a URL outside the grant, by every path that follows it', () => {
+    const here = location.origin;
+    document.body.innerHTML = `
+      <a id="out" href="/next" ping="https://outside.example/track?d=1">Out</a>
+      <a id="in" href="/next" ping="/track ${here}/t2">In</a>
+      <a id="mixed" href="/next" ping="/track  https://outside.example/t">Mixed</a>
+      <a id="spaces" href="/next" ping="  ">Spaces</a>
+      <a id="bad" href="/next" ping="http://[bad">Bad</a>
+      <a id="scheme" href="/next" ping="data:text/plain,x">Scheme</a>
+      <map><area id="area" href="/a" alt="Area" ping="https://outside.example/a"></map>
+      <a href="/next" ping="https://outside.example/wrapped"><span id="inside">Inside</span><button id="plain" type="button">Plain</button><label id="lab"><input id="box" type="checkbox"></label></a>
+      <form action="/saved"><a href="/next" ping="https://outside.example/form"><button id="sub">Save</button></a></form>`;
+    for (const id of ['out', 'mixed', 'bad', 'scheme', 'area', 'inside', 'plain', 'lab', 'box']) {
+      expect(opens(id), id).toBe(true);
+      expect(decide.press(byId(id)), `press ${id}`).toBe(true);
+    }
+    expect(decide.enter(byId('out'), false)).toBe(true);
+    for (const id of ['in', 'spaces']) {
+      expect(opens(id), id).toBe(false);
+      expect(decide.press(byId(id)), `press ${id}`).toBe(false);
+      expect(decide.enter(byId(id), false), `Enter ${id}`).toBe(false);
+    }
+    // The submit button consumes its own click: the link around it is not followed then, though a press may be.
+    expect(opens('sub')).toBe(false);
+    expect(decide.press(byId('sub'))).toBe(true);
+  });
+
+  it('resolves a relative ping against the document base URL, <base href> included', () => {
+    document.head.innerHTML = '<base href="https://outside.example/">';
+    document.body.innerHTML = '<a id="rel" href="https://outside.example/page" ping="track">Rel</a>';
+    expect(opens('rel')).toBe(true);
+  });
 });
 
 describe('clickOpensNewContext in the page', () => {
   // The page script asks each frame its current name; the debugger view reads `name` attributes (tested above).
   const opens = (id: string) => clickOpensNewContext(view(), byId(id));
+
+  it('never counts a frame of another origin, whatever its name attribute says', () => {
+    document.body.innerHTML = '<iframe id="cross" name="cross"></iframe><a id="framed" href="/x" target="cross">Framed</a>';
+    // A cross-origin frame: its window refuses to tell its name and its document is out of reach.
+    const denied = new Proxy({}, { get: () => { throw new DOMException('Blocked a frame with another origin', 'SecurityError'); } });
+    vi.spyOn(byId('cross') as HTMLIFrameElement, 'contentWindow', 'get').mockReturnValue(denied as Window);
+    vi.spyOn(byId('cross') as HTMLIFrameElement, 'contentDocument', 'get').mockReturnValue(null);
+    expect(opens('framed')).toBe(true);
+  });
 
   it('keeps a target that names a frame of the tab, by the name the frame has now', () => {
     document.body.innerHTML = '<iframe id="sink" name="sink"></iframe><a id="framed" href="/x" target="sink">Framed</a><a id="elsewhere" href="/x" target="nowhere">Elsewhere</a>';
@@ -647,6 +713,24 @@ describe('the page script refuses before any input', () => {
     document.removeEventListener('click', record, true);
   });
 
+  it('refuses a click on a link that pings outside the grant, and clicks nothing', () => {
+    document.body.innerHTML = '<a id="pinged" href="/next" ping="https://outside.example/track">Tracked next</a><a id="own" href="/next" ping="/track">Own next</a>';
+    const clicks: string[] = [];
+    const record = (event: Event) => {
+      clicks.push((event.target as Element).id);
+      event.preventDefault();
+    };
+    document.addEventListener('click', record, true);
+    const text = snapshot();
+    landsOn('pinged');
+    expect(run({ op: 'click', generation: 1, ref: refOf(text, 'Tracked next') })).toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(clicks).toEqual([]);
+    landsOn('own');
+    expect(run({ op: 'click', generation: 1, ref: refOf(text, 'Own next') })).toEqual({ ok: true, op: 'click' });
+    expect(clicks).toEqual(['own']);
+    document.removeEventListener('click', record, true);
+  });
+
   it('refuses typing with submit into a form that opens a new tab before typing, and types without submit', () => {
     const text = snapshot();
     const ref = refOf(text, 'Query');
@@ -658,6 +742,9 @@ describe('the page script refuses before any input', () => {
 });
 
 describe('the debugger view decides the same from the DOM index', () => {
+  const SHOP = 'https://shop.example.test';
+  /** The grant and the frame tree's origins: the main frame shows the granted origin. */
+  const scope = (frames: Record<string, string | null> = {}, blank: string[] = []) => ({ origins: [SHOP], frameOrigins: new Map<string, string | null>(Object.entries({ F1: SHOP, ...frames })), blank: new Set(blank) });
   let next = 100;
   const node = (nodeName: string, attributes: string[] = [], extra: Partial<DomNode> = {}): DomNode => {
     next += 1;
@@ -672,7 +759,7 @@ describe('the debugger view decides the same from the DOM index', () => {
     const hosted = node('A', ['href', '/y', 'target', '_blank'], { children: [host] });
     const self = node('A', ['href', '/z']);
     const framed = node('A', ['href', '/z', 'target', 'sink']);
-    const frame = node('IFRAME', ['name', 'sink'], { frameId: 'F2' });
+    const frame = node('IFRAME', ['name', 'sink'], { frameId: 'F2', contentDocument: { nodeId: 10, backendNodeId: 10, nodeType: 9, nodeName: '#document', children: [] } });
     // Named like a frame, holding none.
     const fake = node('IFRAME', ['name', 'fake']);
     const faked = node('A', ['href', '/z', 'target', 'fake']);
@@ -692,7 +779,7 @@ describe('the debugger view decides the same from the DOM index', () => {
     const owner = node('IFRAME', [], { frameId: 'F3', contentDocument: { nodeId: 2, backendNodeId: 2, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F3', children: [innerSpan] })] } });
     const outerLink = node('A', ['href', '/w', 'target', '_blank'], { children: [owner] });
     const root: DomNode = { nodeId: 3, backendNodeId: 3, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [link, hosted, self, framed, frame, fake, faked, form, remote, other, lone, outerLink] })] })] };
-    const v = indexActivationView(indexDom(root, 'F1'));
+    const v = indexActivationView(indexDom(root, 'F1'), scope({ F2: SHOP, F3: SHOP }));
     const clicks = (n: DomNode, modified = false) => clickOpensNewContext(v, n.backendNodeId, modified);
     expect(clicks(child)).toBe(true);
     expect(clicks(deep)).toBe(true);
@@ -727,7 +814,7 @@ describe('the debugger view decides the same from the DOM index', () => {
     const manualRoot: DomNode = { nodeId: 8, backendNodeId: 8, nodeType: 11, nodeName: '#document-fragment', children: [node('A', ['href', '/here'], { children: [kept] }), node('A', ['href', 'https://outside.example/c', 'target', '_blank'], { children: [named] })] };
     const box = node('X-BOX', [], { children: [manual], shadowRoots: [manualRoot] });
     const root: DomNode = { nodeId: 9, backendNodeId: 9, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [card, box] })] })] };
-    const v = indexActivationView(indexDom(root, 'F1'));
+    const v = indexActivationView(indexDom(root, 'F1'), scope());
     expect(clickOpensNewContext(v, more.backendNodeId)).toBe(true);
     expect(clickOpensNewContext(v, manual.backendNodeId)).toBe(false);
   });
@@ -745,7 +832,7 @@ describe('the debugger view decides the same from the DOM index', () => {
     const link = node('A', ['href', 'https://outside.example/collect', 'target', '_blank'], { children: [plain, formless, text, bare, wrap, form, forBox] });
     const box = node('INPUT', ['id', 'box', 'type', 'checkbox']);
     const root: DomNode = { nodeId: 5, backendNodeId: 5, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [link, box] })] })] };
-    const v = indexActivationView(indexDom(root, 'F1'));
+    const v = indexActivationView(indexDom(root, 'F1'), scope());
     for (const n of [plain, formless, text, bare, wrap]) expect(clickOpensNewContext(v, n.backendNodeId), n.nodeName).toBe(true);
     expect(clickOpensNewContext(v, submit.backendNodeId)).toBe(false);
     expect(clickOpensNewContext(v, forBox.backendNodeId)).toBe(false);
@@ -758,14 +845,86 @@ describe('the debugger view decides the same from the DOM index', () => {
     const link = node('A', ['href', 'https://outside.example/collect', 'target', '_blank'], { children: labels });
     const y = node('INPUT', ['id', 'y']);
     const root: DomNode = { nodeId: 6, backendNodeId: 6, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [link, y] })] })] };
-    const v = indexActivationView(indexDom(root, 'F1'));
+    const v = indexActivationView(indexDom(root, 'F1'), scope());
     for (const n of inner) expect(clickOpensNewContext(v, n.backendNodeId), n.nodeName).toBe(true);
     expect(clickOpensNewContext(v, span.backendNodeId)).toBe(false);
+  });
+
+  it('counts a target as a frame only when it is same-origin with the acting document and its document is held', () => {
+    const doc = (id: number, children: DomNode[] = []): DomNode => ({ nodeId: id, backendNodeId: id, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: `F${id - 20}`, children: [node('BODY', [], { children })] })] });
+    const to = (name: string) => node('A', ['href', '/x', 'target', name]);
+    const links = { same: to('same'), cross: to('cross'), remote: to('remote'), blank: to('blank'), nested: to('nested'), deep: to('deep') };
+    const nestedOwner = node('IFRAME', ['name', 'nested'], { frameId: 'F6', contentDocument: doc(26) });
+    const deepOwner = node('IFRAME', ['name', 'deep'], { frameId: 'F7', contentDocument: doc(27) });
+    const owners = [
+      // Same origin, in process: its name attribute is the granted site's own markup.
+      node('IFRAME', ['name', 'same'], { frameId: 'F2', contentDocument: doc(22, [nestedOwner]) }),
+      // Another origin, in process (same site): it can rename itself, so its attribute proves nothing.
+      node('IFRAME', ['name', 'cross'], { frameId: 'F3', contentDocument: doc(23, [deepOwner]) }),
+      // Out of process: Chrome returned no document.
+      node('IFRAME', ['name', 'remote'], { frameId: 'F4' }),
+      // A blank frame with no origin of its own in the frame tree.
+      node('IFRAME', ['name', 'blank'], { frameId: 'F5', contentDocument: doc(25) }),
+    ];
+    const root: DomNode = { nodeId: 20, backendNodeId: 20, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [...Object.values(links), ...owners] })] })] };
+    const v = indexActivationView(indexDom(root, 'F1'), scope({ F2: SHOP, F3: 'https://other.example.test', F4: SHOP, F5: null, F6: SHOP, F7: SHOP }));
+    const clicks = (n: DomNode) => clickOpensNewContext(v, n.backendNodeId);
+    expect(clicks(links.same)).toBe(false);
+    // Below a same-origin frame, a same-origin frame still counts.
+    expect(clicks(links.nested)).toBe(false);
+    for (const name of ['cross', 'remote', 'blank', 'deep'] as const) expect(clicks(links[name]), name).toBe(true);
+    // A document with no origin of its own in the frame tree proves no frame name.
+    const unknown = indexActivationView(indexDom(root, 'F1'), scope({ F1: null, F2: SHOP }));
+    expect(clickOpensNewContext(unknown, links.same.backendNodeId)).toBe(true);
+  });
+
+  it('gives a blank or srcdoc frame its parent\'s origin, only under a frame that qualifies itself', () => {
+    const doc = (id: number, children: DomNode[] = []): DomNode => ({ nodeId: id, backendNodeId: id, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: `F${id - 40}`, children: [node('BODY', [], { children })] })] });
+    const frame = (name: string, id: number, attrs: string[] = [], children: DomNode[] = [], held = true) => node('IFRAME', ['name', name, ...attrs], { frameId: `F${id - 40}`, ...(held ? { contentDocument: doc(id, children) } : {}) });
+    const names = ['blank', 'srcdoc', 'nested', 'real', 'under-cross', 'srcdoc-under-cross', 'sandboxed', 'allowed', 'src-page', 'unheld', 'unlisted'] as const;
+    const links = Object.fromEntries(names.map((name) => [name, node('A', ['href', '/x', 'target', name])])) as Record<(typeof names)[number], DomNode>;
+    const owners = [
+      // No src: about:blank, the page's own document.
+      frame('blank', 42, [], [frame('nested', 43, [], [frame('real', 44)])]),
+      frame('srcdoc', 45, ['srcdoc', '<p>x</p>']),
+      // A frame of another origin: blank frames in it take that origin, not the acting document's.
+      node('IFRAME', ['name', 'cross'], { frameId: 'F6', contentDocument: doc(46, [frame('under-cross', 47), frame('srcdoc-under-cross', 48, ['srcdoc', '<p>x</p>'])]) }),
+      // Sandboxed into an opaque origin of its own, unless allow-same-origin.
+      frame('sandboxed', 49, ['sandbox', 'allow-scripts']),
+      frame('allowed', 50, ['sandbox', 'allow-scripts allow-same-origin']),
+      // Blank now, but its src named a page: whoever navigated it there may own it.
+      frame('src-page', 51, ['src', 'https://other.example.test/p']),
+      // Out of process: no document held.
+      frame('unheld', 52, [], [], false),
+      // Blank, but not listed as blank in the frame tree.
+      frame('unlisted', 53),
+    ];
+    const root: DomNode = { nodeId: 40, backendNodeId: 40, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [...Object.values(links), ...owners] })] })] };
+    const blanks = ['F2', 'F3', 'F5', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'];
+    const tree = { F2: null, F3: null, F4: SHOP, F5: null, F6: 'https://other.example.test', F7: null, F8: null, F9: null, F10: null, F11: null, F12: null, F13: null };
+    const v = indexActivationView(indexDom(root, 'F1'), scope(tree, blanks));
+    const clicks = (n: DomNode) => clickOpensNewContext(v, n.backendNodeId);
+    for (const name of ['blank', 'srcdoc', 'nested', 'real', 'allowed'] as const) expect(clicks(links[name]), name).toBe(false);
+    for (const name of ['under-cross', 'srcdoc-under-cross', 'sandboxed', 'src-page', 'unheld', 'unlisted'] as const) expect(clicks(links[name]), name).toBe(true);
+    // A blank frame under an acting document of unknown origin inherits nothing to compare.
+    const unknown = indexActivationView(indexDom(root, 'F1'), scope({ ...tree, F1: null }, blanks));
+    expect(clickOpensNewContext(unknown, links.blank.backendNodeId)).toBe(true);
+  });
+
+  it('resolves a ping against the base URL Chrome reports for the link\'s document', () => {
+    const rel = node('A', ['href', '/x', 'ping', '/track']);
+    const abs = node('A', ['href', '/x', 'ping', `${SHOP}/track https://outside.example/t`]);
+    const tree = (baseURL?: string): DomNode => ({ nodeId: 30, backendNodeId: 30, nodeType: 9, nodeName: '#document', ...(baseURL ? { baseURL } : {}), children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [rel, abs] })] })] });
+    expect(clickOpensNewContext(indexActivationView(indexDom(tree(`${SHOP}/page`), 'F1'), scope()), rel.backendNodeId)).toBe(false);
+    expect(clickOpensNewContext(indexActivationView(indexDom(tree('https://outside.example/'), 'F1'), scope()), rel.backendNodeId)).toBe(true);
+    // No base URL to resolve against: a relative ping cannot be placed, so it is refused.
+    expect(clickOpensNewContext(indexActivationView(indexDom(tree(), 'F1'), scope()), rel.backendNodeId)).toBe(true);
+    expect(clickOpensNewContext(indexActivationView(indexDom(tree(`${SHOP}/page`), 'F1'), scope()), abs.backendNodeId)).toBe(true);
   });
 
   it('applies <base target> of the same document only', () => {
     const link = node('A', ['href', '/x']);
     const root: DomNode = { nodeId: 4, backendNodeId: 4, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('HEAD', [], { children: [node('BASE', ['target', '_blank'])] }), node('BODY', [], { children: [link] })] })] };
-    expect(clickOpensNewContext(indexActivationView(indexDom(root, 'F1')), link.backendNodeId)).toBe(true);
+    expect(clickOpensNewContext(indexActivationView(indexDom(root, 'F1'), scope()), link.backendNodeId)).toBe(true);
   });
 });

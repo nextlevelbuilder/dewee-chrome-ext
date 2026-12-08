@@ -7,7 +7,7 @@
  *
  * Built from `declarativeNetRequest` session rules scoped to tab ids (they need no host access to
  * the blocked site, never touch any other tab, and are gone when the browser closes):
- * - one `block` rule for documents (`main_frame`, `sub_frame`) in the fenced tabs;
+ * - one `block` rule for documents (`main_frame`, `sub_frame`) and pings (`ping`) in the fenced tabs;
  * - one higher `allow` rule per granted origin, for the tabs whose grant holds it.
  *
  * The whole rule set is derived from the session's state each time and replaced in one atomic
@@ -16,8 +16,13 @@
  */
 import { browser } from 'wxt/browser';
 
-/** Document loads. Scripts, images and `fetch` of a granted page are the page's own and stay untouched. */
-export const FENCED_RESOURCE_TYPES = ['main_frame', 'sub_frame'] as const;
+/**
+ * Document loads, and pings: Chrome sends the hyperlink-auditing ping of a followed `<a ping>` (and
+ * `navigator.sendBeacon`) as resource type `ping`, which leaves when the agent clicks such a link
+ * whether or not the navigation itself is allowed. Scripts, images and `fetch` of a granted page are
+ * the page's own and stay untouched.
+ */
+export const FENCED_RESOURCE_TYPES = ['main_frame', 'sub_frame', 'ping'] as const;
 const BLOCK_PRIORITY = 1;
 const ALLOW_PRIORITY = 2;
 

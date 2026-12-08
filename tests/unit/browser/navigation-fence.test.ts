@@ -50,7 +50,7 @@ describe('fenceRules', () => {
     expect(fenceRules(new Map())).toEqual([]);
   });
 
-  it('blocks documents in the fenced tabs and allows each granted origin for the tabs whose grant holds it', () => {
+  it('blocks documents and pings in the fenced tabs and allows each granted origin for the tabs whose grant holds it', () => {
     const rules = fenceRules(
       new Map([
         [7, [SHOP]],
@@ -58,9 +58,9 @@ describe('fenceRules', () => {
       ]),
     );
     expect(rules).toEqual([
-      { id: 1, priority: 1, action: { type: 'block' }, condition: { tabIds: [3, 7], resourceTypes: ['main_frame', 'sub_frame'] } },
-      { id: 2, priority: 2, action: { type: 'allow' }, condition: { urlFilter: '|https://docs.example.test:8443/', tabIds: [3], resourceTypes: ['main_frame', 'sub_frame'] } },
-      { id: 3, priority: 2, action: { type: 'allow' }, condition: { urlFilter: '|https://shop.example.test/', tabIds: [3, 7], resourceTypes: ['main_frame', 'sub_frame'] } },
+      { id: 1, priority: 1, action: { type: 'block' }, condition: { tabIds: [3, 7], resourceTypes: ['main_frame', 'sub_frame', 'ping'] } },
+      { id: 2, priority: 2, action: { type: 'allow' }, condition: { urlFilter: '|https://docs.example.test:8443/', tabIds: [3], resourceTypes: ['main_frame', 'sub_frame', 'ping'] } },
+      { id: 3, priority: 2, action: { type: 'allow' }, condition: { urlFilter: '|https://shop.example.test/', tabIds: [3, 7], resourceTypes: ['main_frame', 'sub_frame', 'ping'] } },
     ]);
   });
 
@@ -87,6 +87,11 @@ describe('fenceRules', () => {
       expect(verdict(rules, 7, url), url).toBe('block');
       expect(verdict(rules, 7, url, 'sub_frame'), url).toBe('block');
     }
+    // A hyperlink-auditing ping (or a beacon) to a granted origin goes out; anywhere else it is blocked.
+    expect(verdict(rules, 7, `${SHOP}/track`, 'ping')).toBe('allow');
+    expect(verdict(rules, 7, 'https://attacker.example.test/ping?d=secret', 'ping')).toBe('block');
+    expect(verdict(rules, 7, 'https://shop.example.test.attacker.test/ping', 'ping')).toBe('block');
+    expect(verdict(rules, 8, 'https://attacker.example.test/ping', 'ping')).toBe('none');
     // Subresources of a granted page and every other tab are not touched.
     expect(verdict(rules, 7, 'https://cdn.example.test/app.js', 'script')).toBe('none');
     expect(verdict(rules, 8, 'https://attacker.example.test/')).toBe('none');
