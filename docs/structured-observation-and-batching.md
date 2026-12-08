@@ -6,7 +6,7 @@ extension's side of [dewee#1672](https://github.com/nextlevelbuilder/dewee/issue
 a proposal until the Gateway declares them; the golden examples live in
 [`tests/contract-fixtures/relay-extensions-proposed/`](../tests/contract-fixtures/relay-extensions-proposed/contract.json)
 and are meant to be replaced by a fixture vendored from the Gateway
-(`scripts/sync-dewee-contract.mjs`), as for [contract v1](connected-browser-relay-contract.md).
+(`scripts/sync-dewee-contract.mjs`), as for the [relay contract](connected-browser-relay-contract.md).
 
 Both extensions sit on top of [relay contract 2](connected-browser-relay-contract.md#relay-contract-2), which they do not change.
 They are off by default, and a Gateway or Dewee Cloud that does not know them keeps working exactly
