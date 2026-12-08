@@ -1,4 +1,5 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { DeweeApiError } from '@/api/errors';
 import type { PanelState } from '@/browser/panel-state';
@@ -219,6 +220,33 @@ describe('useRecorder', () => {
     expect(request).not.toHaveBeenCalled();
     expect(inject).not.toHaveBeenCalled();
     expect(result.current.phase).toBe('idle');
+  });
+
+  it('keeps a recording started by the render that turned it on, before that render ran its effects', async () => {
+    const { port, recorderApi } = api();
+    allow(true);
+    let starting: Promise<void> = Promise.resolve();
+    // A layout effect runs after the commit and before the passive effects, the window a press
+    // lands in when it comes as soon as the Record button exists.
+    const { result, rerender } = renderHook(
+      (gate: RecorderGate) => {
+        const controls = useRecorder(tab, gate, recorderApi);
+        const { start } = controls;
+        useLayoutEffect(() => {
+          if (gate.enabled) starting = start();
+        }, [gate.enabled, start]);
+        return controls;
+      },
+      { initialProps: { enabled: false, scope: 'ws_1' } as RecorderGate },
+    );
+    await act(async () => {
+      rerender(ON);
+      await starting;
+    });
+    expect(result.current).toMatchObject({ phase: 'recording', origin: ORIGIN });
+    act(() => port.receive(CLICK));
+    expect(result.current.steps).toEqual([CLICK.step]);
+    expect(port.disconnected).toBe(false);
   });
 
   it.each([

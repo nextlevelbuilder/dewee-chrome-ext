@@ -84,11 +84,9 @@ const recorder = () => screen.getByTestId('recorder');
 /** Presses Record on the front tab and records one click, as far as the bar showing it. */
 async function record(): Promise<FakeSession> {
   render(<Shell />);
-  const button = await screen.findByRole('button', { name: 'Record a workflow on shop.example.test' });
-  // The render that showed the button finishes its effects before a person can press it; without
-  // this the press can land in between on a busy machine, and the recording is ended at once.
-  await act(async () => {});
-  fireEvent.click(button);
+  // Pressed as soon as the button exists, which may be before the render that showed it has run
+  // its effects: the recording must survive that.
+  fireEvent.click(await screen.findByRole('button', { name: 'Record a workflow on shop.example.test' }));
   await waitFor(() => expect(recorder().dataset.state).toBe('recording'));
   const session = sessions.at(-1)!;
   act(() => session.events.step({ action: 'click', locator: { role: 'link', name: 'Invoices', exact: true } }));
