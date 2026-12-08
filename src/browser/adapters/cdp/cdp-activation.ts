@@ -76,7 +76,8 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>): Activa
       const base = first(frame, (candidate) => candidate.tag === 'BASE' && candidate.attrs.has('target'));
       return base === null ? null : (info(base)?.attrs.get('target') ?? null);
     },
-    hasFrame: (name) => [...index.values()].some((node) => (node.tag === 'IFRAME' || node.tag === 'FRAME') && node.attrs.get('name') === name),
+    // Only an element that holds a frame (an SVG-namespaced `iframe`, say, holds none).
+    hasFrame: (name) => [...index.values()].some((node) => (node.tag === 'IFRAME' || node.tag === 'FRAME') && node.childFrame !== undefined && node.attrs.get('name') === name),
   };
   return view;
 }

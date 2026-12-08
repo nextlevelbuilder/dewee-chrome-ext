@@ -202,6 +202,9 @@ describe('the debugger view decides the same from the DOM index', () => {
     const self = node('A', ['href', '/z']);
     const framed = node('A', ['href', '/z', 'target', 'sink']);
     const frame = node('IFRAME', ['name', 'sink'], { frameId: 'F2' });
+    // Named like a frame, holding none.
+    const fake = node('IFRAME', ['name', 'fake']);
+    const faked = node('A', ['href', '/z', 'target', 'fake']);
     const field = node('INPUT', ['name', 'q']);
     const submit = node('BUTTON');
     const plain = node('BUTTON', ['type', 'button']);
@@ -217,7 +220,7 @@ describe('the debugger view decides the same from the DOM index', () => {
     const innerSpan = node('SPAN');
     const owner = node('IFRAME', [], { frameId: 'F3', contentDocument: { nodeId: 2, backendNodeId: 2, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F3', children: [innerSpan] })] } });
     const outerLink = node('A', ['href', '/w', 'target', '_blank'], { children: [owner] });
-    const root: DomNode = { nodeId: 3, backendNodeId: 3, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [link, hosted, self, framed, frame, form, remote, other, lone, outerLink] })] })] };
+    const root: DomNode = { nodeId: 3, backendNodeId: 3, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [link, hosted, self, framed, frame, fake, faked, form, remote, other, lone, outerLink] })] })] };
     const v = indexActivationView(indexDom(root, 'F1'));
     const clicks = (n: DomNode, modified = false) => clickOpensNewContext(v, n.backendNodeId, modified);
     expect(clicks(child)).toBe(true);
@@ -225,6 +228,7 @@ describe('the debugger view decides the same from the DOM index', () => {
     expect(clicks(self)).toBe(false);
     expect(clicks(self, true)).toBe(true);
     expect(clicks(framed)).toBe(false);
+    expect(clicks(faked)).toBe(true);
     expect(clicks(submit)).toBe(true);
     expect(clicks(remote)).toBe(true);
     expect(clicks(plain)).toBe(false);
