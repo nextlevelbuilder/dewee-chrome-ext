@@ -1,0 +1,16 @@
+{
+  "schema": "dewee.browser-relay.v2",
+  "kind": "attach",
+  "payload": {
+    "device_id": "22222222-2222-4222-8222-222222222222",
+    "capabilities": ["standard", "advanced"],
+    "shared_tab_contract": 1,
+    "webmcp_contract": 1,
+    "relay_contract": 2
+  },
+  "response": {
+    "device_id": "22222222-2222-4222-8222-222222222222",
+    "grants": [],
+    "relay_contract": 2
+  }
+}

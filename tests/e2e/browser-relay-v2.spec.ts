@@ -135,7 +135,7 @@ test('waits for a condition and presses a safe key combination', async ({ servic
   expect(await run('wait', { tab: 't1', until: 'text', text: 'Timer finished' })).toMatchObject({ ok: true, result: { tab: 't1' } });
   await expect(page.locator('#status')).toHaveText('Timer finished');
   expect(await run('wait', { tab: 't1', until: 'text_gone', text: 'Ready' })).toMatchObject({ ok: true });
-  expect(await run('wait', { tab: 't1', until: 'url_contains', text: '/primitives' })).toMatchObject({ ok: true });
+  expect(await run('wait', { tab: 't1', until: 'url_contains', url_substring: '/primitives' })).toMatchObject({ ok: true });
   expect(await run('wait', { tab: 't1', until: 'dom_idle' })).toMatchObject({ ok: true });
   await expectRefused('wait', { tab: 't1', until: 'network_idle' });
   expect(await run('wait', { tab: 't1', until: 'text', text: 'This text never appears' }, { deadlineMs: 3_000 })).toMatchObject({ ok: false });
@@ -208,7 +208,7 @@ test('moves back, forward and reloads within the grant', async ({ serviceWorker,
   await expectRefused('history', { tab: 't1', op: 'back', url: `${siteOrigin}/account` });
 
   expect(await run('click', { tab: 't1', ref: refOf(text, 'Next page'), generation })).toMatchObject({ ok: true });
-  expect(await run('wait', { tab: 't1', until: 'url_contains', text: '/primitives/next' })).toMatchObject({ ok: true });
+  expect(await run('wait', { tab: 't1', until: 'url_contains', url_substring: '/primitives/next' })).toMatchObject({ ok: true });
 
   expect(await run('history', { tab: 't1', op: 'back' })).toMatchObject({ ok: true, result: { tab: 't1', url: `${siteOrigin}/primitives`, title: 'E2E Primitives' } });
   expect(await run('history', { tab: 't1', op: 'forward' })).toMatchObject({ ok: true, result: { tab: 't1', url: `${siteOrigin}/primitives/next`, title: 'E2E Next' } });

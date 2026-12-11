@@ -15,8 +15,18 @@ type BatchCommand = Extract<BrowserCommand, { action: 'batch' }>;
 type BatchResult = ActionResult['batch'];
 /** Batches and observations negotiated and turned on, unless the test says otherwise. */
 const setup = (options: SetupOptions = {}) => baseSetup({ batch: true, observation: true, ...options });
-const step = <A extends BatchStep['action']>(id: string, action: A, params: Record<string, unknown> = {}): BatchStep => ({ id, action, params: { tab: 't1', ...params } }) as BatchStep;
-const batch = (steps: BatchStep[], overrides: Partial<BatchCommand> = {}) => command('batch', { tab: 't1', steps }, overrides);
+/** Steps go by their place in the batch; the tests name them so receipts read as `name:outcome`. */
+const labels = new WeakMap<BatchStep, string>();
+let lastLabels: string[] = [];
+const step = <A extends BatchStep['action']>(label: string, action: A, params: Record<string, unknown> = {}): BatchStep => {
+  const made = { action, params: { tab: 't1', ...params } } as BatchStep;
+  labels.set(made, label);
+  return made;
+};
+const batch = (steps: BatchStep[], overrides: Partial<BatchCommand> = {}) => {
+  lastLabels = steps.map((made, index) => labels.get(made) ?? String(index));
+  return command('batch', { tab: 't1', steps }, overrides);
+};
 const click = (id: string, ref = 'e1') => step(id, 'click', { ref, generation: 1 });
 const typeInto = (id: string, text = 'hello') => step(id, 'type', { ref: 'e2', generation: 1, text });
 
@@ -34,7 +44,7 @@ async function asked(t: ReturnType<typeof setup>): Promise<void> {
 /** The delay the tests use for a `wait` step; the executor's own short waits are not confused with it. */
 const WAIT_MS = 4321;
 
-const receipts = (result: BatchResult) => result.steps.map((s) => (s.ok ? `${s.id}:ok` : `${s.id}:${s.error.code}`));
+const receipts = (result: BatchResult) => result.steps.map((s) => `${lastLabels[s.index]}:${s.ok ? 'ok' : s.error_code}`);
 
 /** A page with an ordinary button (e1), a text field (e2) and a button that needs confirmation (e3). */
 function page(extra: (request: DriverRequest) => DriverResponse | undefined = () => undefined) {
@@ -61,7 +71,7 @@ describe('batch: a run to the end', () => {
     t.ownTab();
     const result = await report(t.run(batch([step('a', 'snapshot'), typeInto('b'), click('c'), step('d', 'scroll', { direction: 'down' }), step('e', 'observe')])));
     expect(receipts(result)).toEqual(['a:ok', 'b:ok', 'c:ok', 'd:ok', 'e:ok']);
-    expect(result).toMatchObject({ tab: 't1', url: `${ORIGIN}/cart`, completed_count: 5, effect_unknown: false });
+    expect(result).toMatchObject({ tab: 't1', completed_count: 5, effect_unknown: false });
     expect(result.stopped_reason).toBeUndefined();
     expect(result.steps[1]).toMatchObject({ action: 'type', result: { tab: 't1', value: 'hello' } });
     expect(result.steps[4]).toMatchObject({ action: 'observe', result: { schema: 'structured_observation_v2', generation: 1, engine: 'standard' } });
@@ -136,8 +146,8 @@ describe('batch: the first failure ends it', () => {
     const result = await report(t.run(batch([click('a'), step('b', 'snapshot')])));
     expect(receipts(result)).toEqual(['a:origin_not_granted']);
     expect(result).toMatchObject({ stopped_reason: 'origin_not_granted', effect_unknown: true });
-    // The page it ended on is not in the grant: its address is not reported.
-    expect(result.url).toBeUndefined();
+    // The report never names the page the tab ended on.
+    expect(result).not.toHaveProperty('url');
     expect(opsOf(t.pageCalls)).not.toContain('snapshot');
   });
 });
@@ -240,9 +250,8 @@ describe('batch: every step is checked against the live state', () => {
     t.browserTabs.set(7, { id: 7, url: `${ORIGIN}/cart`, title: 'Cart', status: 'complete', active: true });
     t.tabs.add(7, GRANT_ID, AGENT_ID, { handle, shared: true });
     hook.fire = () => (t.browserTabs.get(7)!.url = 'https://evil.example.test/');
-    const steps = [{ id: 'w', action: 'wait', params: { tab: handle, ms: WAIT_MS } }, { id: 'c', action: 'click', params: { tab: handle, ref: 'e1', generation: 1 } }] as BatchStep[];
-    const shared = command('batch', { tab: handle, steps }, { grant_tab: handle, grant_origin: ORIGIN });
-    const result = await report(t.run(shared));
+    const steps = [step('w', 'wait', { tab: handle, ms: WAIT_MS }), step('c', 'click', { tab: handle, ref: 'e1', generation: 1 })];
+    const result = await report(t.run(batch(steps, { params: { tab: handle, steps }, grant_tab: handle, grant_origin: ORIGIN })));
     expect(receipts(result)).toEqual(['w:ok', 'c:origin_not_allowed']);
     expect(t.clicks()).toBe(0);
   });

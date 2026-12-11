@@ -538,7 +538,8 @@ export class Executor {
         // The page's hover handlers run: a menu may open, a request may go out.
         context.sideEffect = true;
         await this.page(tab.tabId, { op: 'hover', origins, generation, ref }, signal);
-        return { tab: tab.handle };
+        // The page it is on must still be in the grant, or nothing about it is returned.
+        return this.inline(command, grant, tab, signal, await this.landed(tab, grant));
       }
       case 'select': {
         const { ref, generation, value, label } = command.params;
@@ -601,12 +602,12 @@ export class Executor {
           tab: tab.handle,
           url: read.url,
           title: read.title,
-          generation: tab.generation,
           kind: read.kind,
           ...(read.text !== undefined ? { text: read.text } : {}),
           ...(read.rows !== undefined ? { rows: read.rows } : {}),
           ...(read.links !== undefined ? { links: read.links } : {}),
-          ...(read.value !== undefined ? { value: read.value } : {}),
+          // An attribute the element does not have (or an address that is not a web one) comes back as no value.
+          ...(read.value !== undefined && read.value !== null ? { value: read.value } : {}),
           truncated: read.truncated,
         };
       }
@@ -647,7 +648,7 @@ export class Executor {
           if (op !== 'reload') await go(undo).catch(() => false);
           throw new CommandError(checked.code, 'That page is outside the grant; the tab was taken back');
         }
-        return { tab: tab.handle, url: info.url ?? '', title: info.title ?? '' };
+        return this.inline(command, grant, tab, signal, { tab: tab.handle, url: info.url ?? '', title: info.title ?? '' });
       }
       case 'wait': {
         if ('ms' in command.params) {
@@ -788,6 +789,7 @@ export class Executor {
               // Step receipts carry the code: a contract 1 Gateway is never sent one it does not know.
               codeOf: (error) => (error instanceof CommandError ? wireErrorCode(error.code, this.deps.relayContract?.() ?? 1) : 'internal'),
               messageOf: (error) => (error instanceof CommandError ? error.message : 'internal'),
+              detailsOf: (error) => (error instanceof CommandError ? error.details : undefined),
             },
             signal,
             context,
@@ -870,7 +872,7 @@ export class Executor {
     const { api, guard } = this.deps;
     const origins = grant.origins;
     const until: WaitUntil = 'until' in params ? params.until : 'text';
-    const budget = this.remaining(command, WAIT_MAX_MS);
+    const budget = this.remaining(command, ('timeout_ms' in params ? params.timeout_ms : undefined) ?? WAIT_MAX_MS);
     const started = this.now();
     // Time the page and the sleeps were asked to take counts too, so the wait ends even if the clock stands still.
     let asked = 0;
@@ -888,10 +890,10 @@ export class Executor {
           if (until === 'ref_gone') return;
           throw new CommandError('stale_ref', 'The page changed since that snapshot');
         }
-        if (until === 'url_contains' && 'text' in params) {
+        if ('url_substring' in params) {
           const info = await this.tabInfo(tab.tabId);
           ensure(await guard.checkUrl(info.url, grant));
-          if ((info.url ?? '').includes(params.text)) return;
+          if ((info.url ?? '').includes(params.url_substring)) return;
           if (left <= 0) throw timedOut();
           asked += Math.min(WAIT_URL_POLL_MS, left);
           await this.sleep(Math.min(WAIT_URL_POLL_MS, left), signal);
@@ -906,6 +908,7 @@ export class Executor {
               until: until as Exclude<WaitUntil, 'url_contains'>,
               ...('text' in params ? { text: params.text } : {}),
               ...('ref' in params ? { ref: params.ref, generation: params.generation } : {}),
+              ...('idle_ms' in params && params.idle_ms !== undefined ? { idleMs: params.idle_ms } : {}),
               timeoutMs: slice,
             },
             signal,

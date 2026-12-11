@@ -5,10 +5,11 @@
 //   relay      Connected Browser Relay v1: error codes, actions, press keys, capabilities and
 //              limits. Dewee keeps these as Go declarations, not as a fixture file, so they are
 //              read out of the Go source; anything the reader cannot resolve stops the sync.
+//   relay-v2   Connected Browser Relay v2: the golden JSON Schema and examples, copied as they are.
 //   page-context  Page Context Attachment v1: the envelope versions, limits, formats and refusal
 //              reasons from the Go source, and the example envelope from the contract document.
 //
-// Usage: node scripts/sync-dewee-contract.mjs [<path-to-dewee-checkout>] [--contract ui-action|relay|page-context] [--check]
+// Usage: node scripts/sync-dewee-contract.mjs [<path-to-dewee-checkout>] [--contract ui-action|relay|relay-v2|page-context] [--check]
 //   --contract  only that contract (default: all)
 //   --check     write nothing; exit 1 when a vendored fixture differs from the checkout
 import { execFileSync } from 'node:child_process';
@@ -66,21 +67,26 @@ function relayContract() {
   };
   const names = (text) => [...text.matchAll(/^\s*([A-Za-z_]\w*)\s*=/gm)].map((match) => match[1]);
 
-  const errorCodes = names(block(errors, '// Contract error codes returned to the agent and recorded on receipts.\nconst (', ')', 'the contract error codes')).map(constant);
+  const declaredCodes = names(block(errors, '// Contract error codes returned to the agent and recorded on receipts.\nconst (', ')', 'the contract error codes')).map(constant);
   const managementCodes = names(block(errors, '// error codes (NOT_FOUND, RESOURCE_EXHAUSTED, FAILED_PRECONDITION).\nconst (', ')', 'the management codes')).map(constant);
-  // The codes a device may report must be the same list: a code missing from either is a contract change.
-  const reportable = [...block(errors, 'var contractCodes = map[string]bool{', '}', 'the reportable codes').matchAll(/([A-Za-z_]\w*):\s*true/g)].map((match) => constant(match[1]));
-  if (errorCodes.length === 0 || [...errorCodes].sort().join() !== [...reportable].sort().join()) throw new Error('relay contract: the contract error codes and the reportable codes differ');
+  // The codes a device may report: contract 1's, then the ones contract 2 adds. Together they must be
+  // the declared list: a code missing from either side is a contract change.
+  const codesOf = (name, what) => [...block(errors, `var ${name} = map[string]bool{`, '}', what).matchAll(/([A-Za-z_]\w*):\s*true/g)].map((match) => constant(match[1]));
+  const reportable = codesOf('v1ContractCodes', 'the contract 1 reportable codes');
+  const v2Only = codesOf('v2OnlyContractCodes', 'the contract 2 reportable codes');
+  if (declaredCodes.length === 0 || [...declaredCodes].sort().join() !== [...reportable, ...v2Only].sort().join()) throw new Error('relay contract: the contract error codes and the reportable codes differ');
 
   const actions = {};
-  const rows = block(policy, 'var actions = map[string]actionSpec{', '}', 'the action table').split('\n').filter((line) => line.trim());
+  const rows = block(policy, 'var actions = map[string]actionSpec{', '}', 'the action table').split('\n').filter((line) => line.trim() && !line.trim().startsWith('//'));
   for (const row of rows) {
     const match = /^\s*(?:"([^"]+)"|([A-Za-z_]\w*)):\s*\{(.*)\},$/.exec(row);
     if (!match) throw new Error(`relay contract: cannot read the action row ${row.trim()}`);
     const fields = Object.fromEntries(match[3].split(',').map((field) => field.split(':').map((part) => part.trim())));
-    const known = ['class', 'capability', 'advanced', 'needsTab', 'hasURL'];
+    const known = ['class', 'capability', 'advanced', 'needsTab', 'hasURL', 'v2Only'];
     const unknown = Object.keys(fields).filter((field) => !known.includes(field));
     if (unknown.length) throw new Error(`relay contract: unknown action field ${unknown.join(', ')}`);
+    // Contract 2 actions are in the contract 2 fixture (the Gateway's golden schema), not here.
+    if (fields.v2Only === 'true') continue;
     actions[match[1] ?? constant(match[2])] = {
       class: constant(fields.class),
       capability: constant(fields.capability),
@@ -89,11 +95,14 @@ function relayContract() {
       has_url: fields.hasURL === 'true',
     };
   }
-  const pressKeys = [...block(`${policy}\n`, 'var pressKeys = []string{', '', 'the press keys').matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  // Declared alone or inside a `var (...)` block, on one line or several.
+  const pressList = /\bpressKeys\s*=\s*\[\]string\{([^}]*)\}/.exec(policy);
+  if (!pressList) throw new Error('relay contract: cannot find the press keys in the Dewee source');
+  const pressKeys = [...pressList[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
   if (Object.keys(actions).length === 0 || pressKeys.length === 0) throw new Error('relay contract: the action table or the press keys are empty');
 
   return {
-    error_codes: errorCodes,
+    error_codes: reportable,
     management_codes: managementCodes,
     actions,
     press_keys: pressKeys,
@@ -113,6 +122,16 @@ function relayContract() {
       screenshot_max_bytes: constant('MaxScreenshotBytes'),
     },
   };
+}
+
+// ---- relay contract 2 ---------------------------------------------------------------------
+
+/** Connected Browser Relay v2: the Gateway's frozen JSON Schema and examples, copied as they are. */
+function relayV2Files() {
+  const source = join(dewee, 'internal/browserrelay/testdata');
+  const files = { 'schema.json': read(join(source, 'browser-relay.v2.schema.golden.json')) };
+  for (const name of readdirSync(join(source, 'examples')).sort()) files[`examples/${name}`] = read(join(source, 'examples', name));
+  return files;
 }
 
 // ---- page-context --------------------------------------------------------------------------
@@ -157,6 +176,7 @@ const contracts = {
     files: () => ({ 'contract.json': `${JSON.stringify(relayContract(), null, 2)}\n` }),
     source: { files: RELAY_SOURCES },
   },
+  'relay-v2': { target: 'tests/contract-fixtures/connected-browser-relay-v2', files: relayV2Files },
   'page-context': {
     target: 'tests/contract-fixtures/page-context-v1',
     files: () => ({ 'contract.json': `${JSON.stringify(pageContextContract(), null, 2)}\n` }),

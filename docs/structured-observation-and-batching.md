@@ -113,9 +113,9 @@ Params:
 
 ```json
 { "tab": "t1", "steps": [
-  { "id": "fill", "action": "type", "params": { "tab": "t1", "ref": "e1", "generation": 4, "text": "ada@example.com" } },
-  { "id": "settle", "action": "wait", "params": { "tab": "t1", "ms": 200 } },
-  { "id": "look", "action": "observe", "params": { "tab": "t1" } }
+  { "action": "type", "params": { "tab": "t1", "ref": "e1", "generation": 4, "text": "ada@example.com" } },
+  { "action": "wait", "params": { "tab": "t1", "ms": 200 } },
+  { "action": "observe", "params": { "tab": "t1" } }
 ] }
 ```
 
@@ -123,8 +123,8 @@ Params:
   `params` is exactly the params of that action alone and is validated against it before anything
   runs. Never in a batch: `open`, `navigate`, `close`, `tabs`, `screenshot`, the WebMCP actions and
   `batch` itself.
-- One tab per batch (every step's `tab` equals the batch's). 1–8 steps, unique ids
-  (`[A-Za-z0-9_-]{1,32}`), at most 2 page reads, steps at most 64 KiB serialized, receipts at most
+- One tab per batch (every step's `tab` equals the batch's). 1–8 steps, named by their
+  place in the list (`index`, from 0), at most 2 page reads, steps at most 64 KiB serialized, receipts at most
   384 KiB. The command's `deadline` and the local 2-minute cap cover the whole batch.
 - The envelope `class` must be `interact` when any step sends input (`click`, `type`, `press`) and
   `read` otherwise; the grant then needs `browser.control` or `browser.read` accordingly. A read
@@ -133,10 +133,10 @@ Params:
 Result:
 
 ```json
-{ "tab": "t1", "url": "…", "title": "…",
+{ "tab": "t1",
   "steps": [
-    { "id": "fill", "action": "type", "ok": true, "result": { "tab": "t1", "url": "…", "title": "…", "value": "ada@example.com" } },
-    { "id": "go", "action": "click", "ok": false, "error": { "code": "stale_ref", "message": "…" } }
+    { "index": 0, "action": "type", "ok": true, "result": { "tab": "t1", "url": "…", "title": "…", "value": "ada@example.com" } },
+    { "index": 1, "action": "click", "ok": false, "error_code": "stale_ref" }
   ],
   "completed_count": 1, "stopped_reason": "stale_ref", "effect_unknown": false }
 ```
@@ -144,11 +144,11 @@ Result:
 - `steps` holds one receipt per step that was started, in order: `completed_count` successful ones,
   then at most one failed one. Nothing runs after a failure and no step is retried. A successful
   receipt's `result` is the v1 result of that action.
-- `stopped_reason` is the failed step's error code. Absent when every step ran.
+- `stopped_reason` is the failed step's `error_code`. Absent when every step ran. A failed
+  receipt carries `error_details` only for `element_obscured` and `human_step_required`.
 - `effect_unknown: true` means the failed step may have changed the page (input had gone out, or
   the step ended `outcome_unknown`): reconcile with a read before doing anything else.
-- `url`/`title` describe the granted page the tab shows afterwards; they are absent when the page
-  left the grant.
+- The report names no page: read the tab afterwards to see where it is.
 - A step that fails for a reason of its own (stale ref, sensitive field, denied confirmation,
   element gone, off-grant page, …) ends the batch with `ok: true` and this report, so the Gateway
   learns which steps ran.

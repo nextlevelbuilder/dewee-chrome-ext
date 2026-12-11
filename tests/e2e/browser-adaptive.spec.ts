@@ -34,7 +34,7 @@ interface Observation {
   binding: Record<string, string>;
 }
 interface BatchReport {
-  steps: Array<{ id: string; ok: boolean; result?: Record<string, unknown>; error?: { code: string } }>;
+  steps: Array<{ index: number; ok: boolean; result?: Record<string, unknown>; error_code?: string }>;
   completed_count: number;
   stopped_reason?: string;
   effect_unknown: boolean;
@@ -68,7 +68,7 @@ const named = (observation: Observation, name: string): Observed => {
   if (!found) throw new Error(`no element named ${name}`);
   return found;
 };
-const receipts = (report: BatchReport) => report.steps.map((step) => (step.ok ? `${step.id}:ok` : `${step.id}:${step.error?.code}`));
+const receipts = (report: BatchReport) => report.steps.map((step) => `${step.index}:${step.ok ? 'ok' : step.error_code}`);
 
 /** The shared walk-through: observe, a batch that runs, and batches that are stopped by policy. */
 async function observeAndBatch(run: ReturnType<typeof connectedBrowser>['run'], panel: Page, sitePage: () => Page, engine: 'standard' | 'advanced', released: () => Promise<void> = async () => undefined) {
@@ -95,14 +95,14 @@ async function observeAndBatch(run: ReturnType<typeof connectedBrowser>['run'], 
   const done = await run('batch', {
     tab: 't1',
     steps: [
-      { id: 'fill', action: 'type', params: { tab: 't1', ref: email, generation, text: 'ada@example.test' } },
-      { id: 'go', action: 'click', params: { tab: 't1', ref: next, generation } },
-      { id: 'look', action: 'observe', params: { tab: 't1' } },
+      { action: 'type', params: { tab: 't1', ref: email, generation, text: 'ada@example.test' } },
+      { action: 'click', params: { tab: 't1', ref: next, generation } },
+      { action: 'observe', params: { tab: 't1' } },
     ],
   });
   expect(done.ok).toBe(true);
   const report = done.result as unknown as BatchReport;
-  expect(receipts(report)).toEqual(['fill:ok', 'go:ok', 'look:ok']);
+  expect(receipts(report)).toEqual(['0:ok', '1:ok', '2:ok']);
   expect(report).toMatchObject({ completed_count: 3, effect_unknown: false });
   expect(report).not.toHaveProperty('stopped_reason');
   await expect(sitePage().locator('#status')).toHaveText('Clicked next');
@@ -118,11 +118,11 @@ async function observeAndBatch(run: ReturnType<typeof connectedBrowser>['run'], 
   const blocked = await run('batch', {
     tab: 't1',
     steps: [
-      { id: 'secret', action: 'type', params: { tab: 't1', ref: password, generation, text: 'guess' } },
-      { id: 'never', action: 'type', params: { tab: 't1', ref: email, generation, text: 'changed@example.test' } },
+      { action: 'type', params: { tab: 't1', ref: password, generation, text: 'guess' } },
+      { action: 'type', params: { tab: 't1', ref: email, generation, text: 'changed@example.test' } },
     ],
   });
-  expect(receipts(blocked.result as unknown as BatchReport)).toEqual(['secret:sensitive_field']);
+  expect(receipts(blocked.result as unknown as BatchReport)).toEqual(['0:sensitive_field']);
   expect(blocked.result).toMatchObject({ completed_count: 0, stopped_reason: 'sensitive_field' });
   await expect(sitePage().locator('#pw')).toHaveValue('hunter2-e2e-secret');
   await expect(sitePage().locator('#email')).toHaveValue('ada@example.test');
@@ -131,26 +131,26 @@ async function observeAndBatch(run: ReturnType<typeof connectedBrowser>['run'], 
   const risky = relay.command('batch', {
     tab: 't1',
     steps: [
-      { id: 'wait', action: 'wait', params: { tab: 't1', ms: 10 } },
-      { id: 'delete', action: 'click', params: { tab: 't1', ref: named(observation, 'Delete account').ref, generation } },
-      { id: 'never', action: 'click', params: { tab: 't1', ref: next, generation } },
+      { action: 'wait', params: { tab: 't1', ms: 10 } },
+      { action: 'click', params: { tab: 't1', ref: named(observation, 'Delete account').ref, generation } },
+      { action: 'click', params: { tab: 't1', ref: next, generation } },
     ],
   });
   const drawer = panel.getByRole('dialog', { name: 'Browser control' });
   await drawer.getByRole('button', { name: 'Deny' }).click();
   const refused = await risky.outcome;
-  expect(receipts(refused.result as unknown as BatchReport)).toEqual(['wait:ok', 'delete:approval_denied']);
+  expect(receipts(refused.result as unknown as BatchReport)).toEqual(['0:ok', '1:approval_denied']);
   await expect(sitePage().locator('#status')).toHaveText('Clicked next');
   await released();
 
   // Stale refs are refused, not guessed, and a batch may not leave its tab or carry other actions.
-  const stale = await run('batch', { tab: 't1', steps: [{ id: 'old', action: 'click', params: { tab: 't1', ref: next, generation: generation + 5 } }] });
+  const stale = await run('batch', { tab: 't1', steps: [{ action: 'click', params: { tab: 't1', ref: next, generation: generation + 5 } }] });
   expect(stale.result).toMatchObject({ completed_count: 0, stopped_reason: 'stale_ref', effect_unknown: false });
   await released();
   for (const steps of [
-    [{ id: 'a', action: 'navigate', params: { tab: 't1', url: `${siteOrigin}/frames` } }],
-    [{ id: 'a', action: 'click', params: { tab: 't2', ref: next, generation } }],
-    [{ id: 'a', action: 'batch', params: { tab: 't1', steps: [] } }],
+    [{ action: 'navigate', params: { tab: 't1', url: `${siteOrigin}/frames` } }],
+    [{ action: 'click', params: { tab: 't2', ref: next, generation } }],
+    [{ action: 'batch', params: { tab: 't1', steps: [] } }],
   ]) {
     expect(await relayRefusal(relay.command('batch', { tab: 't1', steps }))).toBe('invalid_params');
   }
@@ -171,7 +171,7 @@ test.describe('turned off (the default)', () => {
     for (const attach of relay.attaches) expect(offersExtensions(attach)).toBe(false);
     expect(await run('open', { url: `${siteOrigin}/account` })).toMatchObject({ ok: true });
     expect(await relayRefusal(relay.command('observe', { tab: 't1' }))).toBe('unsupported_capability');
-    expect(await relayRefusal(relay.command('batch', { tab: 't1', steps: [{ id: 'a', action: 'wait', params: { tab: 't1', ms: 1 } }] }))).toBe('unsupported_capability');
+    expect(await relayRefusal(relay.command('batch', { tab: 't1', steps: [{ action: 'wait', params: { tab: 't1', ms: 1 } }] }))).toBe('unsupported_capability');
   });
 });
 
@@ -215,8 +215,8 @@ test.describe('turned on', () => {
     const running = relay.command('batch', {
       tab: 't1',
       steps: [
-        { id: 'wait', action: 'wait', params: { tab: 't1', ms: 3_000 } },
-        { id: 'go', action: 'click', params: { tab: 't1', ref: next, generation: observation.generation } },
+        { action: 'wait', params: { tab: 't1', ms: 3_000 } },
+        { action: 'click', params: { tab: 't1', ref: next, generation: observation.generation } },
       ],
     });
     await expect.poll(() => relay.acks).toContain(running.commandId);
@@ -227,7 +227,7 @@ test.describe('turned on', () => {
     expect(code).toBe('grant_revoked');
     await expect(sitePage.locator('#status')).toHaveText('Ready');
 
-    const after = await relay.command('batch', { tab: 't1', steps: [{ id: 'go', action: 'click', params: { tab: 't1', ref: next, generation: observation.generation } }] }, { grantId }).outcome;
+    const after = await relay.command('batch', { tab: 't1', steps: [{ action: 'click', params: { tab: 't1', ref: next, generation: observation.generation } }] }, { grantId }).outcome;
     // The grant is gone from this browser by now: the command is refused whole, before any step.
     expect(after.ok).toBe(false);
     expect(['grant_revoked', 'no_grant']).toContain(after.error?.code);
@@ -260,9 +260,9 @@ test.describe('turned on, Advanced build with the debugger', () => {
     const running = relay.command('batch', {
       tab: 't1',
       steps: [
-        { id: 'slow', action: 'snapshot', params: { tab: 't1' } },
-        { id: 'wait', action: 'wait', params: { tab: 't1', text: 'Never shown e2e' } },
-        { id: 'go', action: 'click', params: { tab: 't1', ref: named(look, 'Next').ref, generation: look.generation } },
+        { action: 'snapshot', params: { tab: 't1' } },
+        { action: 'wait', params: { tab: 't1', text: 'Never shown e2e' } },
+        { action: 'click', params: { tab: 't1', ref: named(look, 'Next').ref, generation: look.generation } },
       ],
     });
     await expect.poll(() => relay.acks).toContain(running.commandId);

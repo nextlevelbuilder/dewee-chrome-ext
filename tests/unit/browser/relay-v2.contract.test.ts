@@ -1,152 +1,110 @@
 /**
- * Relay contract 2 (snapshot modes, inline snapshots, the WebMCP hint) as this extension
- * implements it, against the fixture in `tests/contract-fixtures/connected-browser-relay-v2`.
- * The Gateway side is not merged yet (dewee#3764), so the fixture is written by hand from the
- * issue text (see its SOURCE.json), unlike the vendored contract 1 fixture next to it.
+ * Relay Contract v2 as the Dewee Gateway froze it: the JSON Schema and examples vendored from
+ * `internal/browserrelay/testdata` by `scripts/sync-dewee-contract.mjs --contract relay-v2`. Every
+ * Gateway command must parse here, every result this extension can send must fit the Gateway's
+ * result schema, and the words of errors must be the Gateway's.
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HINT_MAX } from '@/browser/outline/hints';
-import { DELTA_MAX_SHARE } from '@/browser/outline/render';
+import { z } from 'zod';
 import {
-  ACTIONS,
-  EXTENSION_ACTIONS,
-  actionParamsSchemas,
   actionResultSchemas,
   ERROR_CODES_V1,
+  ERROR_CODES_V2,
+  HUMAN_STEP_REASONS,
   methodParamsSchemas,
   methodResultSchemas,
+  OBSCURED_BY_ROLES,
   parseCommand,
-  PRESS_KEYS,
   RELAY_CONTRACT,
-  RETURN_SNAPSHOT_MODES,
-  SNAPSHOT_DEFAULT_CHARS,
-  SNAPSHOT_MAX_CHARS,
-  SNAPSHOT_MODES,
-  usesRelayV2,
   RELAY_V2_ACTIONS,
-  VISUAL_ACTIONS,
-  type BrowserCommand,
+  usesRelayV2,
+  wireErrorCode,
+  type BrowserAction,
 } from '@/browser/protocol';
-import { payload } from './fixtures';
+import { schemaErrors, type SchemaObject } from './json-schema-check';
 
-type Action = BrowserCommand['action'];
-interface Example<K extends string> {
-  action: Action;
-  params: Record<string, unknown>;
-  result: Record<string, unknown>;
-  key?: K;
-}
-interface ContractV2 {
-  relay_contract: number;
-  attach: { field: string; request: Record<string, unknown>; field_order: string[]; v1_rejection: { code: string; message: string }; result_echo: Record<string, unknown> };
-  snapshot_modes: string[];
-  return_snapshot_modes: string[];
-  inline_snapshot_modes: string[];
-  params: Record<string, string[]>;
-  result_fields: Record<string, string[]>;
-  limits: Record<string, number>;
-  examples: {
-    commands: Array<Pick<Example<never>, 'action' | 'params'>>;
-    rejected_commands: Array<Pick<Example<never>, 'action' | 'params'>>;
-    results: Array<Pick<Example<never>, 'action' | 'result'>>;
-    rejected_results: Array<Pick<Example<never>, 'action' | 'result'>>;
-  };
-}
+const dir = join(__dirname, '../../contract-fixtures/connected-browser-relay-v2');
+const schema = JSON.parse(readFileSync(join(dir, 'schema.json'), 'utf8')) as SchemaObject;
+const defs = schema.$defs as Record<string, SchemaObject>;
+const examples = readdirSync(join(dir, 'examples'))
+  .sort()
+  .map((file) => [file, JSON.parse(readFileSync(join(dir, 'examples', file), 'utf8'))] as const);
+const ofKind = (kind: string) => examples.filter(([, example]) => example.kind === kind);
+const against = (name: string, value: unknown) => schemaErrors(schema, { $ref: `#/$defs/${name}` }, value);
 
-const dir = join(__dirname, '../../contract-fixtures');
-const contract = JSON.parse(readFileSync(join(dir, 'connected-browser-relay-v2/contract.json'), 'utf8')) as ContractV2;
-const RECIPE_ACTIONS: readonly string[] = Object.keys((JSON.parse(readFileSync(join(dir, 'browser-recipes-proposed/contract.json'), 'utf8')) as { actions: Record<string, unknown> }).actions);
-const v1 = JSON.parse(readFileSync(join(dir, 'connected-browser-relay-v1/contract.json'), 'utf8')) as { error_codes: string[]; actions: Record<string, unknown>; press_keys: string[] };
+/** Result fields this extension sends only under contracts negotiated on their own (not relay contract 2). */
+const OWN_CONTRACT_FIELDS: Partial<Record<BrowserAction, string[]>> = { screenshot: ['capture'] };
 
-/** The keys a strict Zod object accepts; for a union, the keys of every member. */
-const keysOf = (schema: unknown): string[] => {
-  const { shape, options } = schema as { shape?: Record<string, unknown>; options?: unknown[] };
-  if (shape) return Object.keys(shape);
-  if (!options) throw new Error('not an object schema');
-  return [...new Set(options.flatMap(keysOf))];
-};
-const V2_PARAMS = ['mode', 'scope', 'viewport_only', 'return_snapshot'];
-const V2_RESULTS = ['mode', 'delta_fallback', 'generation', 'snapshot_text', 'snapshot_mode', 'webmcp_available'];
-/**
- * The actions of the relay contract itself; `resolve_visual` belongs to the visual contract (see visual.contract.test.ts),
- * `observe` and `batch` to the relay extensions (relay-extensions.contract.test.ts).
- */
-const RELAY_ACTIONS = ACTIONS.filter((action) => !VISUAL_ACTIONS.includes(action) && !EXTENSION_ACTIONS.includes(action));
-/** Results that carried a generation in contract 1 already. */
-const V1_GENERATION: Action[] = ['snapshot', 'webmcp_discover'];
-
-describe('Connected Browser Relay contract 2', () => {
-  it('is the version this extension offers', () => {
-    expect(RELAY_CONTRACT).toBe(contract.relay_contract);
-    expect([...SNAPSHOT_MODES]).toEqual(contract.snapshot_modes);
-    expect([...RETURN_SNAPSHOT_MODES]).toEqual(contract.return_snapshot_modes);
+describe('Relay Contract v2 (the Gateway golden schema)', () => {
+  it('is the contract this extension offers', () => {
+    expect(RELAY_CONTRACT).toBe(2);
   });
 
-  it('leaves contract 1 as it was: its actions, error codes and keys', () => {
-    // `recipe_run` belongs to the recipe contract, negotiated in its own field (recipes.contract.test.ts).
-    // The actions and error codes contract 2 adds are listed in action-primitives.json (relay-v2-primitives.contract.test.ts).
-    expect(RELAY_ACTIONS.filter((action) => !RECIPE_ACTIONS.includes(action) && !RELAY_V2_ACTIONS.includes(action)).sort()).toEqual(Object.keys(v1.actions).sort());
-    expect([...ERROR_CODES_V1].sort()).toEqual([...v1.error_codes].sort());
-    expect([...PRESS_KEYS]).toEqual(v1.press_keys);
+  it.each(examples)('the checker accepts the Gateway example %s', (_file, example) => {
+    expect(schemaErrors(schema, schema, example)).toEqual([]);
   });
 
-  it('offers the contract at attach in a field a contract 1 Gateway names when it refuses it', () => {
-    const attach = methodParamsSchemas['browser.device.attach'];
-    expect(attach.safeParse(contract.attach.request).success).toBe(true);
-    expect(attach.safeParse({ ...contract.attach.request, relay_contract: 3 }).success).toBe(false);
-    const { relay_contract: _left, ...withoutField } = contract.attach.request;
-    expect(attach.safeParse(withoutField).success).toBe(true);
-    expect(contract.attach.field_order.at(-1)).toBe(contract.attach.field);
-    expect(contract.attach.v1_rejection.message).toContain(`"${contract.attach.field}"`);
-    expect(methodResultSchemas['browser.device.attach'].safeParse(contract.attach.result_echo).success).toBe(true);
-    const { relay_contract: _echo, ...plain } = contract.attach.result_echo;
-    expect(methodResultSchemas['browser.device.attach'].safeParse(plain).success).toBe(true);
+  it('offers the contract at attach and reads it back from the answer', () => {
+    const [, attach] = ofKind('attach')[0]!;
+    expect(methodParamsSchemas['browser.device.attach'].safeParse(attach.payload).success).toBe(true);
+    const answer = methodResultSchemas['browser.device.attach'].safeParse(attach.response);
+    expect(answer.success && answer.data.relay_contract).toBe(2);
   });
 
-  it('adds exactly the listed parameters, to exactly the listed actions', () => {
-    for (const action of ACTIONS.filter((name) => !RECIPE_ACTIONS.includes(name) && !EXTENSION_ACTIONS.includes(name))) {
-      const added = keysOf(actionParamsSchemas[action]).filter((key) => V2_PARAMS.includes(key));
-      expect({ action, added: added.sort() }).toEqual({ action, added: [...(contract.params[action] ?? [])].sort() });
+  it.each(ofKind('command'))('accepts the Gateway command %s', (_file, example) => {
+    const parsed = parseCommand(example.payload);
+    expect(parsed).toMatchObject({ ok: true });
+    // A contract 2 action is refused on a socket that negotiated contract 1.
+    if (parsed.ok && RELAY_V2_ACTIONS.includes(parsed.command.action)) expect(usesRelayV2(parsed.command)).toBe(true);
+  });
+
+  it('can send no result field the Gateway schema does not name', () => {
+    for (const name of Object.keys(defs).filter((key) => key.startsWith('result.'))) {
+      const action = name.slice('result.'.length) as BrowserAction;
+      const ours = z.toJSONSchema(actionResultSchemas[action], { io: 'output', unrepresentable: 'any' }) as SchemaObject;
+      const fields = new Set<string>();
+      const walk = (node: SchemaObject | boolean) => {
+        if (typeof node === 'boolean') return;
+        Object.keys(node.properties ?? {}).forEach((key) => fields.add(key));
+        for (const branch of [...(node.anyOf ?? []), ...(node.oneOf ?? []), ...(node.allOf ?? [])]) walk(branch);
+      };
+      walk(ours);
+      const allowed = new Set([...Object.keys(defs[name]?.properties ?? {}), ...(OWN_CONTRACT_FIELDS[action] ?? [])]);
+      expect([...fields].filter((field) => !allowed.has(field)), action).toEqual([]);
     }
   });
 
-  it('adds exactly the listed result fields', () => {
-    const v1Press = ['tab'];
-    for (const action of RELAY_ACTIONS) {
-      const keys = keysOf(actionResultSchemas[action]);
-      const added = action === 'press' ? keys.filter((key) => !v1Press.includes(key)) : keys.filter((key) => V2_RESULTS.includes(key) && !(key === 'generation' && V1_GENERATION.includes(action)));
-      expect({ action, added: added.sort() }).toEqual({ action, added: [...(contract.result_fields[action] ?? [])].sort() });
+  it('reports batch steps in the Gateway shape', () => {
+    const result = {
+      tab: 't1',
+      completed_count: 1,
+      stopped_reason: 'element_obscured',
+      effect_unknown: false,
+      steps: [
+        { index: 0, action: 'scroll', ok: true, result: { tab: 't1' } },
+        { index: 1, action: 'click', ok: false, error_code: 'element_obscured', error_details: { obscured_by_role: 'dialog' } },
+      ],
+    };
+    expect(actionResultSchemas.batch.safeParse(result).success).toBe(true);
+    expect(against('result.batch', result)).toEqual([]);
+  });
+
+  it.each(ofKind('error'))('reports the error %s with the Gateway words', (_file, example) => {
+    expect(against('error.object', example.payload.error)).toEqual([]);
+  });
+
+  it('uses only error codes and detail words the Gateway knows', () => {
+    expect(defs['error.code']?.enum).toEqual(expect.arrayContaining([...ERROR_CODES_V1, ...ERROR_CODES_V2]));
+    for (const role of OBSCURED_BY_ROLES) expect(against('error.details', { obscured_by_role: role })).toEqual([]);
+    for (const reason of HUMAN_STEP_REASONS) expect(against('error.details', { reason })).toEqual([]);
+  });
+
+  it('reports the newer codes to a contract 1 Gateway as the code they refine', () => {
+    for (const code of ERROR_CODES_V2) {
+      expect(wireErrorCode(code, 1)).toBe('element_not_interactable');
+      expect(wireErrorCode(code, 2)).toBe(code);
     }
-  });
-
-  it('enforces the same limits', () => {
-    expect({ snapshot_text_max_chars: SNAPSHOT_MAX_CHARS, inline_snapshot_chars: SNAPSHOT_DEFAULT_CHARS, hint_max_chars: HINT_MAX, delta_max_share: DELTA_MAX_SHARE }).toEqual(contract.limits);
-    const result = { tab: 't1', url: 'https://shop.example.test/', title: '', generation: 1, snapshot_mode: 'interactive' };
-    expect(actionResultSchemas.click.safeParse({ ...result, snapshot_text: 'x'.repeat(SNAPSHOT_MAX_CHARS) }).success).toBe(true);
-    expect(actionResultSchemas.click.safeParse({ ...result, snapshot_text: 'x'.repeat(SNAPSHOT_MAX_CHARS + 1) }).success).toBe(false);
-  });
-
-  it('accepts every example command, and knows each one needs contract 2', () => {
-    for (const example of contract.examples.commands) {
-      const parsed = parseCommand(payload(example.action, example.params));
-      expect({ example, ok: parsed.ok }).toEqual({ example, ok: true });
-      if (parsed.ok) expect(usesRelayV2(parsed.command)).toBe(true);
-    }
-    const plain = parseCommand(payload('snapshot', { tab: 't1', max_chars: 4000 }));
-    expect(plain.ok && usesRelayV2(plain.command)).toBe(false);
-  });
-
-  it('refuses commands outside the contract', () => {
-    for (const example of contract.examples.rejected_commands) {
-      const raw = payload(example.action, example.params);
-      expect({ example, parsed: parseCommand(raw) }).toEqual({ example, parsed: { ok: false, commandId: raw.command_id, code: 'invalid_params' } });
-    }
-  });
-
-  it('reports results in the shape of the examples, and nothing beyond it', () => {
-    for (const example of contract.examples.results) expect({ example, ok: actionResultSchemas[example.action].safeParse(example.result).success }).toEqual({ example, ok: true });
-    for (const example of contract.examples.rejected_results) expect({ example, ok: actionResultSchemas[example.action].safeParse(example.result).success }).toEqual({ example, ok: false });
-    expect(contract.inline_snapshot_modes).toEqual(['delta', 'interactive']);
+    for (const code of ERROR_CODES_V1) expect(wireErrorCode(code, 1)).toBe(code);
   });
 });

@@ -104,7 +104,7 @@ export function waitFor(kit: PageKit, request: WaitRequest): PageResponse | Prom
     };
     const settle = () => {
       clearTimeout(quiet);
-      quiet = setTimeout(() => finish({ ok: true, op: 'waitFor', met: true }), DOM_IDLE_MS);
+      quiet = setTimeout(() => finish({ ok: true, op: 'waitFor', met: true }), request.idleMs ?? DOM_IDLE_MS);
     };
 
     const observer =

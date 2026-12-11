@@ -76,7 +76,7 @@ function setup() {
 }
 
 const observe = () => payload('observe', { tab: 't1' });
-const batch = () => payload('batch', { tab: 't1', steps: [{ id: 'a', action: 'wait', params: { tab: 't1', ms: 1 } }] });
+const batch = () => payload('batch', { tab: 't1', steps: [{ action: 'wait', params: { tab: 't1', ms: 1 } }] });
 
 beforeEach(async () => {
   fakeBrowser.runtime.getManifest = (() => ({ manifest_version: 3, name: 'Dewee', version: '0.1.0' })) as typeof fakeBrowser.runtime.getManifest;
@@ -286,8 +286,8 @@ describe('a batch that is running when the connection or the switch changes', ()
     await vi.waitFor(() => expect(t.socket().last('browser.command.result').params).toMatchObject({ command_id: open.command_id, ok: true, result: { tab: 't1' } }), { timeout: 5_000 });
 
     const steps = [
-      { id: 'wait', action: 'wait', params: { tab: 't1', text: 'Order placed' } },
-      { id: 'go', action: 'click', params: { tab: 't1', ref: 'e1', generation: 1 } },
+      { action: 'wait', params: { tab: 't1', text: 'Order placed' } },
+      { action: 'click', params: { tab: 't1', ref: 'e1', generation: 1 } },
     ];
     const raw = payload('batch', { tab: 't1', steps });
     t.socket().event('browser.command', raw);

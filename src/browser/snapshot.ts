@@ -96,7 +96,7 @@ export type PageRequest =
    * Waits inside the page (a MutationObserver wakes the check, the worker does not poll) until the
    * condition holds or `timeoutMs` passed. `id` names the wait so `waitCancel` can end it early.
    */
-  | { op: 'waitFor'; origins: string[]; id: string; until: Exclude<WaitUntil, 'url_contains'>; text?: string; ref?: string; generation?: number; timeoutMs: number }
+  | { op: 'waitFor'; origins: string[]; id: string; until: Exclude<WaitUntil, 'url_contains'>; text?: string; ref?: string; generation?: number; idleMs?: number; timeoutMs: number }
   | { op: 'waitCancel'; origins: string[]; id: string }
   /**
    * Postcondition checks (qgp/): what the page shows right now, read without touching it. No input
