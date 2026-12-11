@@ -612,25 +612,42 @@ export class Executor {
       }
       case 'history': {
         this.recheck(command, signal);
+        const { op } = command.params;
+        // A shared tab is the person's own: its history may hold any site, and a page restored from
+        // the back-forward cache loads without a request the navigation fence could refuse.
+        if (tab.shared && op !== 'reload') throw new CommandError('origin_not_allowed', 'Going back or forward is not allowed in a shared tab');
         context.sideEffect = true;
-        // Listening starts before the navigation, so its `loading` is not missed.
-        const load = this.loadWatch(tab.tabId);
-        try {
-          const moved = await api.history(tab.tabId, command.params.op).catch(() => false);
-          if (!moved) {
-            // Chrome refused before anything changed: the tab is gone, or there is no page that way.
-            context.sideEffect = false;
-            await this.tabInfo(tab.tabId);
-            throw new CommandError('invalid_params', 'There is no page to go to in that direction');
+        const go = async (direction: typeof op) => {
+          // Listening starts before the navigation, so its `loading` is not missed.
+          const load = this.loadWatch(tab.tabId);
+          try {
+            const moved = await api.history(tab.tabId, direction).catch(() => false);
+            if (moved) {
+              tabs.bump(tab.tabId);
+              this.deps.onTabsChanged();
+              await this.waitForLoad(load, tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), NAVIGATION_GRACE_MS);
+            }
+            return moved;
+          } finally {
+            load.stop();
           }
-          tabs.bump(tab.tabId);
-          this.deps.onTabsChanged();
-          await this.waitForLoad(load, tab.tabId, signal, this.remaining(command, LOAD_TIMEOUT_MS), NAVIGATION_GRACE_MS);
-        } finally {
-          load.stop();
+        };
+        if (!(await go(op))) {
+          // Chrome refused before anything changed: the tab is gone, or there is no page that way.
+          context.sideEffect = false;
+          await this.tabInfo(tab.tabId);
+          throw new CommandError('invalid_params', 'There is no page to go to in that direction');
         }
-        // The page it went to must be in the grant, or nothing about it is returned.
-        return this.landed(tab, grant);
+        const info = await this.tabInfo(tab.tabId);
+        const checked = await guard.checkUrl(info.url, grant);
+        if (!checked.ok) {
+          // The history entry was outside the grant (a back-forward cache restore sends no request
+          // the fence could refuse): step back the other way into the grant, and return nothing about it.
+          const undo = op === 'back' ? 'forward' : 'back';
+          if (op !== 'reload') await go(undo).catch(() => false);
+          throw new CommandError(checked.code, 'That page is outside the grant; the tab was taken back');
+        }
+        return { tab: tab.handle, url: info.url ?? '', title: info.title ?? '' };
       }
       case 'wait': {
         if ('ms' in command.params) {
