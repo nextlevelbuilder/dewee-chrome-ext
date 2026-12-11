@@ -206,6 +206,8 @@ interface SetupOptions extends PageOptions {
   focus?: Focus;
   /** Where focus ends up after `DOM.focus` on a node (a page's focus handler can move it). */
   focusMovesTo?: (backend: number) => number;
+  /** The platform behaviour of arrow keys on a closed dropdown (macOS: they open it). */
+  arrowsOpenDropdown?: boolean;
   /** Fails (throws Chrome's error text) for a method, optionally only for some params. */
   failOn?: (method: string, params: Record<string, unknown>) => string | null;
   /** Called on every command sent to Chrome, before it is answered. */
@@ -330,7 +332,7 @@ function setup(options: SetupOptions = {}) {
   };
   let now = 1_000;
   const client = new CdpClient({ debugger: debuggerApi, check: async () => options.refuse?.() ?? null });
-  const adapter = new CdpAdapter({ client, codec, now: () => now });
+  const adapter = new CdpAdapter({ client, codec, now: () => now, arrowsOpenDropdown: options.arrowsOpenDropdown ?? false });
   const methods = () => sent.map((s) => s.method);
   const inputs = () => sent.filter((s) => s.method.startsWith('Input.'));
   return {
@@ -1674,7 +1676,7 @@ describe('CdpAdapter: postcondition checks', () => {
 });
 
 /**
- * Adds a dropdown (node 17), a table with a secret cell (220), a list of links (240) and a sign-in
+ * Adds a dropdown (node 17; "Viet" is the start of "Viet Nam"), a table with a secret cell (220), a list of links (240) and a sign-in
  * dialog (260) to the page, as Chrome would describe them. Refs after a snapshot: e5 the dropdown,
  * e6 the table, e7 the field in it, e8 the navigation, e9 and e10 its links, e11 the dialog.
  */
@@ -1689,6 +1691,7 @@ function withContent(t: ReturnType<typeof setup>) {
           el(18, 'OPTION', ['value', ''], { children: [text(211, 'Choose')] }),
           el(19, 'OPTION', ['value', 'vn'], { children: [text(212, 'Viet Nam')] }),
           el(23, 'OPTION', ['value', 'de', 'disabled', ''], { children: [text(213, 'Germany')] }),
+          el(24, 'OPTION', ['value', 'vi'], { children: [text(214, 'Viet')] }),
         ],
       }),
       el(219, 'SECTION', ['aria-label', 'Lines'], {
@@ -1992,6 +1995,29 @@ describe('CdpAdapter: contract 2 primitives', () => {
     await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref, value: '2', confirm: true })).resolves.toEqual({ ok: true, op: 'select', needApproval: true });
     expect(t.inputs()).toHaveLength(before);
     for (const method of t.methods()) expect(CDP_METHODS).toContain(method);
+  });
+
+  it('repeats the first letter where an arrow key would open the dropdown, until typing reaches the option', async () => {
+    // As Chrome on macOS: typing "Viet" stays on "Viet Nam", and each later "V" moves to the next option starting with it.
+    const t: ReturnType<typeof setup> = withContent(
+      setup({
+        arrowsOpenDropdown: true,
+        failOn: (method, params) => {
+          if (method !== 'Input.dispatchKeyEvent' || params.type !== 'char') return null;
+          const node = t.page.main.find((n) => n.backendDOMNodeId === 17);
+          if (!node) return null;
+          const current = String(node.value?.value);
+          const next = current === 'Viet Nam' && params.text === 'V' ? 'Viet' : current === 'Viet' && params.text === 'V' ? 'Viet Nam' : current.startsWith('Viet') ? current : 'Viet Nam';
+          node.value = { type: 'string', value: next };
+          return null;
+        },
+      }),
+    );
+    await snapshot(t);
+    await expect(t.adapter.run(1, { op: 'select', origins, generation: 1, ref: 'e5', label: 'Viet' })).resolves.toEqual({ ok: true, op: 'select', value: 'Viet' });
+    // No arrow key: on macOS it would open the dropdown's menu.
+    expect(t.inputs().some((s) => s.params?.type === 'rawKeyDown')).toBe(false);
+    expect(t.inputs().filter((s) => s.params?.type === 'char').map((s) => s.params?.text).join('')).toBe('VietV');
   });
 
   it('refuses an option that is missing or disabled before any key, and reports a dropdown that did not settle as unknown', async () => {
