@@ -37,13 +37,17 @@ export function indexAx(nodes: AXNode[]): AxIndex {
 
 const childrenOf = (ax: AxIndex, node: AXNode): AXNode[] => (node.childIds ?? []).map((id) => ax.byId.get(id)).filter((child): child is AXNode => child !== undefined);
 
-/** Every node below `node` (not itself) that `pick` accepts; the walk does not go below a picked node. */
-export function descendants(ax: AxIndex, node: AXNode, pick: (node: AXNode) => boolean, limit = 5_000): AXNode[] {
+/**
+ * Every node below `node` (not itself) that `pick` accepts; the walk does not go below a picked
+ * node, nor at or below a node `stop` accepts.
+ */
+export function descendants(ax: AxIndex, node: AXNode, pick: (node: AXNode) => boolean, limit = 5_000, stop?: (node: AXNode) => boolean): AXNode[] {
   const found: AXNode[] = [];
   let seen = 0;
   const visit = (current: AXNode) => {
     for (const child of childrenOf(ax, current)) {
       if ((seen += 1) > limit) return;
+      if (stop?.(child)) continue;
       if (pick(child)) found.push(child);
       else visit(child);
     }
@@ -97,6 +101,12 @@ export function axText(ax: AxIndex, node: AXNode, dom: Map<number, DomInfo>, val
   return text;
 }
 
+/** A sensitive field: nothing at or below it is listed as a row, a cell or a link (axPieces' rule). */
+const secretAt = (dom: Map<number, DomInfo>) => (node: AXNode): boolean => {
+  const info = node.backendDOMNodeId === undefined ? undefined : dom.get(node.backendDOMNodeId);
+  return info !== undefined && isSensitiveNode(info, collapse(node.name?.value));
+};
+
 const flat = (ax: AxIndex, node: AXNode, dom: Map<number, DomInfo>, values: boolean) => clip(collapse(axText(ax, node, dom, values)), EXTRACT_CELL_MAX);
 
 /**
@@ -105,19 +115,25 @@ const flat = (ax: AxIndex, node: AXNode, dom: Map<number, DomInfo>, values: bool
  */
 export function axTable(ax: AxIndex, node: AXNode, dom: Map<number, DomInfo>, maxChars: number): { rows: string[][]; truncated: boolean } | null {
   const isTable = (candidate: AXNode) => !candidate.ignored && TABLE_ROLES.has(roleOf(candidate));
+  const secret = secretAt(dom);
   let table: AXNode | undefined = node;
   for (let depth = 0; table && !TABLE_ROLES.has(roleOf(table)) && depth < 512; depth += 1) table = table.parentId === undefined ? undefined : ax.byId.get(table.parentId);
-  if (!table || !TABLE_ROLES.has(roleOf(table))) table = descendants(ax, node, isTable)[0];
+  if (!table || !TABLE_ROLES.has(roleOf(table))) table = descendants(ax, node, isTable, undefined, secret)[0];
   if (!table) return null;
+  // A table inside a secret field is part of that field's value.
+  for (let up: AXNode | undefined = table, depth = 0; up && depth < 512; depth += 1) {
+    if (secret(up)) return { rows: [], truncated: false };
+    up = up.parentId === undefined ? undefined : ax.byId.get(up.parentId);
+  }
   const rows: string[][] = [];
   let truncated = false;
   let used = 0;
-  for (const row of descendants(ax, table, (candidate) => !candidate.ignored && roleOf(candidate) === 'row')) {
+  for (const row of descendants(ax, table, (candidate) => !candidate.ignored && roleOf(candidate) === 'row', undefined, secret)) {
     if (rows.length >= EXTRACT_MAX_ROWS) {
       truncated = true;
       break;
     }
-    const cellNodes = descendants(ax, row, (candidate) => !candidate.ignored && CELL_ROLES.has(roleOf(candidate)));
+    const cellNodes = descendants(ax, row, (candidate) => !candidate.ignored && CELL_ROLES.has(roleOf(candidate)), undefined, secret);
     if (cellNodes.length > EXTRACT_MAX_COLS) truncated = true;
     const cells = cellNodes.slice(0, EXTRACT_MAX_COLS).map((cell) => flat(ax, cell, dom, true));
     used += cells.reduce((sum, cell) => sum + cell.length + 1, 0);
@@ -133,7 +149,7 @@ export function axTable(ax: AxIndex, node: AXNode, dom: Map<number, DomInfo>, ma
 /** The http(s) links at or below `node`; `base` resolves relative addresses (the frame's URL). */
 export function axLinks(ax: AxIndex, node: AXNode, dom: Map<number, DomInfo>, base: string, maxChars: number): { links: Array<{ text: string; href: string }>; truncated: boolean } {
   const isLink = (candidate: AXNode) => !candidate.ignored && roleOf(candidate) === 'link';
-  const anchors = [...(isLink(node) ? [node] : []), ...descendants(ax, node, isLink)];
+  const anchors = [...(isLink(node) ? [node] : []), ...descendants(ax, node, isLink, undefined, secretAt(dom))];
   const links: Array<{ text: string; href: string }> = [];
   let truncated = false;
   let used = 0;

@@ -478,6 +478,23 @@ describe('extract', () => {
     expect(JSON.stringify(response)).not.toContain('correct horse');
   });
 
+  it('lists no link and reads no cell that sits inside a sensitive rich-text field', () => {
+    document.body.innerHTML = `
+      <main aria-label="Area">
+        <div contenteditable="true" aria-label="Password"><a href="https://x.test/secret-123456">SECRET-123456</a></div>
+        <a href="https://x.test/public">Public</a>
+        <div role="table" aria-label="Codes">
+          <div role="row"><div role="cell">Shown</div></div>
+          <div contenteditable="true" aria-label="Password"><div role="row"><div role="cell">SECRET-654321</div></div></div>
+        </div>
+      </main>`;
+    const links = extract('main "Area"', 'links');
+    expect(links).toMatchObject({ ok: true, links: [{ text: 'Public', href: 'https://x.test/public' }] });
+    const table = extract('main "Area"', 'table');
+    expect(table).toMatchObject({ ok: true, rows: [['Shown'], ['[redacted]']] });
+    for (const response of [links, table]) expect(JSON.stringify(response)).not.toMatch(/SECRET-|secret-123456/);
+  });
+
   it('refuses a stale ref and an element that is gone', () => {
     const ref = refOf(snapshot(1, 'full'), 'region "Lines"');
     document.querySelector('section')?.remove();
