@@ -1,6 +1,4 @@
 {
   "repo": "nextlevelbuilder/dewee",
-  "issue": "https://github.com/nextlevelbuilder/dewee/issues/3764",
-  "derived": "by hand",
-  "note": "Relay contract 2 is not merged in nextlevelbuilder/dewee yet, so there is no Go source to vendor from. contract.json is written from the text of dewee#3764 and nextlevelbuilder/dewee-chrome-ext#49, action-primitives.json from dewee#3764 and nextlevelbuilder/dewee-chrome-ext#50; both state what this extension implements. scripts/sync-dewee-contract.mjs touches neither. Replace them with vendored fixtures once the Gateway ships its declarations."
+  "commit": "ca6b918a0eb8001acedbacbef2ecb1dcbcc845ee"
 }

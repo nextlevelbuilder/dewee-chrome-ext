@@ -8,9 +8,9 @@ contract both repositories build against; change it in both places together.
 
 **How this copy relates to the Gateway's.** The Gateway keeps contract 1 in
 [`docs/connected-browser-relay-contract.md`](https://github.com/nextlevelbuilder/dewee/blob/dev/docs/connected-browser-relay-contract.md).
-This file is a full copy of it, last compared line by line at Dewee `44c75bf` (the file and
-`internal/browserrelay` are unchanged since `bfc19c8`, the commit in
-`tests/contract-fixtures/connected-browser-relay-v1/SOURCE.json`). It stays a full copy rather than
+This file is a full copy of it, last compared line by line at Dewee `44c75bf`; the contract 1
+declarations it is checked against are vendored from the commit in
+`tests/contract-fixtures/connected-browser-relay-v1/SOURCE.json`. It stays a full copy rather than
 a link because it also carries what has no Gateway text yet: relay contract 2, visual contract 1,
 action checks and recipes, which the extension implements behind negotiated attach fields. Where
 it says more than the Gateway's copy about contract 1, the addition describes what this extension
@@ -358,9 +358,9 @@ The list is checked against the Gateway's declarations: `tests/contract-fixtures
 ## Relay contract 2
 
 Additions for cheaper and more precise page reads. They are negotiated, so a contract 1 Gateway
-sees no difference. The Gateway side is `nextlevelbuilder/dewee#3764`; until it ships, the
-extension's tests run against `tests/contract-fixtures/connected-browser-relay-v2`, written by hand
-from that contract.
+sees no difference. The Gateway freezes the contract as a JSON Schema with examples
+(`internal/browserrelay/testdata`); the extension's tests run against the copy vendored into
+`tests/contract-fixtures/connected-browser-relay-v2` (see [development.md](development.md#contract-sync)).
 
 **Negotiation.** The extension sends `relay_contract: 2` as the last field of
 `browser.device.attach` (followed only by `recipe_contract`, by `qgp_contract` while the person has action checks on,
@@ -456,8 +456,8 @@ script) and in Advanced mode (the debugger adapter, with the same fixed CDP meth
 | Action | Class | Params | Result |
 |---|---|---|---|
 | `select` | interact | `{tab, ref, generation, value? \| label?, return_snapshot?}` (exactly one of `value`, `label`) | `{tab, url, title, value?}` (+ the inline snapshot fields): `value` is the label of the option now selected |
-| `hover` | interact | `{tab, ref, generation}` | `{tab}` |
-| `history` | interact | `{tab, op:"back"\|"forward"\|"reload"}` | `{tab, url, title}` |
+| `hover` | interact | `{tab, ref, generation, return_snapshot?}` | `{tab, url, title}` and the inline snapshot when asked |
+| `history` | interact | `{tab, op:"back"\|"forward"\|"reload", return_snapshot?}` | `{tab, url, title}` and the inline snapshot when asked |
 | `extract` | read | `{tab, ref, generation, kind:"text"\|"table"\|"links"\|"attr", attr?, max_chars?}` (`attr` with `kind:"attr"` only; `max_chars` default 20000, max 60000) | `{tab, url, title, generation, kind, text? \| rows? \| links? \| value?, truncated}` |
 
 - **`select`** chooses one option of a native `<select>` or an ARIA listbox/combobox, matching
@@ -475,16 +475,18 @@ script) and in Advanced mode (the debugger adapter, with the same fixed CDP meth
   block), the table it is or sits in, or the first shown table a landmark's region holds, as rows of cells (at most 200 rows,
   50 cells, 300 characters a cell), its visible `http(s)` links resolved (at most 200), or one
   allowlisted attribute (`href`, `title`, `aria-label`, `alt`, `placeholder`, `role`; an address only
-  when it is `http(s)`, else `null`). Hidden content, scripts and frames inside the element are left
+  when it is `http(s)`; an attribute the element lacks, or another address, comes back without `value`). Hidden content, scripts and frames inside the element are left
   out, and every sensitive field reads `[redacted]`, whichever kind is asked. A `table` request where
   there is no table is `element_not_found`.
 - **`scroll`** takes `{tab, ref?, generation?, direction:"up"|"down"|"left"|"right"|"into_view",
   amount?}`. With a `ref` it scrolls the nearest scrollable container around that element (or the
   region a landmark ref names) instead of the window; `into_view` brings the element into view and
   needs a ref. `ref` and `generation` go together.
-- **`wait`** takes `{tab, until, ...}`: `until: "text" | "text_gone" | "url_contains"` with `text`,
-  `until: "ref_visible" | "ref_gone"` with `ref` and `generation`, or `until: "dom_idle"` (no DOM
-  change for 500 ms). The page watches for it itself; it ends at 10 s with `timeout`. Text the
+- **`wait`** takes `{tab, until, ..., timeout_ms?}`: `until: "text" | "text_gone"` with `text`,
+  `until: "url_contains"` with `url_substring`, `until: "ref_visible" | "ref_gone"` with `ref` and
+  `generation`, or `until: "dom_idle"` with `idle_ms?` (100 to 2000; no DOM change for that long,
+  500 ms by default). The page watches for it itself; it ends with `timeout` after `timeout_ms`
+  (1 to 10000, 10 s by default). Text the
   snapshot hides (sensitive values, hidden content) never satisfies `text`, so a wait cannot probe
   for it. `url_contains` checks the tab's address against the grant on every poll.
 - **`press`** takes `modifiers?: ("Shift"|"Control"|"Alt"|"Meta")[]` and the key `a`. Only these

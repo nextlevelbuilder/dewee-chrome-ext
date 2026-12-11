@@ -16,11 +16,11 @@
  *
  * Step params (typed text among them) and results live only in this call; nothing is stored.
  */
-import { ACTION_CLASS, BATCH_MAX_RESULT_BYTES, stepResultSchema, utf8Bytes, type BatchStep, type BrowserCommand, type BrowserErrorCode, type StepReceipt } from './protocol';
+import { ACTION_CLASS, BATCH_MAX_RESULT_BYTES, stepResultSchema, utf8Bytes, type BatchStep, type BrowserCommand, type BrowserErrorCode, type ErrorDetails, type StepReceipt } from './protocol';
 import { NO_EFFECT, RUN_ENDED } from './recipes/recipe-runner';
 
 type BatchCommand = Extract<BrowserCommand, { action: 'batch' }>;
-type BatchResult = { tab: string; url?: string; title?: string; steps: StepReceipt[]; completed_count: number; stopped_reason?: BrowserErrorCode; effect_unknown: boolean };
+type BatchResult = { tab: string; steps: StepReceipt[]; completed_count: number; stopped_reason?: BrowserErrorCode; effect_unknown: boolean };
 /** One step as the single command it stands for. */
 export type StepCommand = Extract<BrowserCommand, { action: BatchStep['action'] }>;
 
@@ -40,6 +40,8 @@ export interface StepHost {
   /** The code reported for an error, as this connection's Gateway knows it. */
   codeOf(error: unknown): BrowserErrorCode;
   messageOf(error: unknown): string;
+  /** The structured details of an error (`element_obscured`, `human_step_required`), if any. */
+  detailsOf?(error: unknown): ErrorDetails | undefined;
 }
 
 /** The page now in the tab must be in the grant, except to only let time pass. */
@@ -59,7 +61,7 @@ export async function runBatch(batch: BatchCommand, host: StepHost, signal: Abor
   let stopped: BrowserErrorCode | undefined;
   let effectUnknown = false;
 
-  for (const step of params.steps) {
+  for (const [index, step] of params.steps.entries()) {
     const single = stepCommand(batch, step);
     // Per step, so a later step that never sent input is not reported as one that may have.
     const stepContext: StepContext = { sideEffect: false };
@@ -70,7 +72,7 @@ export async function runBatch(batch: BatchCommand, host: StepHost, signal: Abor
       const checked = stepResultSchema(step.action).safeParse(result);
       // A result that cannot be reported after input went out does not undo the input.
       if (!checked.success) throw host.fail(stepContext.sideEffect ? 'outcome_unknown' : 'internal');
-      const receipt: StepReceipt = { id: step.id, action: step.action, ok: true, result: checked.data as Record<string, unknown> };
+      const receipt: StepReceipt = { index, action: step.action, ok: true, result: checked.data as Record<string, unknown> };
       bytes += utf8Bytes(receipt);
       if (bytes > BATCH_MAX_RESULT_BYTES) throw host.fail(stepContext.sideEffect ? 'outcome_unknown' : 'internal', 'The batch result is too large; read the page in a command of its own');
       receipts.push(receipt);
@@ -80,7 +82,8 @@ export async function runBatch(batch: BatchCommand, host: StepHost, signal: Abor
       if (signal.aborted) throw error;
       const code = host.codeOf(error);
       if (RUN_ENDED.has(code)) throw context.sideEffect ? host.fail('outcome_unknown') : error;
-      receipts.push({ id: step.id, action: step.action, ok: false, error: { code, message: host.messageOf(error).slice(0, 500) } });
+      const details = host.detailsOf?.(error);
+      receipts.push({ index, action: step.action, ok: false, error_code: code, ...(details ? { error_details: details } : {}) });
       stopped = code;
       effectUnknown = code === 'outcome_unknown' || (stepContext.sideEffect && !NO_EFFECT.has(code));
       break;
@@ -89,9 +92,9 @@ export async function runBatch(batch: BatchCommand, host: StepHost, signal: Abor
     }
   }
 
-  let page: { url?: string; title?: string } = {};
   try {
-    page = await host.page();
+    // The tab must still be this agent's; the page itself is not named in the report.
+    await host.page();
   } catch (error) {
     // A tab that is gone or no longer this agent's ends the command; a page that left the grant is only not named.
     if (signal.aborted) throw error;
@@ -99,7 +102,6 @@ export async function runBatch(batch: BatchCommand, host: StepHost, signal: Abor
   }
   return {
     tab: params.tab,
-    ...page,
     steps: receipts,
     completed_count: receipts.filter((receipt) => receipt.ok).length,
     ...(stopped ? { stopped_reason: stopped } : {}),

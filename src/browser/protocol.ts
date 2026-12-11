@@ -252,6 +252,9 @@ export const BATCH_MAX_RESULT_BYTES = 384 * 1024;
 export const SNAPSHOT_DEFAULT_CHARS = 20_000;
 export const SNAPSHOT_MAX_CHARS = 60_000;
 export const WAIT_MAX_MS = 10_000;
+/** `wait` until `dom_idle`: the bounds of `idle_ms`. */
+export const DOM_IDLE_MIN_MS = 100;
+export const DOM_IDLE_MAX_MS = 2_000;
 export const TYPE_MAX_CHARS = 10_000;
 export const WEBMCP_MAX_TOOLS = 64;
 export const WEBMCP_MAX_ARGUMENTS_BYTES = 32 * 1024;
@@ -272,6 +275,7 @@ const schemaHash = z.string().regex(/^[0-9a-f]{64}$/);
 const returnSnapshot = z.enum(RETURN_SNAPSHOT_MODES).optional();
 /** Text `wait` looks for, or the label `select` names. */
 const needle = z.string().min(1).max(NEEDLE_MAX);
+const waitTimeout = z.number().int().min(1).max(WAIT_MAX_MS).optional();
 const fraction = z.number().min(0).max(1);
 /** Edges as fractions of the screenshot: finite (Zod refuses NaN and Infinity), inside the image, ordered. */
 const normalizedBox = z
@@ -360,9 +364,12 @@ const singleParamsSchemas = {
   wait: z.union([
     z.object({ tab, ms: z.number().int().min(0).max(WAIT_MAX_MS) }).strict(),
     z.object({ tab, text: needle }).strict(),
-    z.object({ tab, until: z.enum(['text', 'text_gone', 'url_contains']), text: needle }).strict(),
-    z.object({ tab, until: z.enum(['ref_visible', 'ref_gone']), ref, generation }).strict(),
-    z.object({ tab, until: z.literal('dom_idle') }).strict(),
+    // `timeout_ms`: how long the condition may take, within the contract's wait limit.
+    z.object({ tab, until: z.enum(['text', 'text_gone']), text: needle, timeout_ms: waitTimeout }).strict(),
+    z.object({ tab, until: z.literal('url_contains'), url_substring: needle, timeout_ms: waitTimeout }).strict(),
+    z.object({ tab, until: z.enum(['ref_visible', 'ref_gone']), ref, generation, timeout_ms: waitTimeout }).strict(),
+    // `idle_ms`: how long the DOM must stay unchanged to count as settled.
+    z.object({ tab, until: z.literal('dom_idle'), idle_ms: z.number().int().min(DOM_IDLE_MIN_MS).max(DOM_IDLE_MAX_MS).optional(), timeout_ms: waitTimeout }).strict(),
   ]),
   close: z.object({ tab }).strict(),
   screenshot: z.object({ tab }).strict(),
@@ -400,8 +407,8 @@ const singleParamsSchemas = {
     .object({ tab, ref, generation, value: z.string().max(NEEDLE_MAX).optional(), label: needle.optional(), return_snapshot: returnSnapshot })
     .strict()
     .refine((params) => (params.value === undefined) !== (params.label === undefined), 'exactly one of value and label'),
-  hover: z.object({ tab, ref, generation }).strict(),
-  history: z.object({ tab, op: z.enum(HISTORY_OPS) }).strict(),
+  hover: z.object({ tab, ref, generation, return_snapshot: returnSnapshot }).strict(),
+  history: z.object({ tab, op: z.enum(HISTORY_OPS), return_snapshot: returnSnapshot }).strict(),
   /**
    * Reads one element: its text, the table it is, sits in or holds, its links, or one allowlisted
    * attribute. `ref` may be a landmark's.
@@ -421,30 +428,28 @@ const singleParamsSchemas = {
 } satisfies Record<Exclude<BrowserAction, 'batch'>, z.ZodType>;
 
 export const utf8Bytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).byteLength;
-const stepId = z.string().regex(/^[A-Za-z0-9_-]{1,32}$/);
 /** One step of a batch: the params of its own action, which are checked in full before anything runs. */
-export type BatchStep = { [A in BatchAction]: { id: string; action: A; params: z.infer<(typeof singleParamsSchemas)[A]> } }[BatchAction];
+export type BatchStep = { [A in BatchAction]: { action: A; params: z.infer<(typeof singleParamsSchemas)[A]> } }[BatchAction];
 
 /**
  * A batch is about one tab. Each step must be a valid command of its action on that tab, and may
  * not ask for an inline snapshot (that would be a page read the read limit does not count).
  */
 const batchParamsSchema = z
-  .object({ tab, steps: z.array(z.object({ id: stepId, action: z.enum(BATCH_ACTIONS), params: z.record(z.string(), z.unknown()) }).strict()).min(1).max(BATCH_MAX_STEPS) })
+  .object({ tab, steps: z.array(z.object({ action: z.enum(BATCH_ACTIONS), params: z.record(z.string(), z.unknown()) }).strict()).min(1).max(BATCH_MAX_STEPS) })
   .strict()
   .superRefine((params, ctx) => {
     const fail = (message: string) => ctx.addIssue({ code: 'custom', message });
     if (utf8Bytes(params.steps) > BATCH_MAX_PARAMS_BYTES) fail('the steps exceed the batch size limit');
-    if (new Set(params.steps.map((step) => step.id)).size !== params.steps.length) fail('step ids must be unique');
     if (params.steps.filter((step) => step.action === 'snapshot' || step.action === 'observe').length > BATCH_MAX_PAGE_READS) fail('too many page reads in one batch');
-    for (const step of params.steps) {
+    params.steps.forEach((step, index) => {
       const parsed = singleParamsSchemas[step.action].safeParse(step.params);
-      if (!parsed.success || (parsed.data as { tab: string }).tab !== params.tab || 'return_snapshot' in step.params) fail(`step ${step.id} is not a valid ${step.action} on the batch tab`);
-    }
+      if (!parsed.success || (parsed.data as { tab: string }).tab !== params.tab || 'return_snapshot' in step.params) fail(`step ${index} is not a valid ${step.action} on the batch tab`);
+    });
   })
   .transform((params) => ({
     tab: params.tab,
-    steps: params.steps.map((step) => ({ id: step.id, action: step.action, params: singleParamsSchemas[step.action].parse(step.params) }) as BatchStep),
+    steps: params.steps.map((step) => ({ action: step.action, params: singleParamsSchemas[step.action].parse(step.params) }) as BatchStep),
   }));
 
 export const actionParamsSchemas = { ...singleParamsSchemas, batch: batchParamsSchema } satisfies Record<BrowserAction, z.ZodType>;
@@ -881,12 +886,11 @@ const singleResultSchemas = {
       tab,
       url,
       title: z.string(),
-      generation,
       kind: z.enum(EXTRACT_KINDS),
       text: z.string().max(EXTRACT_MAX_CHARS).optional(),
       rows: z.array(z.array(z.string().max(EXTRACT_CELL_MAX)).max(EXTRACT_MAX_COLS)).max(EXTRACT_MAX_ROWS).optional(),
       links: z.array(z.object({ text: z.string().max(EXTRACT_CELL_MAX), href: z.string().max(EXTRACT_HREF_MAX) }).strict()).max(EXTRACT_MAX_LINKS).optional(),
-      value: z.string().max(EXTRACT_HREF_MAX).nullable().optional(),
+      value: z.string().max(EXTRACT_HREF_MAX).optional(),
       truncated: z.boolean(),
     })
     .strict(),
@@ -913,11 +917,11 @@ const singleResultSchemas = {
     .strict(),
 } satisfies Record<Exclude<BrowserAction, 'batch'>, z.ZodType>;
 
-const stepError = z.object({ code: errorCodeSchema, message: z.string().max(500) }).strict();
+const stepIndex = z.number().int().min(0).max(BATCH_MAX_STEPS - 1);
 const stepReceipt = z.union([
   // Each step's own result is checked against its action's schema before it goes in.
-  z.object({ id: stepId, action: z.enum(BATCH_ACTIONS), ok: z.literal(true), result: z.record(z.string(), z.unknown()) }).strict(),
-  z.object({ id: stepId, action: z.enum(BATCH_ACTIONS), ok: z.literal(false), error: stepError }).strict(),
+  z.object({ index: stepIndex, action: z.enum(BATCH_ACTIONS), ok: z.literal(true), result: z.record(z.string(), z.unknown()) }).strict(),
+  z.object({ index: stepIndex, action: z.enum(BATCH_ACTIONS), ok: z.literal(false), error_code: errorCodeSchema, error_details: errorDetailsSchema.optional() }).strict(),
 ]);
 export type StepReceipt = z.infer<typeof stepReceipt>;
 
@@ -925,13 +929,10 @@ export type StepReceipt = z.infer<typeof stepReceipt>;
  * The report of a batch that ran. `steps`: one receipt per step that started, in order:
  * `completed_count` successful ones, then at most one failed one, after which nothing ran.
  * `effect_unknown`: the failed step may have changed the page (look before doing anything else).
- * `url`/`title`: the granted page the tab shows afterwards; absent when it left the grant.
  */
 const batchResultSchema = z
   .object({
     tab,
-    url: url.optional(),
-    title: z.string().optional(),
     steps: z.array(stepReceipt).min(1).max(BATCH_MAX_STEPS),
     completed_count: z.number().int().min(0).max(BATCH_MAX_STEPS),
     stopped_reason: errorCodeSchema.optional(),
@@ -942,7 +943,7 @@ const batchResultSchema = z
     const failed = result.steps.filter((step) => !step.ok);
     const last = result.steps[result.steps.length - 1];
     if (failed.length > 1 || result.completed_count !== result.steps.length - failed.length) return false;
-    if (failed.length === 1) return last !== undefined && !last.ok && result.stopped_reason === last.error.code;
+    if (failed.length === 1) return last !== undefined && !last.ok && result.stopped_reason === last.error_code;
     return result.stopped_reason === undefined && !result.effect_unknown;
   }, 'the receipts and the summary disagree');
 

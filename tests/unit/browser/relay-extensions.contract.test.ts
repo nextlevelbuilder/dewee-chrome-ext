@@ -111,7 +111,7 @@ describe('extension commands', () => {
     expect(parsed('observe')).toMatchObject({ action: 'observe', class: 'read', params: { tab: 't1', max_elements: 50 } });
     const batch = parsed('batch') as BatchCommand;
     expect(batch).toMatchObject({ action: 'batch', class: 'interact' });
-    expect(batch.params.steps.map((step) => `${step.id}:${step.action}`)).toEqual(['fill:type', 'settle:wait', 'look:observe']);
+    expect(batch.params.steps.map((step) => step.action)).toEqual(['type', 'wait', 'observe']);
     expect(parsed('batch_read_only')).toMatchObject({ action: 'batch', class: 'read' });
   });
 
@@ -159,8 +159,8 @@ describe('extension results', () => {
   it.each(['batch_completed', 'batch_stopped', 'batch_effect_unknown'])('accepts the golden %s result, receipt by receipt', (name) => {
     const result = actionResultSchemas.batch.parse(contract.results[name]);
     for (const step of result.steps) {
-      if (step.ok) expect(stepResultSchema(step.action as BatchAction).safeParse(step.result).success, step.id).toBe(true);
-      else expect(ERROR_CODES as readonly string[]).toContain(step.error.code);
+      if (step.ok) expect(stepResultSchema(step.action as BatchAction).safeParse(step.result).success, String(step.index)).toBe(true);
+      else expect(ERROR_CODES as readonly string[]).toContain(step.error_code);
     }
   });
 

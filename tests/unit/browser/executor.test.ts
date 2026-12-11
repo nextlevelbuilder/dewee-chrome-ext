@@ -747,6 +747,14 @@ describe('Executor: wait', () => {
     expect(waits(t.pageCalls)).toMatchObject([{ until: 'ref_visible', ref: 'e3', generation: 2 }]);
   });
 
+  it('passes the quiet time it was asked for to the page, and stays within its own timeout', async () => {
+    const t = setup({ relayContract: 2, page: (request) => (request.op === 'waitFor' ? { ok: true, op: 'waitFor', met: true } : ({ ok: true, op: request.op } as PageResponse)) });
+    t.ownTab();
+    await expect(t.run(command('wait', { tab: 't1', until: 'dom_idle', idle_ms: 300, timeout_ms: 1500 })).promise).resolves.toEqual({ tab: 't1' });
+    expect(waits(t.pageCalls)).toMatchObject([{ until: 'dom_idle', idleMs: 300 }]);
+    expect((waits(t.pageCalls)[0] as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(1500);
+  });
+
   it('reads the address for url_contains from the tab, never from the page', async () => {
     const t = setup({ relayContract: 2, 
       sleep: async () => {
@@ -755,7 +763,7 @@ describe('Executor: wait', () => {
       },
     });
     t.ownTab();
-    await expect(t.run(command('wait', { tab: 't1', until: 'url_contains', text: '/checkout' })).promise).resolves.toEqual({ tab: 't1' });
+    await expect(t.run(command('wait', { tab: 't1', until: 'url_contains', url_substring: '/checkout' })).promise).resolves.toEqual({ tab: 't1' });
     expect(t.pageCalls).toEqual([]);
     expect(t.sleeps).toEqual([200]);
   });
@@ -768,11 +776,11 @@ describe('Executor: wait', () => {
       },
     });
     left.ownTab();
-    await expect(left.run(command('wait', { tab: 't1', until: 'url_contains', text: '/checkout' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+    await expect(left.run(command('wait', { tab: 't1', until: 'url_contains', url_substring: '/checkout' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
 
     const never = setup({ relayContract: 2 });
     never.ownTab();
-    await expect(never.run(command('wait', { tab: 't1', until: 'url_contains', text: '/checkout' })).promise).rejects.toMatchObject({ code: 'timeout', message: "The address did not change to that in time" });
+    await expect(never.run(command('wait', { tab: 't1', until: 'url_contains', url_substring: '/checkout' })).promise).rejects.toMatchObject({ code: 'timeout', message: "The address did not change to that in time" });
   });
 
   it('ends the wait in the page when the command is cancelled', async () => {
@@ -819,7 +827,7 @@ describe('Executor: contract 2 actions', () => {
     const t = setup({ relayContract: 2 });
     t.ownTab();
     const hover = t.run(command('hover', { tab: 't1', ref: 'e7', generation: 1 }));
-    await expect(hover.promise).resolves.toEqual({ tab: 't1' });
+    await expect(hover.promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart' });
     expect(hover.context.sideEffect).toBe(true);
     expect(opsOf(t.pageCalls)).toEqual(['watch', 'hover']);
     expect(t.pageCalls.at(-1)).toMatchObject({ op: 'hover', ref: 'e7', generation: 1, origins: [ORIGIN] });
@@ -964,7 +972,7 @@ describe('Executor: contract 2 actions', () => {
     const t = setup({ relayContract: 2 });
     t.ownTab();
     const extract = t.run(command('extract', { tab: 't1', ref: 'e9', generation: 1, kind: 'text' }));
-    await expect(extract.promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', generation: 1, kind: 'text', text: 'Order 1042', truncated: false });
+    await expect(extract.promise).resolves.toEqual({ tab: 't1', url: `${ORIGIN}/cart`, title: 'Cart', kind: 'text', text: 'Order 1042', truncated: false });
     expect(extract.context.sideEffect).toBe(false);
     expect(t.pageCalls).toEqual([{ op: 'extract', origins: [ORIGIN], generation: 1, ref: 'e9', kind: 'text', maxChars: 20_000 }]);
     await t.run(command('extract', { tab: 't1', ref: 'e9', generation: 1, kind: 'attr', attr: 'href', max_chars: 500 })).promise;
@@ -1234,7 +1242,7 @@ describe('Executor: relay contract 2', () => {
       command('scroll', { tab: 't1', direction: 'left' }),
       command('scroll', { tab: 't1', ref: 'e1', generation: 1, direction: 'down' }),
       command('press', { tab: 't1', key: 'a', modifiers: ['Control'] }),
-      command('wait', { tab: 't1', until: 'url_contains', text: '/done' }),
+      command('wait', { tab: 't1', until: 'url_contains', url_substring: '/done' }),
     ];
     for (const cmd of cases) {
       const { promise, context } = t.run(cmd);
@@ -1243,6 +1251,18 @@ describe('Executor: relay contract 2', () => {
     }
     expect(t.pageCalls).toEqual([]);
     expect(t.api.createTab).not.toHaveBeenCalled();
+  });
+
+  it('brings back the snapshot a hover or a history step asked for', async () => {
+    const t = setup({ page: modePage(), relayContract: 2 });
+    t.ownTab();
+    await expect(t.run(command('hover', { tab: 't1', ref: 'e1', generation: 1, return_snapshot: 'interactive' })).promise).resolves.toMatchObject({
+      tab: 't1',
+      url: `${ORIGIN}/cart`,
+      snapshot_mode: 'interactive',
+      snapshot_text: '[e1] main',
+    });
+    await expect(t.run(command('history', { tab: 't1', op: 'reload', return_snapshot: 'delta' })).promise).resolves.toMatchObject({ tab: 't1', snapshot_mode: 'delta' });
   });
 
   it('answers a v1 snapshot exactly as before on a contract 2 connection, and never probes on contract 1', async () => {

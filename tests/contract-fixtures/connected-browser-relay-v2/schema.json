@@ -1,0 +1,4310 @@
+{
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "batch",
+        "click",
+        "close",
+        "extract",
+        "history",
+        "hover",
+        "navigate",
+        "open",
+        "press",
+        "screenshot",
+        "scroll",
+        "select",
+        "snapshot",
+        "tabs",
+        "type",
+        "wait",
+        "webmcp_discover",
+        "webmcp_invoke"
+      ]
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "attach",
+        "command",
+        "result",
+        "error"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    },
+    "response": {
+      "type": "object"
+    },
+    "schema": {
+      "type": "string",
+      "const": "dewee.browser-relay.v2"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "attach.params": {
+      "type": "object",
+      "properties": {
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "advanced"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "contains": {
+            "const": "standard"
+          }
+        },
+        "device_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "relay_contract": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "shared_tab_contract": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        },
+        "webmcp_contract": {
+          "type": "integer",
+          "enum": [
+            1
+          ]
+        }
+      },
+      "required": [
+        "device_id",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "attach.result": {
+      "type": "object",
+      "properties": {
+        "device_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "relay_contract": {
+          "type": "integer",
+          "enum": [
+            1,
+            2
+          ]
+        }
+      },
+      "required": [
+        "device_id",
+        "grants"
+      ],
+      "additionalProperties": false
+    },
+    "command.envelope": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "batch",
+            "click",
+            "close",
+            "extract",
+            "history",
+            "hover",
+            "navigate",
+            "open",
+            "press",
+            "screenshot",
+            "scroll",
+            "select",
+            "snapshot",
+            "tabs",
+            "type",
+            "wait",
+            "webmcp_discover",
+            "webmcp_invoke"
+          ]
+        },
+        "agent_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "agent_name": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "channel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "class": {
+          "type": "string",
+          "enum": [
+            "read",
+            "interact"
+          ]
+        },
+        "command_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deadline": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "device_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "grant_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "grant_origin": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "grant_tab": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,32}$"
+        },
+        "params": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "command_id",
+        "device_id",
+        "grant_id",
+        "agent_id",
+        "action",
+        "params",
+        "class",
+        "deadline"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "batch"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.batch"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "click"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.click"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "close"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.close"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "extract"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.extract"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "history"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.history"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "hover"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.hover"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "navigate"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.navigate"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "open"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.open"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "press"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.press"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "screenshot"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.screenshot"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "scroll"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.scroll"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "select"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.select"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "snapshot"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.snapshot"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "tabs"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.tabs"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "type"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.type"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "wait"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.wait"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "webmcp_discover"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.webmcp_discover"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "webmcp_invoke"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.webmcp_invoke"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "command.result": {
+      "type": "object",
+      "properties": {
+        "command_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "error": {
+          "$ref": "#/$defs/error.object"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "command_id",
+        "ok"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "ok": {
+                "const": true
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          },
+          "then": {
+            "required": [
+              "result"
+            ],
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "ok": {
+                "const": false
+              }
+            },
+            "required": [
+              "ok"
+            ]
+          },
+          "then": {
+            "required": [
+              "error"
+            ],
+            "not": {
+              "required": [
+                "result"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "error.code": {
+      "type": "string",
+      "enum": [
+        "approval_denied",
+        "busy",
+        "cancelled",
+        "capability_not_granted",
+        "debugger_unavailable",
+        "device_offline",
+        "device_paused",
+        "device_unresponsive",
+        "element_disabled",
+        "element_not_found",
+        "element_not_interactable",
+        "element_not_visible",
+        "element_obscured",
+        "grant_expired",
+        "grant_revoked",
+        "human_step_required",
+        "internal",
+        "invalid_params",
+        "no_grant",
+        "origin_not_allowed",
+        "origin_not_granted",
+        "outcome_unknown",
+        "permission_denied",
+        "restricted_page",
+        "sensitive_field",
+        "stale_ref",
+        "tab_closed",
+        "tab_not_owned",
+        "timeout",
+        "unsupported_capability"
+      ]
+    },
+    "error.details": {
+      "type": "object",
+      "properties": {
+        "obscured_by_role": {
+          "type": "string",
+          "enum": [
+            "dialog",
+            "alertdialog",
+            "banner",
+            "overlay",
+            "modal",
+            "menu",
+            "tooltip",
+            "drawer",
+            "backdrop",
+            "popover",
+            "navigation",
+            "complementary",
+            "region",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "login_required",
+            "captcha_detected",
+            "mfa_required",
+            "payment_form"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "error.object": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/error.code"
+        },
+        "details": {
+          "$ref": "#/$defs/error.details"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "element_obscured"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "not": {
+                  "required": [
+                    "reason"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "code": {
+                "const": "human_step_required"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          },
+          "then": {
+            "properties": {
+              "details": {
+                "not": {
+                  "required": [
+                    "obscured_by_role"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "code": {
+                  "enum": [
+                    "element_obscured",
+                    "human_step_required"
+                  ]
+                }
+              },
+              "required": [
+                "code"
+              ]
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "details"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "params.batch": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "click",
+                  "extract",
+                  "hover",
+                  "press",
+                  "scroll",
+                  "select",
+                  "snapshot",
+                  "type",
+                  "wait"
+                ]
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "action",
+              "params"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "click"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.click"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "extract"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.extract"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "hover"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.hover"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "press"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.press"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "scroll"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.scroll"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "select"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.select"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "snapshot"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.snapshot"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "type"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.type"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "wait"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "$ref": "#/$defs/params.wait"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "params.click": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^e[1-9]\\d{0,8}$"
+        },
+        "return_snapshot": {
+          "type": "string",
+          "enum": [
+            "none",
+            "delta",
+            "interactive"
+          ]
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab",
+        "ref",
+        "generation"
+      ],
+      "additionalProperties": false
+    },
+    "params.close": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "params.extract": {
+      "type": "object",
+      "properties": {
+        "attr": {
+          "type": "string",
+          "enum": [
+            "href",
+            "title",
+            "aria-label",
+            "alt",
+            "placeholder",
+            "role"
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "text",
+            "table",
+            "links",
+            "attr"
+          ]
+        },
+        "max_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^e[1-9]\\d{0,8}$"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab",
+        "ref",
+        "generation",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "attr"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "attr"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "attr"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "params.history": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "back",
+            "forward",
+            "reload"
+          ]
+        },
+        "return_snapshot": {
+          "type": "string",
+          "enum": [
+            "none",
+            "delta",
+            "interactive"
+          ]
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab",
+        "op"
+      ],
+      "additionalProperties": false
+    },
+    "params.hover": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^e[1-9]\\d{0,8}$"
+        },
+        "return_snapshot": {
+          "type": "string",
+          "enum": [
+            "none",
+            "delta",
+            "interactive"
+          ]
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab",
+        "ref",
+        "generation"
+      ],
+      "additionalProperties": false
+    },
+    "params.navigate": {
+      "type": "object",
+      "properties": {
+        "return_snapshot": {
+          "type": "string",
+          "enum": [
+            "none",
+            "delta",
+            "interactive"
+          ]
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "tab",
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "params.open": {
+      "type": "object",
+      "properties": {
+        "return_snapshot": {
+          "type": "string",
+          "enum": [
+            "none",
+            "delta",
+            "interactive"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "params.press": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "enum": [
+            "Enter",
+            "Tab",
+            "Escape",
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowLeft",
+            "ArrowRight",
+            "Backspace",
+            "PageUp",
+            "PageDown",
+            "Home",
+            "End",
+            "a"
+          ]
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "Shift",
+              "Control",
+              "Alt",
+              "Meta"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 1,
+          "uniqueItems": true
+        },
+        "return_snapshot": {
+          "type": "string",
+          "enum": [
+            "none",
+            "delta",
+            "interactive"
+          ]
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab",
+        "key"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "key": {
+                "const": "a"
+              }
+            },
+            "required": [
+              "key"
+            ]
+          },
+          "then": {
+            "properties": {
+              "modifiers": {
+                "items": {
+                  "enum": [
+                    "Control",
+                    "Meta"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "modifiers"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "modifiers": {
+                "items": {
+                  "const": "Shift"
+                }
+              }
+            },
+            "required": [
+              "modifiers"
+            ]
+          },
+          "then": {
+            "properties": {
+              "key": {
+                "enum": [
+                  "Tab",
+                  "Enter",
+                  "ArrowUp",
+                  "ArrowDown",
+                  "ArrowLeft",
+                  "ArrowRight",
+                  "Home",
+                  "End"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "modifiers": {
+                "items": {
+                  "enum": [
+                    "Control",
+                    "Meta"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "modifiers"
+            ]
+          },
+          "then": {
+            "properties": {
+              "key": {
+                "const": "a"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "modifiers": {
+                "items": {
+                  "const": "Alt"
+                }
+              }
+            },
+            "required": [
+              "modifiers"
+            ]
+          },
+          "then": false
+        }
+      ]
+    },
+    "params.screenshot": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "params.scroll": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "string",
+          "enum": [
+            "page",
+            "half"
+          ]
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "up",
+            "down",
+            "left",
+            "right",
+            "into_view"
+          ]
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^e[1-9]\\d{0,8}$"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab",
+        "direction"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "direction": {
+                "const": "into_view"
+              }
+            },
+            "required": [
+              "direction"
+            ]
+          },
+          "then": {
+            "required": [
+              "ref",
+              "generation"
+            ],
+            "not": {
+              "required": [
+                "amount"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "ref"
+            ]
+          },
+          "then": {
+            "required": [
+              "generation"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "generation"
+            ]
+          },
+          "then": {
+            "required": [
+              "ref"
+            ]
+          }
+        }
+      ]
+    },
+    "params.select": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^e[1-9]\\d{0,8}$"
+        },
+        "return_snapshot": {
+          "type": "string",
+          "enum": [
+            "none",
+            "delta",
+            "interactive"
+          ]
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      },
+      "required": [
+        "tab",
+        "ref",
+        "generation"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "label"
+            ]
+          }
+        },
+        {
+          "required": [
+            "label"
+          ],
+          "not": {
+            "required": [
+              "value"
+            ]
+          }
+        }
+      ]
+    },
+    "params.snapshot": {
+      "type": "object",
+      "properties": {
+        "max_chars": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^e[1-9]\\d{0,8}$"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "viewport_only": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "params.tabs": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "params.type": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^e[1-9]\\d{0,8}$"
+        },
+        "return_snapshot": {
+          "type": "string",
+          "enum": [
+            "none",
+            "delta",
+            "interactive"
+          ]
+        },
+        "submit": {
+          "type": "boolean"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 10000
+        }
+      },
+      "required": [
+        "tab",
+        "ref",
+        "generation",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "params.wait": {
+      "type": "object",
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "idle_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 2000
+        },
+        "ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^e[1-9]\\d{0,8}$"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "until": {
+          "type": "string",
+          "enum": [
+            "text",
+            "text_gone",
+            "ref_visible",
+            "ref_gone",
+            "url_contains",
+            "dom_idle"
+          ]
+        },
+        "url_substring": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "until"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "ms"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "oneOf": [
+              {
+                "required": [
+                  "ms"
+                ],
+                "allOf": [
+                  {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "text"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "ref"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "generation"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "url_substring"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "idle_ms"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "timeout_ms"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "required": [
+                  "text"
+                ],
+                "allOf": [
+                  {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "ms"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "ref"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "generation"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "url_substring"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "idle_ms"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "timeout_ms"
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "until": {
+                "enum": [
+                  "text",
+                  "text_gone"
+                ]
+              }
+            },
+            "required": [
+              "until"
+            ]
+          },
+          "then": {
+            "required": [
+              "text"
+            ],
+            "allOf": [
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "ref"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "generation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "url_substring"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "idle_ms"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "until": {
+                "enum": [
+                  "ref_visible",
+                  "ref_gone"
+                ]
+              }
+            },
+            "required": [
+              "until"
+            ]
+          },
+          "then": {
+            "required": [
+              "ref",
+              "generation"
+            ],
+            "allOf": [
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "text"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "url_substring"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "idle_ms"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "until": {
+                "const": "url_contains"
+              }
+            },
+            "required": [
+              "until"
+            ]
+          },
+          "then": {
+            "required": [
+              "url_substring"
+            ],
+            "allOf": [
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "text"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "ref"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "generation"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "idle_ms"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "until": {
+                "const": "dom_idle"
+              }
+            },
+            "required": [
+              "until"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "text"
+                  ]
+                },
+                {
+                  "required": [
+                    "ref"
+                  ]
+                },
+                {
+                  "required": [
+                    "generation"
+                  ]
+                },
+                {
+                  "required": [
+                    "url_substring"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "params.webmcp_discover": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "params.webmcp_invoke": {
+      "type": "object",
+      "properties": {
+        "arguments": {
+          "type": "object"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "schema_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "tab",
+        "tool",
+        "schema_hash",
+        "generation",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "result.batch": {
+      "type": "object",
+      "properties": {
+        "completed_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "effect_unknown": {
+          "type": "boolean"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "click",
+                  "extract",
+                  "hover",
+                  "press",
+                  "scroll",
+                  "select",
+                  "snapshot",
+                  "type",
+                  "wait"
+                ]
+              },
+              "error_code": {
+                "$ref": "#/$defs/error.code"
+              },
+              "error_details": {
+                "$ref": "#/$defs/error.details"
+              },
+              "index": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 7
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "result": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "index",
+              "action",
+              "ok"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "result"
+                  ],
+                  "allOf": [
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "error_code"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "error_details"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "ok": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "error_code"
+                  ],
+                  "not": {
+                    "required": [
+                      "result"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "error_code": {
+                      "const": "element_obscured"
+                    }
+                  },
+                  "required": [
+                    "error_code"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "error_details": {
+                      "not": {
+                        "required": [
+                          "reason"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "error_code": {
+                      "const": "human_step_required"
+                    }
+                  },
+                  "required": [
+                    "error_code"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "error_details": {
+                      "not": {
+                        "required": [
+                          "obscured_by_role"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "ok": {
+                      "const": false
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "not": {
+                    "properties": {
+                      "error_code": {
+                        "enum": [
+                          "element_obscured",
+                          "human_step_required"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "error_code"
+                    ]
+                  }
+                },
+                "then": {
+                  "not": {
+                    "required": [
+                      "error_details"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "click"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.click"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "extract"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.extract"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "hover"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.hover"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "press"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.press"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "scroll"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.scroll"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "select"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.select"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "snapshot"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.snapshot"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "type"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.type"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "wait"
+                    },
+                    "ok": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "action"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "result": {
+                      "$ref": "#/$defs/result.wait"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "stopped_reason": {
+          "$ref": "#/$defs/error.code"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab",
+        "completed_count",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "result.click": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "snapshot_text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "snapshot_text"
+            ]
+          },
+          "then": {
+            "required": [
+              "generation"
+            ]
+          }
+        }
+      ]
+    },
+    "result.close": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "result.extract": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "text",
+            "table",
+            "links",
+            "attr"
+          ]
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "href": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "href"
+            ],
+            "additionalProperties": false
+          },
+          "maxItems": 200
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxItems": 200
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "title": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 60000
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "result.history": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "snapshot_text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "webmcp_available": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "snapshot_text"
+            ]
+          },
+          "then": {
+            "required": [
+              "generation"
+            ]
+          }
+        }
+      ]
+    },
+    "result.hover": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "snapshot_text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "snapshot_text"
+            ]
+          },
+          "then": {
+            "required": [
+              "generation"
+            ]
+          }
+        }
+      ]
+    },
+    "result.navigate": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "snapshot_text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "webmcp_available": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "snapshot_text"
+            ]
+          },
+          "then": {
+            "required": [
+              "generation"
+            ]
+          }
+        }
+      ]
+    },
+    "result.open": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "snapshot_text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "webmcp_available": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "snapshot_text"
+            ]
+          },
+          "then": {
+            "required": [
+              "generation"
+            ]
+          }
+        }
+      ]
+    },
+    "result.press": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "snapshot_text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "snapshot_text"
+            ]
+          },
+          "then": {
+            "required": [
+              "url",
+              "generation"
+            ]
+          }
+        }
+      ]
+    },
+    "result.screenshot": {
+      "type": "object",
+      "properties": {
+        "data_base64": {
+          "type": "string"
+        },
+        "mime": {
+          "type": "string",
+          "const": "image/jpeg"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "mime",
+        "data_base64"
+      ],
+      "additionalProperties": false
+    },
+    "result.scroll": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "result.select": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "snapshot_mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "snapshot_text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "snapshot_text"
+            ]
+          },
+          "then": {
+            "required": [
+              "generation"
+            ]
+          }
+        }
+      ]
+    },
+    "result.snapshot": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "state_hash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "title": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title",
+        "generation",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "result.tabs": {
+      "type": "object",
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "active": {
+                "type": "boolean"
+              },
+              "tab": {
+                "type": "string",
+                "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tab",
+              "url",
+              "title",
+              "active"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "tabs"
+      ],
+      "additionalProperties": false
+    },
+    "result.type": {
+      "type": "object",
+      "properties": {
+        "delta_fallback": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snapshot_mode": {
+          "type": "string",
+          "enum": [
+            "interactive",
+            "delta",
+            "read",
+            "outline",
+            "full"
+          ]
+        },
+        "snapshot_text": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "submitted": {
+          "type": "boolean"
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "snapshot_text"
+            ]
+          },
+          "then": {
+            "required": [
+              "generation"
+            ]
+          }
+        }
+      ]
+    },
+    "result.wait": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "result.webmcp_discover": {
+      "type": "object",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 64
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title",
+        "generation",
+        "available",
+        "tools"
+      ],
+      "additionalProperties": false
+    },
+    "result.webmcp_invoke": {
+      "type": "object",
+      "properties": {
+        "is_error": {
+          "type": "boolean"
+        },
+        "output": true,
+        "tab": {
+          "type": "string",
+          "pattern": "^(t[1-9]\\d{0,8}|s_[A-Za-z0-9_-]{22})$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        }
+      },
+      "required": [
+        "tab",
+        "url",
+        "title",
+        "output",
+        "is_error"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "title": "dewee.browser-relay.v2",
+  "required": [
+    "schema",
+    "kind",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "attach"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/attach.params"
+          },
+          "response": {
+            "$ref": "#/$defs/attach.result"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/command.envelope"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/command.result"
+              },
+              {
+                "properties": {
+                  "ok": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "ok"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "error"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/command.result"
+              },
+              {
+                "properties": {
+                  "ok": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "ok"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "batch"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "batch"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "batch"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.batch"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "click"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "click"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "click"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.click"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "close"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "close"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "close"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.close"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "extract"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "extract"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "extract"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.extract"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "history"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "history"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "history"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.history"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "hover"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "hover"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "hover"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.hover"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "navigate"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "navigate"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "navigate"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.navigate"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "open"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "open"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "open"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.open"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "press"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "press"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "press"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.press"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "screenshot"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "screenshot"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "screenshot"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.screenshot"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "scroll"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "scroll"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "scroll"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.scroll"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "select"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "select"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "select"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.select"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "snapshot"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "snapshot"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "snapshot"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.snapshot"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "tabs"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "tabs"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "tabs"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.tabs"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "type"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "type"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "type"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.type"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "wait"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "wait"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "wait"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.wait"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "webmcp_discover"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "webmcp_discover"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "webmcp_discover"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.webmcp_discover"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "webmcp_invoke"
+          },
+          "kind": {
+            "const": "command"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "action": {
+                "const": "webmcp_invoke"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "webmcp_invoke"
+          },
+          "kind": {
+            "const": "result"
+          }
+        },
+        "required": [
+          "kind",
+          "action"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/result.webmcp_invoke"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

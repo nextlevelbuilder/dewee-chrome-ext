@@ -92,14 +92,14 @@ async function alone(c: Case): Promise<{ code: string; inputs: string[] }> {
 async function asSecondStep(c: Case): Promise<{ code: string; inputs: string[]; ranFirst: boolean }> {
   const { t } = prepare(c);
   const steps = [
-    { id: 'w', action: 'wait', params: { tab: 't1', ms: WAIT_MS } },
-    { id: 'x', action: c.step.action, params: { tab: 't1', ...c.step.params } },
+    { action: 'wait', params: { tab: 't1', ms: WAIT_MS } },
+    { action: c.step.action, params: { tab: 't1', ...c.step.params } },
   ] as BatchStep[];
   const outcome = await t.run(command('batch', { tab: 't1', steps })).promise.then(
     (result) => {
       const report = actionResultSchemas.batch.parse(result);
       const last = report.steps.at(-1);
-      return { code: last && !last.ok ? last.error.code : 'ok', ranFirst: report.steps[0]?.ok === true };
+      return { code: last && !last.ok ? last.error_code : 'ok', ranFirst: report.steps[0]?.ok === true };
     },
     (error: unknown) => ({ code: codeOf(error), ranFirst: !c.before }),
   );
@@ -124,12 +124,12 @@ describe('a batch step is refused exactly where the single command is', () => {
     // The Gateway narrows the grant while the first step waits.
     hook.fire = () => t.setGrant(grant({ origins: [ORIGIN] }));
     const steps = [
-      { id: 'w', action: 'wait', params: { tab: 't1', ms: WAIT_MS } },
-      { id: 'look', action: 'snapshot', params: { tab: 't1' } },
-      { id: 'go', action: 'click', params: { tab: 't1', ref: 'e1', generation: 1 } },
+      { action: 'wait', params: { tab: 't1', ms: WAIT_MS } },
+      { action: 'snapshot', params: { tab: 't1' } },
+      { action: 'click', params: { tab: 't1', ref: 'e1', generation: 1 } },
     ] as BatchStep[];
     const report = actionResultSchemas.batch.parse(await t.run(command('batch', { tab: 't1', steps })).promise);
-    expect(report.steps.map((step) => (step.ok ? 'ok' : step.error.code))).toEqual(['ok', 'ok', 'ok']);
+    expect(report.steps.map((step) => (step.ok ? 'ok' : step.error_code))).toEqual(['ok', 'ok', 'ok']);
     const reads = t.pageCalls.filter((call) => call.op === 'snapshot' || call.op === 'clickOrDescribe');
     expect(reads.length).toBeGreaterThan(0);
     for (const call of reads) expect((call as { origins: string[] }).origins).toEqual([ORIGIN]);
@@ -152,13 +152,13 @@ describe('a batch step is refused exactly where the single command is', () => {
       }
       hook.fire = moved;
       const steps = [
-        { id: 'w', action: 'wait', params: { tab: handle, ms: WAIT_MS } },
-        { id: 'c', action: 'click', params: { tab: handle, ref: 'e1', generation: 1 } },
+        { action: 'wait', params: { tab: handle, ms: WAIT_MS } },
+        { action: 'click', params: { tab: handle, ref: 'e1', generation: 1 } },
       ] as BatchStep[];
       const report = actionResultSchemas.batch.parse(await t.run(command('batch', { tab: handle, steps }, envelope)).promise);
       expect(t.clicks()).toBe(0);
       const last = report.steps.at(-1);
-      return last && !last.ok ? last.error.code : 'ok';
+      return last && !last.ok ? last.error_code : 'ok';
     };
     expect(await run(false)).toBe('origin_not_allowed');
     expect(await run(true)).toBe('origin_not_allowed');
