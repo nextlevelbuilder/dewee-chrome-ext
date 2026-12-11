@@ -179,6 +179,8 @@ const en = {
   'target.mcp_server': 'MCP server {name}',
   'target.tts': 'text-to-speech {name}',
   'target.stt': 'speech-to-text {name}',
+  'target.devbox_runtime_auth': 'DevBox runtime sign-in {name}',
+  'target.devbox_env_secret': 'DevBox environment secret {name}',
 
   'oauth.title': 'Sign in to {provider}',
   'oauth.thirdParty': 'You will sign in on {provider}\'s own site, not in this panel.',
@@ -827,6 +829,8 @@ const vi: Record<MessageKey, string> = {
   'target.mcp_server': 'MCP server {name}',
   'target.tts': 'chuyển văn bản thành giọng nói {name}',
   'target.stt': 'chuyển giọng nói thành văn bản {name}',
+  'target.devbox_runtime_auth': 'đăng nhập runtime DevBox {name}',
+  'target.devbox_env_secret': 'biến môi trường bí mật DevBox {name}',
 
   'oauth.title': 'Đăng nhập {provider}',
   'oauth.thirdParty': 'Bạn sẽ đăng nhập trên trang của chính {provider}, không phải trong panel này.',

@@ -17,6 +17,14 @@ describe('parseUiAction', () => {
     expect(parseUiAction(card)).toBeNull();
   });
 
+  it.each(['devbox_runtime_auth', 'devbox_env_secret'])('accepts a %s secret request that names its DevBox, like the Gateway', (type) => {
+    const card = secretExample();
+    card.payload.target = { type, mode: 'create', id: '0b9f2c1e-5a7d-4e2b-9c3a-1f2e3d4c5b6a', name: type === 'devbox_runtime_auth' ? 'claude' : 'OPENAI_API_KEY' };
+    expect(parseUiAction(card)?.kind).toBe('secret_request');
+    delete card.payload.target.id;
+    expect(parseUiAction(card)).toBeNull();
+  });
+
   it('rejects a secret request without a secret field', () => {
     const card = secretExample();
     card.payload.fields = [{ key: 'name', label: 'Name', kind: 'text' }];

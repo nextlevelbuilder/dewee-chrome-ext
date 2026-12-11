@@ -320,7 +320,9 @@
                 "cli_agent_credential",
                 "mcp_server",
                 "tts",
-                "stt"
+                "stt",
+                "devbox_runtime_auth",
+                "devbox_env_secret"
               ]
             },
             "mode": {
@@ -532,6 +534,11 @@
     },
     "response.oauth_request": {
       "type": "object",
+      "properties": {
+        "attempt_id": {
+          "type": "string"
+        }
+      },
       "additionalProperties": false
     },
     "response.plan_review": {
