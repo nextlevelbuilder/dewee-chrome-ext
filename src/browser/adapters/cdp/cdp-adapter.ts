@@ -157,6 +157,8 @@ const WHEEL_SPAN_MIN = 120;
 const SELECT_VALUE_MAX = 200;
 /** Most arrow presses spent stepping a native dropdown from where typing stopped to the wanted option. */
 const SELECT_MAX_STEPS = 300;
+/** Longer than Chrome's type-ahead window (1 s): the next key starts a new search. */
+const TYPEAHEAD_RESET_MS = 1_100;
 
 /**
  * A refusal that also says what is in the way (enumerated words only, never page content). The
@@ -285,7 +287,15 @@ export interface CdpAdapterDeps<I extends DecodedImage = DecodedImage> {
   client: CdpClient;
   codec: ImageCodec<I>;
   now?(): number;
+  /**
+   * Whether an arrow key on a closed dropdown opens its menu instead of moving the choice, as on
+   * macOS. Read from the platform when not given.
+   */
+  arrowsOpenDropdown?: boolean;
 }
+
+/** On macOS an arrow key on a closed `<select>` opens the menu; elsewhere it moves the choice. */
+const platformArrowsOpenDropdown = (): boolean => typeof navigator !== 'undefined' && /mac/i.test(navigator.platform ?? '');
 
 export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDriver {
   private readonly refs = new Map<number, TabRefs>();
@@ -1201,7 +1211,8 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
    * its options outside the page, where no pointer event reaches: the option's label is typed
    * while the dropdown has focus, which is how a person jumps to an option. Where typing stops on
    * another option (one label starts like another), the arrow keys step from there to the wanted
-   * one. The value Chrome reports afterwards must be that option, or the outcome is reported as
+   * one; where an arrow key would open the menu instead (macOS), the first letter is pressed again
+   * after the type-ahead window, which moves to the next option starting with it. The value Chrome reports afterwards must be that option, or the outcome is reported as
    * unknown. Chrome reports the label only, so an option whose label another option shares
    * cannot be told apart and is refused before any key.
    *
@@ -1260,7 +1271,20 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     }
     // Another option may share the start of this label: only the value Chrome reports counts.
     let held = await chosen();
-    if (held !== option.label) {
+    const first = Array.from(option.label)[0];
+    const arrowsOpen = this.deps.arrowsOpenDropdown ?? platformArrowsOpenDropdown();
+    if (held !== option.label && arrowsOpen && first !== undefined) {
+      // Typing stopped on another option starting the same way; repeating the first letter
+      // cycles through the options that start with it.
+      const sharing = steps.filter((item) => item.label.toLowerCase().startsWith(first.toLowerCase())).length;
+      await this.pause(tabId, TYPEAHEAD_RESET_MS);
+      for (let press = 0; press < sharing && held !== option.label; press += 1) {
+        await this.expectFocus(tabId, request.origins, target, dom);
+        await this.dispatch(tabId, 'Input.dispatchKeyEvent', { type: 'char', text: first, unmodifiedText: first });
+        held = await chosen();
+      }
+    }
+    if (held !== option.label && !arrowsOpen) {
       const from = stepOf(held);
       if (from < 0 || Math.abs(wanted - from) > SELECT_MAX_STEPS) throw new CdpFailure('internal', false, 'the dropdown did not settle on the option');
       const arrow = wanted > from ? KEYS.ArrowDown : KEYS.ArrowUp;
