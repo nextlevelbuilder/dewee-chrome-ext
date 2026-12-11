@@ -1256,13 +1256,13 @@ describe('Executor: relay contract 2', () => {
   it('brings back the snapshot a hover or a history step asked for', async () => {
     const t = setup({ page: modePage(), relayContract: 2 });
     t.ownTab();
-    await expect(t.run(command('hover', { tab: 't1', ref: 'e1', generation: 1, return_snapshot: 'interactive' })).promise).resolves.toMatchObject({
-      tab: 't1',
-      url: `${ORIGIN}/cart`,
-      snapshot_mode: 'interactive',
-      snapshot_text: '[e1] main',
-    });
-    await expect(t.run(command('history', { tab: 't1', op: 'reload', return_snapshot: 'delta' })).promise).resolves.toMatchObject({ tab: 't1', snapshot_mode: 'delta' });
+    const hovered = await t.run(command('hover', { tab: 't1', ref: 'e1', generation: 1, return_snapshot: 'interactive' })).promise;
+    expect(hovered).toMatchObject({ tab: 't1', url: `${ORIGIN}/cart`, snapshot_mode: 'interactive', snapshot_text: '[e1] main' });
+    // What the runner sends must pass the action's result schema.
+    expect(actionResultSchemas.hover.safeParse(hovered).success).toBe(true);
+    const reloaded = await t.run(command('history', { tab: 't1', op: 'reload', return_snapshot: 'delta' })).promise;
+    expect(reloaded).toMatchObject({ tab: 't1', snapshot_mode: 'delta' });
+    expect(actionResultSchemas.history.safeParse(reloaded).success).toBe(true);
   });
 
   it('answers a v1 snapshot exactly as before on a contract 2 connection, and never probes on contract 1', async () => {

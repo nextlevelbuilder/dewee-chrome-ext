@@ -875,8 +875,8 @@ const singleResultSchemas = {
     .strict(),
   /** value: the label of the option now selected (clipped). */
   select: z.object({ ...pageShape, ...inlineSnapshot, value: z.string().max(TYPED_VALUE_MAX).optional() }).strict(),
-  hover: z.object({ tab }).strict(),
-  history: z.object(pageShape).strict(),
+  hover: z.object({ ...pageShape, ...inlineSnapshot }).strict(),
+  history: z.object({ ...pageShape, ...inlineSnapshot }).strict(),
   /**
    * One of `text`, `rows`, `links` and `value`, by `kind`. Sensitive fields are written as
    * `[redacted]`. `truncated`: the element held more than the limits return.

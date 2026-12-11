@@ -126,10 +126,10 @@ test('single commands vs structured observation + micro-batch, on both engines',
       const done = await run('batch', {
         tab: 't1',
         steps: [
-          { id: 'fill', action: 'type', params: { tab: 't1', ref: ref('Email'), generation, text: `round${round}@example.test` } },
-          { id: 'tab', action: 'press', params: { tab: 't1', key: 'Tab' } },
-          { id: 'go', action: 'click', params: { tab: 't1', ref: ref('Next'), generation } },
-          { id: 'look', action: 'observe', params: { tab: 't1' } },
+          { action: 'type', params: { tab: 't1', ref: ref('Email'), generation, text: `round${round}@example.test` } },
+          { action: 'press', params: { tab: 't1', key: 'Tab' } },
+          { action: 'click', params: { tab: 't1', ref: ref('Next'), generation } },
+          { action: 'observe', params: { tab: 't1' } },
         ],
       });
       expect(done).toMatchObject({ ok: true, result: { completed_count: 4, effect_unknown: false } });
