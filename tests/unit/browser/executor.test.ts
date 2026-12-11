@@ -1054,11 +1054,12 @@ describe('Executor: history', () => {
     expect(t.listening(7)).toBe(0);
   });
 
-  it('returns nothing about a page outside the grant it went back to', async () => {
-    const t = setup({ relayContract: 2, 
-      history: (_op, tab) => {
-        tab.url = 'https://elsewhere.example.test/private';
-        tab.title = 'Private';
+  it('returns nothing about a page outside the grant it went back to, and takes the tab back into the grant', async () => {
+    const t = setup({ relayContract: 2,
+      history: (op, tab) => {
+        // Back lands off the grant (as a back-forward cache restore would); forward returns.
+        tab.url = op === 'back' ? 'https://elsewhere.example.test/private' : `${ORIGIN}/cart`;
+        tab.title = op === 'back' ? 'Private' : 'Cart';
         return true;
       },
     });
@@ -1071,7 +1072,23 @@ describe('Executor: history', () => {
     expect(failure).toMatchObject({ code: 'origin_not_granted' });
     expect(JSON.stringify(failure)).not.toContain('elsewhere');
     expect(history.context.sideEffect).toBe(true);
-    // The tab stays refused until it shows a granted page again.
+    expect(t.historyCalls).toEqual(['back', 'forward']);
+    expect(t.browserTabs.get(7)?.url).toBe(`${ORIGIN}/cart`);
+    // Back in the grant: the tab can be read again.
+    await expect(t.run(command('snapshot', { tab: 't1' })).promise).resolves.toMatchObject({ tab: 't1' });
+  });
+
+  it('keeps refusing the tab when stepping back into the grant fails', async () => {
+    const t = setup({ relayContract: 2,
+      history: (op, tab) => {
+        if (op === 'forward') return false;
+        tab.url = 'https://elsewhere.example.test/private';
+        return true;
+      },
+    });
+    t.ownTab();
+    await expect(t.run(command('history', { tab: 't1', op: 'back' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
+    expect(t.historyCalls).toEqual(['back', 'forward']);
     await expect(t.run(command('snapshot', { tab: 't1' })).promise).rejects.toMatchObject({ code: 'origin_not_granted' });
   });
 
@@ -1156,8 +1173,8 @@ describe('Executor: tabs', () => {
 
 describe('Executor: shared-tab grant', () => {
   const SHARED = 's_AAAAAAAAAAAAAAAAAAAAAA';
-  function sharedSetup(url = `${ORIGIN}/cart`) {
-    const t = setup({ grant: grant({ tab: SHARED }) });
+  function sharedSetup(url = `${ORIGIN}/cart`, relayContract?: number) {
+    const t = setup({ grant: grant({ tab: SHARED }), ...(relayContract ? { relayContract } : {}) });
     t.browserTabs.set(7, { id: 7, url, title: 'Cart', status: 'complete', active: true });
     t.tabs.add(7, GRANT_ID, AGENT_ID, { handle: SHARED, shared: true });
     return t;
@@ -1177,6 +1194,12 @@ describe('Executor: shared-tab grant', () => {
     const t = sharedSetup('https://elsewhere.example.test/');
     await expect(t.run(command(action as 'snapshot', params as never, { grant_tab: SHARED })).promise).rejects.toMatchObject({ code: 'origin_not_allowed' });
     expect(t.pageCalls).toEqual([]);
+  });
+
+  it.each(['back', 'forward'] as const)('refuses to go %s in the shared tab, before touching its history', async (op) => {
+    const t = sharedSetup(undefined, 2);
+    await expect(t.run(command('history', { tab: SHARED, op }, { grant_tab: SHARED, grant_origin: ORIGIN })).promise).rejects.toMatchObject({ code: 'origin_not_allowed' });
+    expect(t.historyCalls).toEqual([]);
   });
 
   it('refuses a grant_origin that is not the grant origin', async () => {
