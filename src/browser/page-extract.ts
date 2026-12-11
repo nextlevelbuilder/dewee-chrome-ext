@@ -52,7 +52,8 @@ function readTable(kit: PageKit, table: Element, maxChars: number): { rows: stri
     }
     const cellNodes = native ? [...(row as HTMLTableRowElement).cells] : [...row.querySelectorAll(CELLS)];
     if (cellNodes.length > EXTRACT_MAX_COLS) truncated = true;
-    const cells = cellNodes.slice(0, EXTRACT_MAX_COLS).map((cell) => clip(flatText(kit, cell, { values: true }, EXTRACT_CELL_MAX), EXTRACT_CELL_MAX));
+    // A cell inside a secret editable is part of that field's value, whatever the table around it.
+    const cells = cellNodes.slice(0, EXTRACT_MAX_COLS).map((cell) => (insideSecret(cell) ? REDACTED : clip(flatText(kit, cell, { values: true }, EXTRACT_CELL_MAX), EXTRACT_CELL_MAX)));
     used += cells.reduce((sum, cell) => sum + cell.length + 1, 0);
     if (used > maxChars) {
       truncated = true;
@@ -69,7 +70,8 @@ function readLinks(kit: PageKit, el: Element, maxChars: number): { links: Array<
   let truncated = false;
   let used = 0;
   for (const anchor of anchors) {
-    if (!kit.isShown(anchor)) continue;
+    // A link inside a secret editable is part of that field's value: its text and address are left out.
+    if (!kit.isShown(anchor) || insideSecret(anchor)) continue;
     const href = webAddress(anchor.getAttribute('href'), anchor.ownerDocument.baseURI);
     if (!href) continue;
     const text = clip(flatText(kit, anchor, { values: false }, EXTRACT_CELL_MAX) || kit.nameOf(anchor), EXTRACT_CELL_MAX);

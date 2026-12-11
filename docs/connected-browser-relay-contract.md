@@ -470,7 +470,9 @@ script) and in Advanced mode (the debugger adapter, with the same fixed CDP meth
   hovered; a covered one is refused.
 - **`history`** goes back, forward or reloads the agent's own tab. A step with nowhere to go is
   `invalid_params`. The landing page is checked against the grant like any navigation
-  (`origin_not_granted`), and the generation is bumped.
+  (`origin_not_granted`), and the generation is bumped. On a landing page outside the grant the
+  extension steps the tab back the other way before answering. Back and forward on a shared tab
+  are refused with `origin_not_allowed`.
 - **`extract`** reads one element without the rest of the page: its visible text (one line per
   block), the table it is or sits in, or the first shown table a landmark's region holds, as rows of cells (at most 200 rows,
   50 cells, 300 characters a cell), its visible `http(s)` links resolved (at most 200), or one

@@ -28,7 +28,7 @@ export type UiActionKind = (typeof uiActionKinds)[number];
 export const uiActionStatuses = ['pending', 'resolved', 'cancelled', 'expired', 'failed'] as const;
 export type UiActionStatus = (typeof uiActionStatuses)[number];
 
-export const secretTargetTypes = ['provider', 'channel_instance', 'cli_agent_credential', 'mcp_server', 'tts', 'stt'] as const;
+export const secretTargetTypes = ['provider', 'channel_instance', 'cli_agent_credential', 'mcp_server', 'tts', 'stt', 'devbox_runtime_auth', 'devbox_env_secret'] as const;
 export const credentialRefKinds = ['provider', 'channel_instance', 'cli_agent_credential', 'mcp_server'] as const;
 
 const code = z.string().max(64).regex(/^[a-z0-9][a-z0-9_.:-]*$/i);
@@ -57,7 +57,7 @@ export const secretTarget = z.strictObject({
   url: z.string().optional(),
   binary_name: code.optional(),
   agent_key: code.optional(),
-});
+}).refine((target) => !target.type.startsWith('devbox_') || target.id !== undefined, 'a DevBox target names its DevBox (target.id)');
 
 export const secretField = z.strictObject({
   key: code,
