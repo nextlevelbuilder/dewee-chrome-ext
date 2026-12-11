@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react';
 import type { DeweeClient } from '../../../src/api/dewee-client';
 import { DeweeApiError } from '../../../src/api/errors';
-import { loadPendingContinuations } from '../../../src/chat/pending-continuations';
+import { loadPendingContinuations, watchPendingContinuations, type PendingContinuation } from '../../../src/chat/pending-continuations';
 import type { RespondFn } from '../../../src/credentials/respond-types';
 import type { UiActionCard } from '../../../src/protocol/ui-action';
 import { ChatShell } from '../../../src/sidepanel/ChatShell';
@@ -65,11 +65,30 @@ function Shell({ workspaces = {} }: { workspaces?: Settings['selections'][string
   return <ChatShell profile={profile} settings={settings} update={update} onAuthError={vi.fn()} />;
 }
 
+
+/**
+ * Resolves when the continuation for `setupActionId` is written to storage. The panel writes it
+ * fire-and-forget, so tests wait for the write itself instead of polling storage against a timeout.
+ */
+function storedContinuation(setupActionId: string): Promise<PendingContinuation> {
+  return new Promise((resolve) => {
+    const unwatch = watchPendingContinuations({
+      added: (item) => {
+        if (item.setup_action_id !== setupActionId) return;
+        unwatch();
+        resolve(item);
+      },
+      removed: () => {},
+    });
+  });
+}
+
 describe('ChatShell card responses', () => {
   it('queues the continuation for the workspace the card was answered in, even after a switch', async () => {
     render(<Shell />);
     await waitFor(() => expect(captured.respond).toBeDefined());
     const card = { id: 'act_1', kind: 'secret_request', status: 'pending' } as unknown as UiActionCard;
+    const stored = storedContinuation('act_1');
 
     let pending: ReturnType<RespondFn> | undefined;
     act(() => {
@@ -83,9 +102,8 @@ describe('ChatShell card responses', () => {
       await pending;
     });
 
-    await waitFor(async () =>
-      expect(await loadPendingContinuations()).toEqual([{ profile_id: 'p_1', workspace_id: 'ws_1', session_key: 's1', agent_key: 'super-agent', setup_action_id: 'act_1' }]),
-    );
+    await stored;
+    expect(await loadPendingContinuations()).toEqual([{ profile_id: 'p_1', workspace_id: 'ws_1', session_key: 's1', agent_key: 'super-agent', setup_action_id: 'act_1' }]);
   });
 
   it("rebuilds a lost response's continuation from the agent and session the card was answered in", async () => {
@@ -95,6 +113,7 @@ describe('ChatShell card responses', () => {
     await waitFor(() => expect(screen.getByTestId('agent-picker').textContent).toContain('Super Agent'));
     await waitFor(() => expect(captured.respond).toBeDefined());
 
+    const stored = storedContinuation('act_2');
     let pending: ReturnType<RespondFn> | undefined;
     act(() => {
       pending = captured.respond!(card, { response: { fields: {} } });
@@ -108,9 +127,8 @@ describe('ChatShell card responses', () => {
       await pending;
     });
 
-    await waitFor(async () =>
-      expect(await loadPendingContinuations()).toEqual([{ profile_id: 'p_1', workspace_id: 'ws_1', session_key: 's1', agent_key: 'super-agent', setup_action_id: 'act_2' }]),
-    );
+    await stored;
+    expect(await loadPendingContinuations()).toEqual([{ profile_id: 'p_1', workspace_id: 'ws_1', session_key: 's1', agent_key: 'super-agent', setup_action_id: 'act_2' }]);
     fake.actions.mockImplementation(async () => []);
   });
 });
