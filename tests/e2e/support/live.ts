@@ -152,8 +152,9 @@ interface StubMessage {
   content?: unknown;
 }
 
-async function receivedLists(): Promise<StubMessage[][]> {
-  const res = await fetch(`${STUB_LLM}/__stub/requests`);
+async function receivedLists(match?: string): Promise<StubMessage[][]> {
+  const query = match ? `?match=${encodeURIComponent(match)}` : '';
+  const res = await fetch(`${STUB_LLM}/__stub/requests${query}`);
   const { requests } = (await res.json()) as { requests: StubMessage[][] };
   return requests;
 }
@@ -167,15 +168,18 @@ const textOf = (content: unknown): string =>
   typeof content === 'string' ? content : Array.isArray(content) ? content.map((part: { text?: unknown }) => (typeof part?.text === 'string' ? part.text : '')).join('') : '';
 
 /**
- * The tool results the model received in the turn whose user message contains `match`, in order
- * (from the latest model call of that turn, which carries all of them).
+ * The tool results the model received in the turn whose user message contains `match`, in order.
+ * A turn makes several model calls with the same user line: the tool rounds, and on a real
+ * Gateway also the conversation-title request, which carries no tool results. The call with the
+ * most tool results is the latest tool round, which carries all of them.
  */
 export async function turnToolResults(match: string): Promise<string[]> {
-  const lists = await receivedLists();
-  for (const list of [...lists].reverse()) {
+  let best: string[] = [];
+  for (const list of await receivedLists(match)) {
     const lastUser = list.findLastIndex((m) => m?.role === 'user');
     if (lastUser < 0 || !textOf(list[lastUser]?.content).includes(match)) continue;
-    return list.slice(lastUser + 1).filter((m) => m?.role === 'tool').map((m) => textOf(m.content));
+    const results = list.slice(lastUser + 1).filter((m) => m?.role === 'tool').map((m) => textOf(m.content));
+    if (results.length >= best.length) best = results;
   }
-  return [];
+  return best;
 }

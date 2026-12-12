@@ -68,7 +68,11 @@ async function ask(panel: Page, label: string, calls: ToolCall[]): Promise<strin
   await expect.poll(async () => (await turnToolResults(m)).length, { timeout: 90_000 }).toBe(calls.length + 1);
   turns += 1;
   await expect(panel.locator('li.message.message-assistant', { hasText: 'tool result:' })).toHaveCount(turns, { timeout: 30_000 });
-  return (await turnToolResults(m)).slice(1);
+  const results = (await turnToolResults(m)).slice(1);
+  // The Gateway warns, then stops the run, when the same tool error repeats within one run, so a
+  // second refusal in a turn would not reach the model as scripted. Script one refusal per turn.
+  expect(results.filter((r) => r.includes('connected browser error')).length, `${label}: refusals in one turn`).toBeLessThanOrEqual(1);
+  return results;
 }
 
 function refOf(snapshot: string, name: string): string {
@@ -233,7 +237,8 @@ test('an agent drives the person’s own Chrome only as far as the person allows
     ]);
     expect(clicked).toContain('Done.');
     expect(typedResult).toContain('Done.');
-    expect(after).toContain('Clicked next');
+    // The default v2 snapshot is interactive-only and leaves out plain text such as the status
+    // line, so the click is checked on the page itself below.
     expect(after).toContain(`value="${typed}"`);
     expect(after).not.toContain('hunter2-e2e-secret');
     const page = sitePage()!;
