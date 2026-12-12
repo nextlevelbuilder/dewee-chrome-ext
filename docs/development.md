@@ -18,7 +18,7 @@ pnpm dev               # opens Chrome with the extension and hot reload
 
 | Key | Purpose |
 |---|---|
-| `WXT_DEWEE_CLOUD_ORIGIN` | Cloud origin baked into the build. Default `https://app.dewee.sh`. |
+| `WXT_DEWEE_CLOUD_ORIGIN` | Cloud origin baked into the build. Default `https://console.dewee.sh`. |
 | `E2E_GATEWAY_URL`, `E2E_GATEWAY_API_KEY`, `E2E_WORKSPACE_ID` | Used only by the live Playwright scenarios. Never baked into the build. |
 | `E2E_OWNER_ID`, `E2E_GATEWAY_ADMIN_TOKEN` | Live tests only, on a local test gateway: mint and revoke a throwaway key, set and delete a credential-request policy. |
 | `E2E_GATEWAY_LOG`, `E2E_DB_TOOL`, `E2E_DB_DSN` | Optional live credential checks: the secret is absent from the Gateway log and stored encrypted. |
