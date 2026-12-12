@@ -64,6 +64,19 @@ npx playwright test tests/e2e/live-selfhosted.spec.ts tests/e2e/live-resilience.
 
 Evidence screenshots go to `test-results/live/`. Playwright empties `test-results/` at the start of each run.
 
+### Remote (staging) gateway
+
+The e2e build pre-grants only loopback hosts. Chrome asks the person before the extension may reach any other origin, and Playwright cannot answer that prompt, so against a remote Gateway the Connect step hangs. Name the Gateway's origin in `DEWEE_E2E_HOSTS` when you build (comma-separated match patterns; read by `wxt.config.ts` only when `DEWEE_E2E=1`, which `build:e2e` sets):
+
+```bash
+DEWEE_E2E_HOSTS='https://staging.example.test/*' pnpm build:e2e
+E2E_ALLOW_REMOTE=1 npx playwright test tests/e2e/live-connected-browser.spec.ts
+```
+
+`E2E_ALLOW_REMOTE=1` says the non-loopback `E2E_GATEWAY_URL` is intended; without it the live specs skip themselves and the admin helper refuses to send. Use a test environment only, never production. The stub model must be reachable from that Gateway (for example on its own loopback, reached from your machine through an SSH tunnel to `STUB_LLM_URL`).
+
+The stub keeps a bounded log of the prompts it received (see `stub-llm.mjs`), and the helpers fetch only the current turn's entries with `?match=`, so a long run against a real Gateway, which sends the whole conversation on each call, stays fast. Restart the stub between runs to start from an empty log.
+
 ## 5. Credential checks (optional)
 
 | Variable | Value |

@@ -9,7 +9,10 @@
 //                         `match` gets one batch of tool calls per model call (step n after n
 //                         tool rounds), then "tool result: ..." once the steps are used up
 //   GET  /__stub/requests the message lists the model received (newest last), so a test can prove
-//                         a secret never reached the model
+//                         a secret never reached the model; `?match=<text>` returns only the lists
+//                         whose last user line contains it
+// The request log is bounded by count and by size (oldest dropped first): a live Gateway sends
+// the whole prompt on every call, and an unbounded log made each poll slower until runs timed out.
 // `plan()` is the single place that decides a reply.
 import { createServer } from 'node:http';
 
@@ -32,9 +35,20 @@ function lastUserText(messages) {
 
 /** Scripted tool calls by marker, registered by tests through POST /__stub/script. */
 const scripts = new Map();
-/** Message lists the model received, newest last; bounded so a long run cannot grow it. */
+/** Message lists the model received, newest last, with their serialized size; bounded so a long run cannot grow it. */
 const received = [];
-const MAX_RECEIVED = 500;
+const MAX_RECEIVED = 200;
+const MAX_RECEIVED_BYTES = 16 * 1024 * 1024;
+let receivedBytes = 0;
+
+function record(messages) {
+  const size = JSON.stringify(messages).length;
+  received.push({ messages, size });
+  receivedBytes += size;
+  while (received.length > 1 && (received.length > MAX_RECEIVED || receivedBytes > MAX_RECEIVED_BYTES)) {
+    receivedBytes -= received.shift().size;
+  }
+}
 
 /** Decides the reply for a request. Extend here; keep every branch deterministic. */
 export function plan(messages) {
@@ -134,9 +148,12 @@ function readJson(req, done) {
 }
 
 const server = createServer((req, res) => {
-  const path = (req.url ?? '').split('?')[0];
+  const url = new URL(req.url ?? '/', 'http://stub');
+  const path = url.pathname;
   if (path === '/__stub/requests' && req.method === 'GET') {
-    json(res, 200, { requests: received });
+    const match = url.searchParams.get('match');
+    const lists = received.map((r) => r.messages).filter((m) => !match || lastUserText(m).includes(match));
+    json(res, 200, { requests: lists });
     return;
   }
   if (path === '/__stub/script' && req.method === 'POST') {
@@ -163,8 +180,7 @@ const server = createServer((req, res) => {
       json(res, 400, { error: { message: 'invalid json' } });
       return;
     }
-    received.push(body.messages ?? []);
-    if (received.length > MAX_RECEIVED) received.shift();
+    record(body.messages ?? []);
     const reply = plan(body.messages);
     if (body.stream) void stream(res, reply);
     else complete(res, reply);
