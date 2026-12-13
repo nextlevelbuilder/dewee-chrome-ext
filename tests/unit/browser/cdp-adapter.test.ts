@@ -35,6 +35,12 @@ interface ExtraFrame {
   noDocument?: boolean;
   /** `Page.getFrameTree` does not list it. */
   unlisted?: boolean;
+  /**
+   * The security origin Chrome reports for it; null leaves the field out. By default it is worked
+   * out as Chrome does: an http(s) URL's origin, otherwise the parent's (opaque when the owner
+   * sandboxes it without allow-same-origin).
+   */
+  securityOrigin?: string | null;
 }
 
 interface PageOptions {
@@ -94,8 +100,16 @@ function page(options: PageOptions = {}) {
         }),
       );
   /** The listed frames inside `frame`, as `Page.getFrameTree` nests them. */
-  const extraTree = (frame: string): Array<{ frame: { id: string; url: string }; childFrames: unknown[] }> =>
-    extra.filter((x) => x.within === frame && !x.unlisted).map((x) => ({ frame: { id: x.id, url: x.url }, childFrames: extraTree(x.id) }));
+  const extraTree = (frame: string, parentOrigin: string): Array<{ frame: { id: string; url: string; securityOrigin?: string }; childFrames: unknown[] }> =>
+    extra
+      .filter((x) => x.within === frame && !x.unlisted)
+      .map((x) => {
+        const sandbox = (x.attrs ?? []).indexOf('sandbox');
+        const opaque = sandbox >= 0 && sandbox % 2 === 0 && !(x.attrs?.[sandbox + 1] ?? '').toLowerCase().split(/\s+/).includes('allow-same-origin');
+        const own = /^https?:/.test(x.url) ? new URL(x.url).origin : parentOrigin;
+        const origin = x.securityOrigin !== undefined ? x.securityOrigin : opaque ? 'null' : own;
+        return { frame: { id: x.id, url: x.url, ...(origin === null ? {} : { securityOrigin: origin }) }, childFrames: extraTree(x.id, origin ?? 'null') };
+      });
   /** The accessibility tree of an extra frame: its document and its editable body. */
   const extraAx = (frameId: string): { root: number; nodes: AXNode[] } | undefined => {
     const x = extra.find((frame) => frame.id === frameId && !frame.unlisted);
@@ -242,9 +256,12 @@ function setup(options: SetupOptions = {}) {
       case 'Page.getFrameTree':
         return {
           frameTree: {
-            frame: { id: 'F1', url: p.frames.main },
+            frame: { id: 'F1', url: p.frames.main, securityOrigin: new URL(p.frames.main).origin },
             // The out-of-process ad frame is never listed here.
-            childFrames: [{ frame: { id: 'F2', url: p.frames.inner }, childFrames: p.extraTree('F2') }, ...p.extraTree('F1')],
+            childFrames: [
+              { frame: { id: 'F2', url: p.frames.inner, securityOrigin: new URL(p.frames.inner).origin }, childFrames: p.extraTree('F2', new URL(p.frames.inner).origin) },
+              ...p.extraTree('F1', new URL(p.frames.main).origin),
+            ],
           },
         };
       case 'DOM.getDocument':
@@ -667,6 +684,17 @@ describe('CdpAdapter: click, type and press', () => {
     ['a blank URL with a query', 'about:blank?next'],
   ])('sends no key to a background tab with a frame holding %s: only about:blank and srcdoc inherit', async (_name, url) => {
     const t = setup({ focus: 'none', ad: 'none', extra: [{ url }] });
+    await expect(t.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', message: FOCUS_MAY_BE_IN_FRAME });
+    expect(t.inputs()).toEqual([]);
+  });
+
+  it.each<[string, ExtraFrame[]]>([
+    ['went to another origin and came back to about:blank, which holds that origin', [{ url: 'about:blank', securityOrigin: ADS }]],
+    ['sits in a granted page that is sandboxed into an opaque origin', [{ url: `${ORIGIN}/inner`, securityOrigin: 'null' }, { url: 'about:blank', within: 'X0' }]],
+    ['has no security origin in the frame tree', [{ url: 'about:blank', securityOrigin: null }]],
+    ['has an opaque security origin written as Chrome may write it', [{ url: 'about:blank', securityOrigin: '://' }]],
+  ])('sends no key to a background tab with a blank frame that %s', async (_name, extra) => {
+    const t = setup({ focus: 'none', ad: 'none', extra });
     await expect(t.adapter.run(1, { op: 'press', origins, key: 'Enter' })).resolves.toEqual({ ok: false, code: 'origin_not_granted', message: FOCUS_MAY_BE_IN_FRAME });
     expect(t.inputs()).toEqual([]);
   });

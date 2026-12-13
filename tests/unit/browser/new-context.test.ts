@@ -59,7 +59,8 @@ const slotOf = (el: Element | Text) => {
 function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof indexDom>; ids: Map<Node, number>; frameOrigins: Map<string, string | null>; blank: Set<string> } {
   const ids = new Map<Node, number>();
   // jsdom's frames are all same-origin with the page. As Chrome's frame tree lists them, a frame with
-  // no src (or a srcdoc) shows bout:blank (bout:srcdoc): no origin of its own, inherited.
+  // no src (or a srcdoc) shows about:blank (about:srcdoc) and holds its parent's security origin,
+  // an opaque one (null) when its owner sandboxes it without allow-same-origin.
   const frameOrigins = new Map<string, string | null>([['F1', location.origin]]);
   const blank = new Set<string>();
   const slotted: Array<[DomNode, Element]> = [];
@@ -94,7 +95,9 @@ function cdpIndex(doc: Document, slots = true): { index: ReturnType<typeof index
       frames += 1;
       out.frameId = `F${frames}`;
       const inherits = el.hasAttribute('srcdoc') || !el.hasAttribute('src');
-      frameOrigins.set(out.frameId, inherits ? null : location.origin);
+      const sandbox = el.getAttribute('sandbox');
+      const opaque = sandbox !== null && !sandbox.toLowerCase().split(/\s+/).includes('allow-same-origin');
+      frameOrigins.set(out.frameId, opaque ? null : (frameOrigins.get(frame) ?? null));
       if (inherits) blank.add(out.frameId);
       const inner = (el as HTMLIFrameElement).contentDocument;
       if (inner) out.contentDocument = convert(inner, out.frameId);
@@ -901,7 +904,10 @@ describe('the debugger view decides the same from the DOM index', () => {
     ];
     const root: DomNode = { nodeId: 40, backendNodeId: 40, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [...Object.values(links), ...owners] })] })] };
     const blanks = ['F2', 'F3', 'F5', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12'];
-    const tree = { F2: null, F3: null, F4: SHOP, F5: null, F6: 'https://other.example.test', F7: null, F8: null, F9: null, F10: null, F11: null, F12: null, F13: null };
+    // Security origins as Chrome reports them: blank frames hold their parent's, the sandboxed one an
+    // opaque one. The src-page frame is given the shop's to show its owner's markup still refuses it.
+    const OTHER = 'https://other.example.test';
+    const tree = { F2: SHOP, F3: SHOP, F4: SHOP, F5: SHOP, F6: OTHER, F7: OTHER, F8: OTHER, F9: null, F10: SHOP, F11: SHOP, F12: SHOP, F13: null };
     const v = indexActivationView(indexDom(root, 'F1'), scope(tree, blanks));
     const clicks = (n: DomNode) => clickOpensNewContext(v, n.backendNodeId);
     for (const name of ['blank', 'srcdoc', 'nested', 'real', 'allowed'] as const) expect(clicks(links[name]), name).toBe(false);
@@ -909,6 +915,32 @@ describe('the debugger view decides the same from the DOM index', () => {
     // A blank frame under an acting document of unknown origin inherits nothing to compare.
     const unknown = indexActivationView(indexDom(root, 'F1'), scope({ ...tree, F1: null }, blanks));
     expect(clickOpensNewContext(unknown, links.blank.backendNodeId)).toBe(true);
+  });
+
+  it('takes a frame\'s origin from its security origin, not from its URL or its owner\'s markup', () => {
+    const OTHER = 'https://other.example.test';
+    const doc = (id: number, children: DomNode[] = []): DomNode => ({ nodeId: id, backendNodeId: id, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: `F${id - 60}`, children: [node('BODY', [], { children })] })] });
+    const frame = (name: string, id: number, attrs: string[] = [], children: DomNode[] = []) => node('IFRAME', ['name', name, ...attrs], { frameId: `F${id - 60}`, contentDocument: doc(id, children) });
+    const names = ['sandboxed-page', 'blank-in-sandboxed', 'came-back', 'same'] as const;
+    const links = Object.fromEntries(names.map((name) => [name, node('A', ['href', '/x', 'target', name])])) as Record<(typeof names)[number], DomNode>;
+    const owners = [
+      // A page of the granted origin that its parent sandboxes elsewhere (CSP or an attribute the
+      // index does not show): its URL is the shop's, its document's origin is opaque, and so is that
+      // of the blank frame inside it, whose owner keeps its parent's origin.
+      frame('sandboxed-page', 62, ['src', '/inner'], [frame('blank-in-sandboxed', 63)]),
+      // No src, so its owner seems to keep the page's origin; but the frame went to another origin,
+      // renamed itself there and came back to about:blank, which holds that origin now.
+      frame('came-back', 64),
+      frame('same', 65),
+    ];
+    const root: DomNode = { nodeId: 60, backendNodeId: 60, nodeType: 9, nodeName: '#document', children: [node('HTML', [], { frameId: 'F1', children: [node('BODY', [], { children: [...Object.values(links), ...owners] })] })] };
+    const v = indexActivationView(indexDom(root, 'F1'), scope({ F2: null, F3: null, F4: OTHER, F5: SHOP }, ['F3', 'F4', 'F5']));
+    const clicks = (n: DomNode) => clickOpensNewContext(v, n.backendNodeId);
+    expect(clicks(links.same)).toBe(false);
+    for (const name of ['sandboxed-page', 'blank-in-sandboxed', 'came-back'] as const) expect(clicks(links[name]), name).toBe(true);
+    // A blank frame missing from the security origins (unknown) does not count either.
+    const missing = indexActivationView(indexDom(root, 'F1'), { origins: [SHOP], frameOrigins: new Map([['F1', SHOP]]), blank: new Set(['F5']) });
+    expect(clickOpensNewContext(missing, links.same.backendNodeId)).toBe(true);
   });
 
   it('resolves a ping against the base URL Chrome reports for the link\'s document', () => {

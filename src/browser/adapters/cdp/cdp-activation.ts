@@ -10,9 +10,10 @@
  * holds (an in-process frame) and whose origin is the acting document's, in the acting document or
  * in a same-origin document below it: what the page script, which can only ask a same-origin frame
  * its name, would also see. An `about:blank` or `srcdoc` frame has no origin of its own in the frame
- * tree; it takes its parent's (HTML's origin inheritance), so it counts as same-origin when its
- * parent document is one of those frames and its owner neither sandboxes it into another origin nor
- * names a page to load (`keepsParentOrigin`). A target naming anything else (a sibling or parent
+ * tree's URL; it holds the origin of whoever put it there, which Chrome reports as the frame's
+ * security origin. So it counts as same-origin only when that security origin is the acting
+ * document's and, in addition, its owner neither sandboxes it into another origin nor names a page
+ * to load (`keepsParentOrigin`). A target naming anything else (a sibling or parent
  * frame, a frame of another origin, an out-of-process frame, a blank frame under a frame of another
  * or unknown origin) counts as a new window and is refused.
  */
@@ -23,9 +24,12 @@ import type { DomInfo } from './cdp-outline';
 export interface ActivationScope {
   /** The origins of the grant, for the URLs of a link's `ping`. */
   origins: readonly string[];
-  /** The origin of each frame of the tab's frame tree, by frame id; null when it has none of its own. */
+  /**
+   * The security origin of each frame of the tab's frame tree, by frame id (`Page.getFrameTree`'s
+   * `securityOrigin`, never the URL's): null when it is opaque (sandboxed) or unknown.
+   */
   frameOrigins: ReadonlyMap<string, string | null>;
-  /** Child frames whose document is `about:blank` or `srcdoc`: their origin is their parent's when their owner keeps it. */
+  /** Child frames whose document is `about:blank` or `srcdoc`: they count only when their owner keeps the parent's origin too. */
   blank: ReadonlySet<string>;
 }
 
@@ -148,7 +152,11 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>, scope: 
    */
   const sameOriginOwner = (owner: DomInfo, frames: ReadonlySet<string>, origin: string): boolean => {
     if (!frames.has(owner.frame) || (owner.tag !== 'IFRAME' && owner.tag !== 'FRAME') || owner.contentIndexed !== true || owner.childFrame === undefined) return false;
-    return scope.frameOrigins.get(owner.childFrame) === origin || (scope.blank.has(owner.childFrame) && keepsParentOrigin(owner));
+    // The document's own security origin decides, so a blank child of a sandboxed parent (opaque)
+    // or a frame that navigated away and came back blank (the other origin's) never counts; a blank
+    // or srcdoc one must also be kept by its owner, as the page script's view would see it.
+    if (scope.frameOrigins.get(owner.childFrame) !== origin) return false;
+    return !scope.blank.has(owner.childFrame) || keepsParentOrigin(owner);
   };
   /**
    * The frame of the node's document and every frame below it, through same-origin frames only
@@ -157,7 +165,8 @@ export function indexActivationView(index: ReadonlyMap<number, DomInfo>, scope: 
    */
   const framesFrom = (node: number): { frames: Set<string>; origin: string | null } => {
     const start = info(node)?.frame;
-    const origin = start === undefined ? null : (scope.frameOrigins.get(start) ?? null);
+    // A blank or srcdoc acting document proves no frame name, as before: its origin is borrowed.
+    const origin = start === undefined || scope.blank.has(start) ? null : (scope.frameOrigins.get(start) ?? null);
     if (start === undefined || origin === null) return { frames: new Set(), origin: null };
     const frames = new Set<string>([start]);
     for (let grew = true; grew; ) {

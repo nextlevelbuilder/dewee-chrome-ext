@@ -95,7 +95,8 @@ interface ModeRequest {
 }
 
 interface FrameTreeNode {
-  frame: { id: string; url: string; urlFragment?: string };
+  /** `securityOrigin` is the origin of the frame's document, as Chrome enforces it (sandboxing and inheritance included). */
+  frame: { id: string; url: string; urlFragment?: string; securityOrigin?: string };
   childFrames?: FrameTreeNode[];
 }
 
@@ -107,6 +108,13 @@ interface Frames {
   parents: Map<string, string>;
   /** Listed frames whose document is `about:blank` or `srcdoc`: they have no origin of their own here. */
   blank: Set<string>;
+  /**
+   * The security origin Chrome reports for each frame's document, null when it is opaque (a
+   * sandboxed document), missing or not an http(s) origin. Not taken from the URL: a blank document
+   * holds the origin of whoever put it there, and a document of a granted URL sandboxed by its parent
+   * holds an opaque one. A frame with a URL of its own counts only when both agree.
+   */
+  securityOrigins: Map<string, string | null>;
   /** The address of each frame's document: what its relative links resolve against. */
   urls: Map<string, string>;
 }
@@ -249,15 +257,27 @@ const MAX_BLANK_DEPTH = 16;
  */
 function ownsInheritedFrame(info: DomInfo, frames: Frames, mainOrigin: string | null, origins: string[]): boolean {
   if (info.contentIndexed !== true || info.childFrame === undefined || !frames.blank.has(info.childFrame) || !keepsParentOrigin(info)) return false;
-  let frame = frames.parents.get(info.childFrame);
-  for (let depth = 0; frame !== undefined && depth < MAX_BLANK_DEPTH; depth += 1) {
-    if (!frames.blank.has(frame)) {
-      const origin = frames.origins.get(frame) ?? null;
-      return origin !== null && origin === mainOrigin && origins.includes(origin);
-    }
+  if (mainOrigin === null || !origins.includes(mainOrigin)) return false;
+  // The blank frame and every frame above it must hold the main page's origin by Chrome's own
+  // security origin: a blank document whose frame went to another origin and came back, or one
+  // under a parent sandboxed into an opaque origin, does not, whatever the URLs and markup say.
+  let frame: string | undefined = info.childFrame;
+  for (let depth = 0; frame !== undefined && depth <= MAX_BLANK_DEPTH; depth += 1) {
+    if (frames.securityOrigins.get(frame) !== mainOrigin) return false;
+    if (!frames.blank.has(frame)) return frames.origins.get(frame) === mainOrigin;
     frame = frames.parents.get(frame);
   }
   return false;
+}
+
+/**
+ * The frame's security origin, as `Frames.securityOrigins` keeps it: an exact http(s) origin, and
+ * for a frame with a URL of its own, the origin of that URL too.
+ */
+function frameSecurityOrigin(frame: FrameTreeNode['frame'], inherits: boolean): string | null {
+  const origin = frame.securityOrigin;
+  if (origin === undefined || urlOrigin(origin) !== origin) return null;
+  return inherits || urlOrigin(frame.url) === origin ? origin : null;
 }
 
 /**
@@ -466,7 +486,7 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
         if (request.key === 'Enter' && focused !== undefined) {
           // Enter activates a focused link or button and submits the form of any focused control but
           // a text area; with Shift it does so into a new window.
-          const view = indexActivationView(await this.document(tabId, frames.main), { origins: request.origins, frameOrigins: frames.origins, blank: frames.blank });
+          const view = indexActivationView(await this.document(tabId, frames.main), { origins: request.origins, frameOrigins: frames.securityOrigins, blank: frames.blank });
           if (enterOpensNewContext(view, focused, modifiers.includes('Shift'))) return fail('origin_not_granted');
         }
         if (isSelectAll(request.key, modifiers)) {
@@ -556,18 +576,21 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
     const parents = new Map<string, string>();
     const blank = new Set<string>();
     const urls = new Map<string, string>();
+    const securityOrigins = new Map<string, string | null>();
     const visit = (node: FrameTreeNode, parent?: string) => {
       origins.set(node.frame.id, urlOrigin(node.frame.url));
       urls.set(node.frame.id, node.frame.url);
+      // Only a child frame inherits; a blank main page has no granted origin at all.
+      const inherits = parent !== undefined && INHERITING_URLS.has(node.frame.url);
+      securityOrigins.set(node.frame.id, frameSecurityOrigin(node.frame, inherits));
       if (parent !== undefined) {
         parents.set(node.frame.id, parent);
-        // Only a child frame inherits; a blank main page has no granted origin at all.
-        if (INHERITING_URLS.has(node.frame.url)) blank.add(node.frame.id);
+        if (inherits) blank.add(node.frame.id);
       }
       for (const child of node.childFrames ?? []) visit(child, node.frame.id);
     };
     visit(frameTree);
-    return { main: frameTree.frame.id, mainUrl: frameTree.frame.url + (frameTree.frame.urlFragment ?? ''), origins, parents, blank, urls };
+    return { main: frameTree.frame.id, mainUrl: frameTree.frame.url + (frameTree.frame.urlFragment ?? ''), origins, parents, blank, urls, securityOrigins };
   }
 
   private async document(tabId: number, mainFrame: string): Promise<Map<number, DomInfo>> {
@@ -681,13 +704,13 @@ export class CdpAdapter<I extends DecodedImage = DecodedImage> implements PageDr
   private async pressOpens(tabId: number, hit: number, ref: number, origins: readonly string[]): Promise<boolean> {
     const frames = await this.frames(tabId);
     const index = await this.document(tabId, frames.main);
-    return pressEntersUnreadDocument(index, hit, ref) || pressOpensNewContext(indexActivationView(index, { origins, frameOrigins: frames.origins, blank: frames.blank }), hit);
+    return pressEntersUnreadDocument(index, hit, ref) || pressOpensNewContext(indexActivationView(index, { origins, frameOrigins: frames.securityOrigins, blank: frames.blank }), hit);
   }
 
   /** The activation decision's view of a document index, with the grant and the origin of each frame now. */
   private async activation(tabId: number, origins: readonly string[], index: Map<number, DomInfo>) {
     const frames = await this.frames(tabId);
-    return indexActivationView(index, { origins, frameOrigins: frames.origins, blank: frames.blank });
+    return indexActivationView(index, { origins, frameOrigins: frames.securityOrigins, blank: frames.blank });
   }
 
   /**
