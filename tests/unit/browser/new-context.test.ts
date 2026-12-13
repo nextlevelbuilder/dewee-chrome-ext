@@ -938,6 +938,10 @@ describe('the debugger view decides the same from the DOM index', () => {
     const clicks = (n: DomNode) => clickOpensNewContext(v, n.backendNodeId);
     expect(clicks(links.same)).toBe(false);
     for (const name of ['sandboxed-page', 'blank-in-sandboxed', 'came-back'] as const) expect(clicks(links[name]), name).toBe(true);
+    // A blank frame that itself reports the granted origin still does not count while the page it
+    // sits in holds an opaque one.
+    const claimed = indexActivationView(indexDom(root, 'F1'), scope({ F2: null, F3: SHOP, F4: OTHER, F5: SHOP }, ['F3', 'F4', 'F5']));
+    expect(clickOpensNewContext(claimed, links['blank-in-sandboxed'].backendNodeId)).toBe(true);
     // A blank frame missing from the security origins (unknown) does not count either.
     const missing = indexActivationView(indexDom(root, 'F1'), { origins: [SHOP], frameOrigins: new Map([['F1', SHOP]]), blank: new Set(['F5']) });
     expect(clickOpensNewContext(missing, links.same.backendNodeId)).toBe(true);

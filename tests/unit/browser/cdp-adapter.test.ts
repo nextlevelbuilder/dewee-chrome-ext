@@ -691,6 +691,7 @@ describe('CdpAdapter: click, type and press', () => {
   it.each<[string, ExtraFrame[]]>([
     ['went to another origin and came back to about:blank, which holds that origin', [{ url: 'about:blank', securityOrigin: ADS }]],
     ['sits in a granted page that is sandboxed into an opaque origin', [{ url: `${ORIGIN}/inner`, securityOrigin: 'null' }, { url: 'about:blank', within: 'X0' }]],
+    ['reports the granted origin itself, but sits in a granted page sandboxed into an opaque origin', [{ url: `${ORIGIN}/inner`, securityOrigin: 'null' }, { url: 'about:blank', within: 'X0', securityOrigin: ORIGIN }]],
     ['has no security origin in the frame tree', [{ url: 'about:blank', securityOrigin: null }]],
     ['has an opaque security origin written as Chrome may write it', [{ url: 'about:blank', securityOrigin: '://' }]],
   ])('sends no key to a background tab with a blank frame that %s', async (_name, extra) => {
@@ -2230,6 +2231,14 @@ describe('CdpAdapter: activations that would open a new tab or window', () => {
     await snapshot(cross);
     await expect(cross.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
     expect(cross.inputs()).toEqual([]);
+
+    // A frame whose security origin claims the granted origin while its URL shows another one is not
+    // taken at its word: both must agree before its name counts.
+    const mismatched = setup({ hit: (target) => (target === 7 ? 41 : target), extra: [{ url: 'https://partner.example.test/offer', attrs: ['name', 'partner'], securityOrigin: ORIGIN }] });
+    linkInside(mismatched, ['href', '/coupons', 'target', 'partner']);
+    await snapshot(mismatched);
+    await expect(mismatched.adapter.run(1, { op: 'click', origins, generation: 1, ref: 'e3' })).resolves.toEqual({ ok: false, code: 'origin_not_granted' });
+    expect(mismatched.inputs()).toEqual([]);
 
     const remote = setup({ hit: (target) => (target === 7 ? 41 : target), innerOutOfProcess: true });
     linkInside(remote, ['href', '/coupons', 'target', 'coupons']);

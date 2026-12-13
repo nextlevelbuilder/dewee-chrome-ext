@@ -282,7 +282,8 @@ function frameSecurityOrigin(frame: FrameTreeNode['frame'], inherits: boolean): 
 
 /**
  * Focus cannot sit unseen in the frame this owner holds: its document is one this session reads,
- * and it is the granted main page's own, by its URL or (blank and `srcdoc` frames) by inheritance.
+ * and it is the granted main page's own, by its URL and security origin, or (blank and `srcdoc`
+ * frames) by the security origin it and every frame above it hold.
  */
 function holdsNoUnseenFocus(info: DomInfo, frames: Frames, mainOrigin: string | null, origins: string[]): boolean {
   return ownsReadableFrame(info, frames, mainOrigin, origins) || ownsInheritedFrame(info, frames, mainOrigin, origins);
