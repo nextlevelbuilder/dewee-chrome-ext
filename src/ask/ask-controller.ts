@@ -16,7 +16,7 @@ import { dismissToast } from './ask-toast';
 import { rankContextOf, selectedInField, summaryOf, targetLabel, targetMedia, targetRect, targetText, type AskTarget } from './ask-target';
 import { trusted, type ByPerson } from './ask-ui';
 import { mountInspectorShortcut, startInspector, stepTargetChild, stepTargetParent, watchContextMenuTarget } from './dom-inspector';
-import { captureEditableTarget, clearUndoStack } from './input-writer';
+import { captureEditableTarget, clearUndoStack, type EditableTarget } from './input-writer';
 import { chosenMediaUrls, toMediaChoices, type MediaChoice } from './media-chips';
 import type { QuickPortLike } from './quick-run-client';
 import { highlightTarget, type TargetHighlight } from './target-highlight';
@@ -60,6 +60,22 @@ export function startAskDewee(doc: Document, runtime: AskRuntime, byPerson: ByPe
   };
   const environment = (): RunEnvironment => ({ doc, strings: strings(), locale: config.locale, byPerson, connect: runtime.connect, openSidePanel });
 
+  /**
+   * The field holding a selection that the target is not itself (a selection or element inside a
+   * reply box, say), kept for Replace. Captured when the menu opens, before focus moves to it.
+   */
+  let writeBack: EditableTarget | null = null;
+  const fieldSelection = (target: AskTarget): EditableTarget | null => {
+    if (target.kind === 'editable') return null;
+    const field = captureEditableTarget(doc);
+    if (field && selectedInField(field) !== '') return field;
+    field?.release();
+    return null;
+  };
+  const dropWriteBack = () => {
+    writeBack?.release();
+    writeBack = null;
+  };
   const closeMenu = () => {
     dropdown?.close();
     dropdown = null;
@@ -67,11 +83,17 @@ export function startAskDewee(doc: Document, runtime: AskRuntime, byPerson: ByPe
     highlight = null;
   };
   const start = (target: AskTarget, at: { top: number; left: number }, media: readonly MediaChoice[], action?: PageQuickAction, params?: Record<string, string>, prompt?: string) => {
+    // Taken from the menu that kept it, or from the page now when the run starts without a menu.
+    const field = writeBack ?? fieldSelection(target);
+    writeBack = null;
     closeMenu();
     if (action) lastActionId = action.id;
     // An agent action is a conversation: it continues in the side panel with the target quoted.
-    if (action && (action.kind === 'agent' || action.output === 'sidepanel')) return openSidePanel(target);
-    const stop = runQuickAction(environment(), { target, action, prompt, params, mediaUrls: chosenMediaUrls(media), at });
+    if (action && (action.kind === 'agent' || action.output === 'sidepanel')) {
+      field?.release();
+      return openSidePanel(target);
+    }
+    const stop = runQuickAction(environment(), { target, action, prompt, params, mediaUrls: chosenMediaUrls(media), at, ...(field ? { writeBack: field } : {}) });
     runs.add(stop);
   };
 
@@ -81,8 +103,10 @@ export function startAskDewee(doc: Document, runtime: AskRuntime, byPerson: ByPe
   };
   const openMenu = (target: AskTarget, at: { top: number; left: number }) => {
     closeMenu();
+    dropWriteBack();
     // An element the guard holds back gets no menu at all.
     if (target.kind === 'element' && !summaryOf(target)) return;
+    writeBack = fieldSelection(target);
     let media = toMediaChoices(targetMedia(target));
     if (target.kind === 'element') highlight = highlightTarget(doc, target.element);
     dropdown = openActionDropdown(doc, {
@@ -107,18 +131,22 @@ export function startAskDewee(doc: Document, runtime: AskRuntime, byPerson: ByPe
       },
       onInspect: () => {
         closeMenu();
+        dropWriteBack();
         startInspector(doc, { byPerson, onPick: (el) => openMenu({ kind: 'element', element: el, raw: el }, at) });
       },
       onSidePanel: () => {
         closeMenu();
+        dropWriteBack();
         openSidePanel(target);
       },
       onCustomize: () => {
         closeMenu();
+        dropWriteBack();
         send({ type: 'ask.openOptions' });
       },
       onDismiss: () => {
         closeMenu();
+        dropWriteBack();
         if (target.kind === 'editable') target.editable.release();
       },
     });
@@ -196,6 +224,7 @@ export function startAskDewee(doc: Document, runtime: AskRuntime, byPerson: ByPe
     refresh,
     dispose() {
       closeMenu();
+      dropWriteBack();
       for (const stop of runs) stop();
       runs.clear();
       dismissToast();

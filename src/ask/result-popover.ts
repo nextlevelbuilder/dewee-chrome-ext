@@ -12,7 +12,7 @@ import type { WriteMode } from './input-writer';
 
 const STYLE = `
 .result { width: 360px; max-width: calc(100vw - 16px); max-height: min(480px, calc(100vh - 16px)); display: flex; flex-direction: column; overflow: hidden; }
-.bar { justify-content: space-between; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
+.bar { cursor: move; user-select: none; touch-action: none; justify-content: space-between; padding: 6px 6px 6px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
 .bar .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .notice, .banner { padding: 6px 12px; font-size: 12px; border-bottom: 1px solid var(--line); }
 .banner { color: var(--warning); }
@@ -34,6 +34,8 @@ export interface PopoverOptions {
   strings: AskStrings;
   /** The run started in a text field: offer Replace and Insert. */
   editable: boolean;
+  /** Only the selection kept in a field may be replaced (the run was about the selection, not the field): one Replace button. */
+  selectionOnly?: boolean;
   byPerson?: ByPerson;
   onStop(): void;
   onRetry(): void;
@@ -106,7 +108,7 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
     if (options.onWrite(mode, text)) api.wrote();
     else api.note(strings.writeFailed);
   };
-  const replaceSelection = act(strings.replaceSelection, write('replace_selection'), 'primary');
+  const replaceSelection = act(options.selectionOnly ? strings.replace : strings.replaceSelection, write('replace_selection'), 'primary');
   const replaceAll = act(strings.replaceAll, write('replace_all'));
   const insertBelow = act(strings.insertBelow, write('insert_after'));
   const undo = act(strings.undo, () => {
@@ -121,7 +123,9 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
   const sync = () => {
     const done = state === 'done';
     stop.hidden = state !== 'running';
-    for (const el of [replaceSelection, replaceAll, insertBelow]) el.hidden = !(done && options.editable && text !== '');
+    const canWrite = done && options.editable && text !== '';
+    replaceSelection.hidden = !canWrite;
+    for (const el of [replaceAll, insertBelow]) el.hidden = !canWrite || Boolean(options.selectionOnly);
     copy.hidden = !(done && text !== '');
     retry.hidden = state === 'running';
     panel.hidden = state === 'running';
@@ -201,6 +205,7 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
     close() {
       if (closed) return;
       closed = true;
+      resizeWatch?.disconnect();
       host.remove();
       options.onClose();
     },
@@ -216,6 +221,28 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
   });
   box.append(bar, banner, notice, body, actions);
   sync();
-  placeBox(doc, box, options.at);
+  // Where the box should be; placeBox keeps it inside the viewport as the answer makes it taller.
+  let at = options.at;
+  placeBox(doc, box, at);
+  const resizeWatch = view?.ResizeObserver ? new view.ResizeObserver(() => placeBox(doc, box, at)) : null;
+  resizeWatch?.observe(box);
+  // Drag by the title bar; the close button keeps its own click.
+  bar.addEventListener('pointerdown', (event) => {
+    if (!byPerson(event) || event.button !== 0 || closeButton.contains(event.target as Node)) return;
+    event.preventDefault();
+    const start = { x: event.clientX, y: event.clientY, top: parseFloat(box.style.top) || 0, left: parseFloat(box.style.left) || 0 };
+    const move = (moved: PointerEvent) => {
+      at = { top: start.top + moved.clientY - start.y, left: start.left + moved.clientX - start.x };
+      placeBox(doc, box, at);
+    };
+    const end = () => {
+      doc.removeEventListener('pointermove', move, true);
+      doc.removeEventListener('pointerup', end, true);
+      doc.removeEventListener('pointercancel', end, true);
+    };
+    doc.addEventListener('pointermove', move, true);
+    doc.addEventListener('pointerup', end, true);
+    doc.addEventListener('pointercancel', end, true);
+  });
   return api;
 }

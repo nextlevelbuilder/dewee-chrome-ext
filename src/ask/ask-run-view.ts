@@ -12,7 +12,7 @@ import { askErrorText, type AskStrings } from './ask-strings';
 import { collectContext, targetRect, type AskTarget } from './ask-target';
 import { showToast } from './ask-toast';
 import type { ByPerson } from './ask-ui';
-import { autoReplace, undoLastWrite, writeToTarget, type WriteMode } from './input-writer';
+import { autoReplace, undoLastWrite, writeToTarget, type EditableTarget, type WriteMode } from './input-writer';
 import { startQuickRun, type QuickPortLike, type QuickRun, type QuickRunRequest } from './quick-run-client';
 import { openResultPopover, type ResultPopover } from './result-popover';
 import { attachBadge, type VerdictBadge } from './verdict-badge';
@@ -34,6 +34,11 @@ export interface RunSpec {
   prompt?: string;
   params?: Record<string, string>;
   mediaUrls: readonly string[];
+  /**
+   * The text field holding the selection when the target itself is not the field (a selection or an
+   * element inside it): kept when the menu opened, since focus moves to the menu, for Replace.
+   */
+  writeBack?: EditableTarget;
   /** Where the pill or the menu was. */
   at: { top: number; left: number };
 }
@@ -45,7 +50,8 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
   const { doc, strings } = env;
   const { target, action } = spec;
   const output = action?.output ?? 'popover';
-  const editable = target.kind === 'editable' ? target.editable : null;
+  const editable = target.kind === 'editable' ? target.editable : (spec.writeBack ?? null);
+  const selectionOnly = target.kind !== 'editable' && editable !== null;
   const request: QuickRunRequest = {
     ...(action ? { actionId: action.id } : { customPrompt: spec.prompt }),
     ...(spec.params && Object.keys(spec.params).length > 0 ? { params: spec.params } : {}),
@@ -70,6 +76,7 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
       title: action?.name ?? strings.ask,
       strings,
       editable: editable !== null,
+      selectionOnly,
       byPerson: env.byPerson,
       onStop: () => run?.stop(),
       onRetry: () => again(),
@@ -106,7 +113,7 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
 
   /** Replaces the field's text without a preview when the action asks for it and every condition holds. */
   const settle = (text: string) => {
-    if (!action?.autoReplace || !editable || !REPLACING_OUTPUTS.includes(output) || text === '') return;
+    if (!action?.autoReplace || !editable || selectionOnly || !REPLACING_OUTPUTS.includes(output) || text === '') return;
     const mode: WriteMode = output === 'replace_input' ? 'replace_all' : 'replace_selection';
     // Only a guard that answered "clean" clears the content; no answer counts as flagged.
     const result = autoReplace(editable, mode, text, { injectionFlagged: guard !== 'clean' });
