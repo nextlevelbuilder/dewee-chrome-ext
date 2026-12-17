@@ -55,6 +55,32 @@ describe('result popover', () => {
     expect(calls.stop).toHaveLength(1);
   });
 
+  it('offers one Replace for a selection kept in a field, writing over the selection only', async () => {
+    const root = open({ editable: true, selectionOnly: true });
+    popover!.complete('Hello');
+    expect(shownButtons(root)).toEqual(['Replace', 'Copy', 'Retry', 'Continue in the side panel']);
+    personClick(buttonNamed(root, 'Replace'));
+    expect(calls.write).toEqual([['replace_selection', 'Hello']]);
+  });
+
+  it('moves with the title bar when the person drags it, staying inside the window', () => {
+    const root = open();
+    const box = root.querySelector('.result') as HTMLElement;
+    const bar = root.querySelector('.bar') as HTMLElement;
+    const pointer = (type: string, x: number, y: number, target: EventTarget = document) =>
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, detail: 1, button: 0, clientX: x, clientY: y }));
+    pointer('pointerdown', 50, 50, bar);
+    pointer('pointermove', 150, 90);
+    pointer('pointerup', 150, 90);
+    expect(box.style.left).toBe(`${20 + 100}px`);
+    expect(box.style.top).toBe(`${20 + 40}px`);
+    pointer('pointermove', 400, 400);
+    expect(box.style.left).toBe('120px');
+    pointer('pointerdown', 0, 0, bar);
+    pointer('pointermove', 0, 100000);
+    expect(parseInt(box.style.top, 10)).toBeLessThan(window.innerHeight);
+  });
+
   it('streams Markdown into the body and offers Copy, Retry and the side panel when done', async () => {
     const root = open();
     popover!.append('# Title\n\nSome **bold');

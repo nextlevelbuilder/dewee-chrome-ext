@@ -327,6 +327,24 @@ describe('Ask Dewee page script', () => {
       expect(pillShown()).toBe(false);
     });
 
+    it('offers the pill for text selected in a field, and Replace writes over that text only', async () => {
+      await boot();
+      field().focus();
+      field().setSelectionRange(6, 13);
+      release(field());
+      await tick();
+      expect(pillShown()).toBe(true);
+      personClick(pillMore());
+      expect(menuNames()).toContain('Translate');
+      expect(menuNames()).toContain('Fix grammar');
+      personClick(menuItem('Translate'));
+      expect(host.wires[0]!.sent[0]).toMatchObject({ context: { selection: 'a apple' } });
+      host.wires[0]!.receive({ type: 'message.completed', text: 'an apple' });
+      await frame();
+      personClick(buttonNamed(result(), 'Replace selection'));
+      expect(field().value).toBe('i has an apple');
+    });
+
     async function runGrammar() {
       await boot({ askInEditable: true });
       await focusField();
@@ -427,6 +445,42 @@ describe('Ask Dewee page script', () => {
       // Translate does not ask for media addresses, so none are sent.
       expect(sent.context).not.toHaveProperty('mediaUrls');
       expect(document.querySelector('dewee-ask-target')).toBeNull();
+    });
+
+    it('offers Replace for text selected in a field, keeping the selection while focus moves to the menu', async () => {
+      await boot();
+      const input = field();
+      input.focus();
+      input.setSelectionRange(6, 13);
+      const inputs: Event[] = [];
+      input.addEventListener('input', (event) => inputs.push(event));
+      rightClick(input);
+      host.fromWorker({ type: 'ask.openAtContextTarget' });
+      // Focus leaves the field for the menu; the selection kept when it opened still counts.
+      (document.activeElement as HTMLElement | null)?.blur();
+      input.setSelectionRange(0, 0);
+      personClick(menuItem('Translate'));
+      host.wires[0]!.receive({ type: 'message.completed', text: 'an apple' });
+      await frame();
+      const shown = [...result().querySelectorAll<HTMLButtonElement>('.actions button')].filter((el) => !el.hidden).map((el) => el.textContent);
+      expect(shown).toEqual(['Replace', 'Copy', 'Retry', 'Continue in the side panel']);
+      personClick(buttonNamed(result(), 'Replace'));
+      expect(input.value).toBe('i has an apple');
+      expect(inputs.length).toBeGreaterThan(0);
+      expect(buttonNamed(result(), 'Undo').hidden).toBe(false);
+    });
+
+    it('offers no Replace when nothing is selected in the field', async () => {
+      await boot();
+      field().focus();
+      field().setSelectionRange(3, 3);
+      rightClick(field());
+      host.fromWorker({ type: 'ask.openAtContextTarget' });
+      personClick(menuItem('Translate'));
+      host.wires[0]!.receive({ type: 'message.completed', text: 'x' });
+      await frame();
+      const shown = [...result().querySelectorAll<HTMLButtonElement>('.actions button')].filter((el) => !el.hidden).map((el) => el.textContent);
+      expect(shown).not.toContain('Replace');
     });
 
     it('runs a pinned action straight from the entry', async () => {
