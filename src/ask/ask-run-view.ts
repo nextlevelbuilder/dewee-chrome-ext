@@ -114,7 +114,9 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
   /** Replaces the field's text without a preview when the action asks for it and every condition holds. */
   const settle = (text: string) => {
     if (!action?.autoReplace || !editable || selectionOnly || !REPLACING_OUTPUTS.includes(output) || text === '') return;
-    const mode: WriteMode = output === 'replace_input' ? 'replace_all' : 'replace_selection';
+    // A field action run on text selected in the field changes that text only.
+    const selected = target.kind === 'editable' && target.selected !== '';
+    const mode: WriteMode = output === 'replace_input' && !selected ? 'replace_all' : 'replace_selection';
     // Only a guard that answered "clean" clears the content; no answer counts as flagged.
     const result = autoReplace(editable, mode, text, { injectionFlagged: guard !== 'clean' });
     if (!result.ok) return popover?.note(strings.preview);

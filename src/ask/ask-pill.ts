@@ -96,7 +96,7 @@ export interface AskPillOptions {
   /** Whether a press came from the person rather than page script (tests replace it, since they cannot make trusted events). */
   byPerson?: ByPerson;
   position?: () => AskButtonPosition;
-  /** Whether the pill may also appear for a text field (never a sensitive one). */
+  /** Whether the pill may also appear for a text field with nothing selected in it; text selected in one always offers it (never a sensitive field). */
   editable?: () => boolean;
 }
 
@@ -115,6 +115,14 @@ function editableTarget(doc: Document): PillTarget | null {
   const control = field as HTMLInputElement;
   const empty = typeof control.value === 'string' ? control.value === '' : (field.textContent ?? '').trim() === '';
   return empty ? null : { kind: 'editable', field, rect: field.getBoundingClientRect() };
+}
+
+/** Text is selected inside the focused field: a clear ask, offered without the "in text fields" setting. */
+function selectionInField(field: Element): boolean {
+  const control = field as HTMLInputElement;
+  if (typeof control.selectionStart === 'number') return control.selectionStart !== control.selectionEnd;
+  const selection = field.ownerDocument.getSelection();
+  return Boolean(selection && !selection.isCollapsed && field.contains(selection.anchorNode) && field.contains(selection.focusNode));
 }
 
 export function mountAskPill(doc: Document, options: AskPillOptions): AskPill {
@@ -178,7 +186,10 @@ export function mountAskPill(doc: Document, options: AskPillOptions): AskPill {
     if (!host.isConnected) doc.documentElement.append(host);
     pill.hidden = false;
   };
-  const inField = (): PillTarget | null => (options.editable?.() ? editableTarget(doc) : null);
+  const inField = (): PillTarget | null => {
+    const target = editableTarget(doc);
+    return target?.kind === 'editable' && (options.editable?.() || selectionInField(target.field)) ? target : null;
+  };
   /** After the event settles: the page selection when it changed, else a text field the person is in. */
   const later = (event: Event, field: boolean) => {
     if (event.composedPath().includes(host)) return;

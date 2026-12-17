@@ -327,6 +327,24 @@ describe('Ask Dewee page script', () => {
       expect(pillShown()).toBe(false);
     });
 
+    it('offers the pill for text selected in a field, and Replace writes over that text only', async () => {
+      await boot();
+      field().focus();
+      field().setSelectionRange(6, 13);
+      release(field());
+      await tick();
+      expect(pillShown()).toBe(true);
+      personClick(pillMore());
+      expect(menuNames()).toContain('Translate');
+      expect(menuNames()).toContain('Fix grammar');
+      personClick(menuItem('Translate'));
+      expect(host.wires[0]!.sent[0]).toMatchObject({ context: { selection: 'a apple' } });
+      host.wires[0]!.receive({ type: 'message.completed', text: 'an apple' });
+      await frame();
+      personClick(buttonNamed(result(), 'Replace selection'));
+      expect(field().value).toBe('i has an apple');
+    });
+
     async function runGrammar() {
       await boot({ askInEditable: true });
       await focusField();
