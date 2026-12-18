@@ -772,7 +772,6 @@ export class Executor {
                 this.deps.onActivity(activity, true);
                 live = this.recheck(step, signal);
                 if (usesRelayV2(step) && (this.deps.relayContract?.() ?? 1) < 2) throw new CommandError('unsupported_capability', 'This connection did not negotiate relay contract 2');
-                if (step.action === 'observe' && !this.observing()) throw new CommandError('unsupported_capability', 'This connection did not negotiate structured observations');
                 await this.checkSharedOrigin(step, live);
                 ensure(await guard.checkTab(tab.handle, live, needsPage(step)));
                 // A step that acts runs only with the tab fenced to the grant as it is now.

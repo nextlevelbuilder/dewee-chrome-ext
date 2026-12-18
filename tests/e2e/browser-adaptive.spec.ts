@@ -89,7 +89,7 @@ async function observeAndBatch(run: ReturnType<typeof connectedBrowser>['run'], 
   expect(generation).toBe(observation.generation);
   for (const element of observation.elements) expect(text).toContain(`[${element.ref}] ${element.role} ${JSON.stringify(element.name)}`);
 
-  // One relay command: type, click, then look again.
+  // One relay command: type, click, then a text snapshot (observe is never a batch step); then look again.
   const email = named(observation, 'Email').ref;
   const next = named(observation, 'Next').ref;
   const done = await run('batch', {
@@ -97,7 +97,7 @@ async function observeAndBatch(run: ReturnType<typeof connectedBrowser>['run'], 
     steps: [
       { action: 'type', params: { tab: 't1', ref: email, generation, text: 'ada@example.test' } },
       { action: 'click', params: { tab: 't1', ref: next, generation } },
-      { action: 'observe', params: { tab: 't1' } },
+      { action: 'snapshot', params: { tab: 't1' } },
     ],
   });
   expect(done.ok).toBe(true);
@@ -107,7 +107,7 @@ async function observeAndBatch(run: ReturnType<typeof connectedBrowser>['run'], 
   expect(report).not.toHaveProperty('stopped_reason');
   await expect(sitePage().locator('#status')).toHaveText('Clicked next');
   await expect(sitePage().locator('#email')).toHaveValue('ada@example.test');
-  const after = report.steps[2]?.result as unknown as Observation;
+  const after = (await run('observe', { tab: 't1' })).result as unknown as Observation;
   expect(named(after, 'Email').value).toBe('ada@example.test');
   expect(after.state_hash).not.toBe(observation.state_hash);
   for (const secret of SECRETS) expect(JSON.stringify(done)).not.toContain(secret);

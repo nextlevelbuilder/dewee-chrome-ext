@@ -92,7 +92,13 @@ describe('relay extensions: proposed contract', () => {
   it('allows exactly the listed actions in a batch, each with the class it has alone', () => {
     expect([...BATCH_ACTIONS].sort()).toEqual(Object.keys(contract.batch_actions).sort());
     for (const action of BATCH_ACTIONS) expect({ action, class: ACTION_CLASS[action] }).toEqual({ action, class: contract.batch_actions[action] });
-    for (const never of ['open', 'navigate', 'history', 'close', 'tabs', 'screenshot', 'resolve_visual', 'webmcp_discover', 'webmcp_invoke', 'recipe_run', 'select', 'hover', 'extract', 'batch']) expect(BATCH_ACTIONS as readonly string[]).not.toContain(never);
+    for (const never of ['open', 'navigate', 'history', 'close', 'tabs', 'screenshot', 'resolve_visual', 'webmcp_discover', 'webmcp_invoke', 'recipe_run', 'observe', 'batch']) expect(BATCH_ACTIONS as readonly string[]).not.toContain(never);
+  });
+
+  it('allows the same steps as the Gateway: the canonical set both executors can run', () => {
+    // The Gateway's batchAllowedActions (internal/browserrelay/policy.go in nextlevelbuilder/dewee).
+    const gateway = ['click', 'extract', 'hover', 'press', 'scroll', 'select', 'snapshot', 'type', 'wait'];
+    expect([...BATCH_ACTIONS].sort()).toEqual(gateway);
   });
 
   it('adds exactly two actions, kept apart from the relay, visual and recipe contracts', () => {
@@ -111,7 +117,7 @@ describe('extension commands', () => {
     expect(parsed('observe')).toMatchObject({ action: 'observe', class: 'read', params: { tab: 't1', max_elements: 50 } });
     const batch = parsed('batch') as BatchCommand;
     expect(batch).toMatchObject({ action: 'batch', class: 'interact' });
-    expect(batch.params.steps.map((step) => step.action)).toEqual(['type', 'wait', 'observe']);
+    expect(batch.params.steps.map((step) => step.action)).toEqual(['type', 'wait', 'snapshot']);
     expect(parsed('batch_read_only')).toMatchObject({ action: 'batch', class: 'read' });
   });
 
@@ -217,8 +223,6 @@ describe('negotiation in the runner', () => {
     ['observe', { observation: false, batch: true }],
     ['batch', undefined],
     ['batch', { observation: true, batch: false }],
-    // A batch that observes needs both extensions.
-    ['batch', { observation: false, batch: true }],
   ] as const)('refuses %s before its ack unless its extensions are on (%o)', async (name, on) => {
     const t = runner(on);
     const raw = fresh(name);
@@ -227,11 +231,13 @@ describe('negotiation in the runner', () => {
     expect(t.results).toEqual([{ command_id: raw.command_id, ok: false, error: { code: 'unsupported_capability', message: expect.stringMatching(/did not negotiate/) as unknown as string } }]);
   });
 
-  it('runs a batch without an observe step when only batching is on', async () => {
-    const t = runner({ observation: false, batch: true });
-    const raw = fresh('batch_read_only');
-    await t.runner.handle(raw);
-    expect(t.log).toEqual([`ack:${raw.command_id}`, 'execute:batch']);
+  it('runs a batch when only batching is on: no step of a batch observes', async () => {
+    for (const name of ['batch', 'batch_read_only'] as const) {
+      const t = runner({ observation: false, batch: true });
+      const raw = fresh(name);
+      await t.runner.handle(raw);
+      expect(t.log).toEqual([`ack:${raw.command_id}`, 'execute:batch']);
+    }
   });
 
   it('runs both once negotiated, and reports the result as it came', async () => {

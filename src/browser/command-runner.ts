@@ -93,6 +93,21 @@ const NEXT_STEP: Partial<Record<BrowserErrorCode, NextStep>> = {
   human_step_required: 'ask_person',
 };
 
+type FailureParams = Extract<MethodParams<'browser.command.result'>, { ok: false }>;
+
+function isInvalidRequest(error: unknown): boolean {
+  return error instanceof RelayError && error.code.toLowerCase() === 'invalid_request';
+}
+
+/** The same error result without `details.next_step` (and without `details` once empty); undefined when it had none. */
+export function withoutNextStep(params: FailureParams): FailureParams | undefined {
+  const details = params.error.details;
+  if (!details || details.next_step === undefined) return undefined;
+  const { next_step: _dropped, ...rest } = details;
+  const error = { code: params.error.code, message: params.error.message, ...(Object.keys(rest).length > 0 ? { details: rest } : {}) };
+  return { ...params, error };
+}
+
 export class CommandRunner {
   private readonly running = new Map<string, Running>();
   private readonly seen = new Set<string>();
@@ -215,8 +230,7 @@ export class CommandRunner {
     if (command.action !== 'observe' && command.action !== 'batch') return null;
     const on = this.deps.extensions?.() ?? { observation: false, batch: false };
     if (command.action === 'batch' && !on.batch) return 'This connection did not negotiate micro-batches (batch_contract)';
-    const observes = command.action === 'observe' || command.params.steps.some((step) => step.action === 'observe');
-    if (observes && !on.observation) return 'This connection did not negotiate structured observations (observation_contract)';
+    if (command.action === 'observe' && !on.observation) return 'This connection did not negotiate structured observations (observation_contract)';
     return null;
   }
 
@@ -240,9 +254,28 @@ export class CommandRunner {
     // Details are enumerated words; a contract 1 Gateway refuses a result that carries them.
     const nextStep = NEXT_STEP[code];
     const details: ErrorDetails | undefined = contract >= 2 && (raised?.details || nextStep) ? { ...raised?.details, ...(nextStep ? { next_step: nextStep } : {}) } : undefined;
-    await this.deps
-      .result({ command_id: commandId, ok: false, error: { code: wireErrorCode(code, contract), message: message.slice(0, 500), ...(details ? { details } : {}) }, ...(report ? { qgp: report } : {}) })
-      .catch(() => undefined);
+    await this.sendFailure({ command_id: commandId, ok: false, error: { code: wireErrorCode(code, contract), message: message.slice(0, 500), ...(details ? { details } : {}) }, ...(report ? { qgp: report } : {}) });
+  }
+
+  /**
+   * Sends an error result. A relay contract 2 Gateway released before it knew `details.next_step`
+   * refuses the whole result with `INVALID_REQUEST`, and would then wait for the command's deadline:
+   * the result goes once more without the hint (the rest of it unchanged). Never more than one
+   * retry; a refusal of that one too is logged by code only, never with page content.
+   */
+  private async sendFailure(params: FailureParams): Promise<void> {
+    const fallback = withoutNextStep(params);
+    try {
+      await this.deps.result(params);
+      return;
+    } catch (error) {
+      if (!fallback || !isInvalidRequest(error)) return;
+    }
+    try {
+      await this.deps.result(fallback);
+    } catch (error) {
+      console.warn('Browser command result refused after the next-step fallback', { code: error instanceof RelayError ? error.code : 'unknown', error_code: fallback.error.code });
+    }
   }
 
   private remember(commandId: string): boolean {

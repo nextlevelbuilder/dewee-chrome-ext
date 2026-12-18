@@ -61,20 +61,22 @@ function page(extra: (request: DriverRequest) => DriverResponse | undefined = ()
     if (request.op === 'snapshot') return { ok: true, op: 'snapshot', text: '[e1] button "Next"', url: `${ORIGIN}/cart`, title: 'Cart' };
     if (request.op === 'observe') return { ok: true, op: 'observe', elements: [{ ref: 'e1', role: 'button', name: 'Next', visible: true, enabled: true, editable: false, sensitive: false }], truncated: false, frames: 0, url: `${ORIGIN}/cart`, title: 'Cart' };
     if (request.op === 'type') return { ok: true, op: 'type', value: request.text, submitted: false };
+    if (request.op === 'select') return { ok: true, op: 'select', value: 'vn' };
+    if (request.op === 'extract') return { ok: true, op: 'extract', kind: request.kind, url: `${ORIGIN}/cart`, title: 'Cart', text: 'Order 1042', truncated: false };
     return { ok: true, op: request.op } as DriverResponse;
   };
 }
 
 describe('batch: a run to the end', () => {
   it('runs the steps in order and reports one receipt per step', async () => {
-    const t = setup({ page: page() });
+    const t = setup({ page: page(), relayContract: 2 });
     t.ownTab();
-    const result = await report(t.run(batch([step('a', 'snapshot'), typeInto('b'), click('c'), step('d', 'scroll', { direction: 'down' }), step('e', 'observe')])));
+    const result = await report(t.run(batch([step('a', 'snapshot'), typeInto('b'), click('c'), step('d', 'scroll', { direction: 'down' }), step('e', 'extract', { ref: 'e1', generation: 1, kind: 'text' })])));
     expect(receipts(result)).toEqual(['a:ok', 'b:ok', 'c:ok', 'd:ok', 'e:ok']);
     expect(result).toMatchObject({ tab: 't1', completed_count: 5, effect_unknown: false });
     expect(result.stopped_reason).toBeUndefined();
     expect(result.steps[1]).toMatchObject({ action: 'type', result: { tab: 't1', value: 'hello' } });
-    expect(result.steps[4]).toMatchObject({ action: 'observe', result: { schema: 'structured_observation_v2', generation: 1, engine: 'standard' } });
+    expect(result.steps[4]).toMatchObject({ action: 'extract', result: { tab: 't1', kind: 'text', text: 'Order 1042' } });
     expect(t.clicks()).toBe(1);
   });
 
@@ -210,7 +212,7 @@ describe('batch: every step is checked against the live state', () => {
     const t = setup({ page: page(), sleep: async () => hook.fire?.() });
     t.ownTab();
     hook.fire = () => t.setControl('paused');
-    const running = t.run(batch([step('w', 'wait', { ms: WAIT_MS }), step('s', 'snapshot'), step('o', 'observe')]));
+    const running = t.run(batch([step('w', 'wait', { ms: WAIT_MS }), step('s', 'snapshot'), step('x', 'extract', { ref: 'e1', generation: 1, kind: 'text' })]));
     // Nothing had changed the page yet: the command ends with the refusal itself.
     await expect(running.promise).rejects.toMatchObject({ code: 'device_paused' });
     expect(running.context.sideEffect).toBe(false);
@@ -308,11 +310,23 @@ describe('batch: negotiation', () => {
     expect(opsOf(t.pageCalls)).toEqual([]);
   });
 
-  it('refuses an observe step without the observation contract, as it would alone', async () => {
-    const t = setup({ page: page(), observation: false });
+  it('runs the relay contract 2 steps the Gateway may batch: select, hover and extract', async () => {
+    const t = setup({ page: page(), relayContract: 2 });
     t.ownTab();
-    const result = await report(t.run(batch([click('a'), step('o', 'observe')])));
-    expect(receipts(result)).toEqual(['a:ok', 'o:unsupported_capability']);
+    const result = await report(
+      t.run(batch([step('s', 'select', { ref: 'e1', generation: 1, value: 'vn' }), step('h', 'hover', { ref: 'e1', generation: 1 }), step('x', 'extract', { ref: 'e1', generation: 1, kind: 'text' })])),
+    );
+    expect(receipts(result)).toEqual(['s:ok', 'h:ok', 'x:ok']);
+    expect(opsOf(t.pageCalls)).toEqual(expect.arrayContaining(['select', 'hover', 'extract']));
+  });
+
+  it('refuses a relay contract 2 select, hover or extract step on a contract 1 connection, as it would alone', async () => {
+    for (const made of [step('s', 'select', { ref: 'e1', generation: 1, value: 'vn' }), step('h', 'hover', { ref: 'e1', generation: 1 }), step('x', 'extract', { ref: 'e1', generation: 1, kind: 'text' })]) {
+      const t = setup({ page: page(), relayContract: 1 });
+      t.ownTab();
+      const result = await report(t.run(batch([made])));
+      expect(result.steps[0]).toMatchObject({ ok: false, error_code: 'unsupported_capability' });
+    }
   });
 
   it('refuses a relay contract 2 step on a contract 1 connection, as it would alone', async () => {

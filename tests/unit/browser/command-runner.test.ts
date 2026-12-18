@@ -147,6 +147,106 @@ describe('CommandRunner', () => {
       expect(results[0]).toMatchObject({ error: { code: 'human_step_required', message: 'The person has to finish a step on this page before the agent can continue', details: { reason: 'captcha_detected', next_step: 'ask_person' } } });
     });
 
+    describe('a Gateway that does not know next_step', () => {
+      const refusedNextStep = () => new RelayError('INVALID_REQUEST', 'params must be an object with only the documented fields: json: unknown field "next_step"');
+      /** A result sender that refuses the first `n` results with `error`, then accepts. */
+      function refusing(n: number, error: () => Error) {
+        const sent: Array<Record<string, unknown>> = [];
+        let refused = 0;
+        const deps: RunnerDeps = {
+          ack: async () => ({}),
+          result: async (params) => {
+            sent.push(structuredClone(params) as Record<string, unknown>);
+            if (refused < n) {
+              refused += 1;
+              throw error();
+            }
+            return {};
+          },
+          execute: async () => {
+            throw new CommandError('element_obscured', undefined, { obscured_by_role: 'dialog' });
+          },
+          deviceId: () => DEVICE_ID,
+          relayContract: () => 2,
+          now: () => NOW,
+        };
+        return { runner: new CommandRunner(deps), sent };
+      }
+
+      it('sends the result once more without next_step after INVALID_REQUEST, keeping the other details', async () => {
+        const { runner, sent } = refusing(1, refusedNextStep);
+        const raw = payload('click', { tab: 't1', ref: 'e1', generation: 1 });
+        await runner.handle(raw);
+        expect(sent).toHaveLength(2);
+        expect((sent[0]?.error as { details: unknown }).details).toEqual({ obscured_by_role: 'dialog', next_step: 'dismiss_overlay' });
+        expect(sent[1]).toEqual({ command_id: raw.command_id, ok: false, error: { code: 'element_obscured', message: expect.any(String), details: { obscured_by_role: 'dialog' } } });
+      });
+
+      it.each([
+        ['stale_ref', 'snapshot'],
+        ['element_not_found', 'snapshot'],
+        ['outcome_unknown', 'snapshot'],
+        ['element_not_visible', 'scroll_into_view'],
+        ['element_disabled', 'wait_and_retry'],
+        ['sensitive_field', 'ask_person'],
+      ] as const)('drops details entirely when next_step was all it carried (%s)', async (code, _nextStep) => {
+        const sent: Array<Record<string, unknown>> = [];
+        const runner = new CommandRunner({
+          ack: async () => ({}),
+          result: async (params) => {
+            sent.push(structuredClone(params) as Record<string, unknown>);
+            if (sent.length === 1) throw refusedNextStep();
+            return {};
+          },
+          execute: async () => {
+            throw new CommandError(code);
+          },
+          deviceId: () => DEVICE_ID,
+          relayContract: () => 2,
+          now: () => NOW,
+        });
+        await runner.handle(payload('click', { tab: 't1', ref: 'e1', generation: 1 }));
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.error).toEqual({ code, message: expect.any(String) });
+      });
+
+      it('retries only once and logs a second refusal by code, never with page content', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+          const { runner, sent } = refusing(5, refusedNextStep);
+          await runner.handle(payload('click', { tab: 't1', ref: 'e1', generation: 1 }));
+          expect(sent).toHaveLength(2);
+          expect(warn).toHaveBeenCalledTimes(1);
+          expect(warn.mock.calls[0]?.[1]).toEqual({ code: 'INVALID_REQUEST', error_code: 'element_obscured' });
+        } finally {
+          warn.mockRestore();
+        }
+      });
+
+      it('does not retry after another refusal, or when the result had no next_step', async () => {
+        const offline = refusing(1, () => new RelayError('device_offline', 'offline'));
+        await offline.runner.handle(payload('click', { tab: 't1', ref: 'e1', generation: 1 }));
+        expect(offline.sent).toHaveLength(1);
+
+        const sent: Array<Record<string, unknown>> = [];
+        const plain = new CommandRunner({
+          ack: async () => ({}),
+          result: async (params) => {
+            sent.push(params as Record<string, unknown>);
+            throw new RelayError('INVALID_REQUEST', 'refused');
+          },
+          execute: async () => {
+            throw new CommandError('origin_not_granted');
+          },
+          deviceId: () => DEVICE_ID,
+          relayContract: () => 2,
+          now: () => NOW,
+        });
+        await plain.handle(payload('snapshot', { tab: 't1' }));
+        expect(sent).toHaveLength(1);
+      });
+    });
+
     it('adds no details to an error that has no hint', async () => {
       const { runner, results } = setup(
         async () => {
