@@ -511,7 +511,10 @@ a contract 1 connection still gets `element_not_interactable` for each:
 `stale_ref`, `element_not_found` and `outcome_unknown`), `dismiss_overlay` (`element_obscured`),
 `scroll_into_view` (`element_not_visible`), `wait_and_retry` (`element_disabled`) and `ask_person`
 (`sensitive_field`, `human_step_required`). Every value is a fixed word from these lists, so nothing
-read from the page travels in `details`. A contract 1 connection gets no `details`.
+read from the page travels in `details`. A contract 1 connection gets no `details`. A contract 2
+Gateway released before it knew `next_step` refuses such a result with `INVALID_REQUEST`; the
+extension then sends the same result once more without `next_step` (and without `details` when
+nothing else is left in it), and logs a second refusal without retrying again.
 
 The additions are checked against
 `tests/contract-fixtures/connected-browser-relay-v2/action-primitives.json`, written by hand from

@@ -129,7 +129,7 @@ test('single commands vs structured observation + micro-batch, on both engines',
           { action: 'type', params: { tab: 't1', ref: ref('Email'), generation, text: `round${round}@example.test` } },
           { action: 'press', params: { tab: 't1', key: 'Tab' } },
           { action: 'click', params: { tab: 't1', ref: ref('Next'), generation } },
-          { action: 'observe', params: { tab: 't1' } },
+          { action: 'snapshot', params: { tab: 't1' } },
         ],
       });
       expect(done).toMatchObject({ ok: true, result: { completed_count: 4, effect_unknown: false } });

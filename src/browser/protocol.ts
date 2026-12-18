@@ -237,12 +237,18 @@ export const OBSERVATION_SCHEMA = 'structured_observation_v2';
 /**
  * Actions a batch may carry: reads of the tab and input to it. Each step runs exactly as the action
  * does alone (same checks, same confirmation). Never in a batch: anything that opens, leaves or
- * closes a page or a tab, screenshots, WebMCP, recipes and `batch` itself.
+ * closes a page or a tab (`history` included), screenshots, WebMCP, recipes, `observe` and `batch`
+ * itself.
+ *
+ * This is the one canonical set, the same as the Gateway's `batchAllowedActions`: the steps both
+ * the Gateway (which builds and reads the batch) and this executor can run. `observe` is not in it
+ * because the Gateway has no structured-observation action to send or read; `select`, `hover` and
+ * `extract` are relay contract 2 actions, and a batch is negotiated only on top of contract 2.
  */
-export const BATCH_ACTIONS = ['snapshot', 'observe', 'scroll', 'wait', 'click', 'type', 'press'] as const;
+export const BATCH_ACTIONS = ['snapshot', 'scroll', 'wait', 'click', 'type', 'press', 'select', 'hover', 'extract'] as const;
 export type BatchAction = (typeof BATCH_ACTIONS)[number];
 export const BATCH_MAX_STEPS = 8;
-/** Steps of one batch that read the page (`snapshot`, `observe`): their results are the large ones. */
+/** Snapshot steps of one batch: their results are the large ones (the Gateway holds the same limit). */
 export const BATCH_MAX_PAGE_READS = 2;
 /** The serialized `steps` of a batch command, in bytes. */
 export const BATCH_MAX_PARAMS_BYTES = 64 * 1024;
@@ -441,7 +447,7 @@ const batchParamsSchema = z
   .superRefine((params, ctx) => {
     const fail = (message: string) => ctx.addIssue({ code: 'custom', message });
     if (utf8Bytes(params.steps) > BATCH_MAX_PARAMS_BYTES) fail('the steps exceed the batch size limit');
-    if (params.steps.filter((step) => step.action === 'snapshot' || step.action === 'observe').length > BATCH_MAX_PAGE_READS) fail('too many page reads in one batch');
+    if (params.steps.filter((step) => step.action === 'snapshot').length > BATCH_MAX_PAGE_READS) fail('too many page reads in one batch');
     params.steps.forEach((step, index) => {
       const parsed = singleParamsSchemas[step.action].safeParse(step.params);
       if (!parsed.success || (parsed.data as { tab: string }).tab !== params.tab || 'return_snapshot' in step.params) fail(`step ${index} is not a valid ${step.action} on the batch tab`);

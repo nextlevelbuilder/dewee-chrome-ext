@@ -46,7 +46,7 @@ as before.
 - Nothing is remembered across sockets: every connection negotiates again.
 - The extension refuses `observe` and `batch` with `unsupported_capability` (no ack, nothing run)
   whenever the extension is not negotiated on the current socket **or** the switch is off. A batch
-  with an `observe` step needs both. The check runs when the command arrives, so the switch works as
+  never carries an `observe` step. The check runs when the command arrives, so the switch works as
   a kill switch even on a live connection; flipping it also reconnects, which stops running commands.
 
 | Extension | Gateway / Cloud | Switch | Result |
@@ -115,14 +115,18 @@ Params:
 { "tab": "t1", "steps": [
   { "action": "type", "params": { "tab": "t1", "ref": "e1", "generation": 4, "text": "ada@example.com" } },
   { "action": "wait", "params": { "tab": "t1", "ms": 200 } },
-  { "action": "observe", "params": { "tab": "t1" } }
+  { "action": "snapshot", "params": { "tab": "t1" } }
 ] }
 ```
 
-- Step actions: `snapshot`, `observe`, `scroll`, `wait`, `click`, `type`, `press`. Each step's
-  `params` is exactly the params of that action alone and is validated against it before anything
-  runs. Never in a batch: `open`, `navigate`, `close`, `tabs`, `screenshot`, the WebMCP actions and
-  `batch` itself.
+- Step actions: `snapshot`, `scroll`, `wait`, `click`, `type`, `press`, `select`, `hover`,
+  `extract`. This is the one canonical set, identical to the Gateway's `batchAllowedActions`
+  (nextlevelbuilder/dewee#4518): the steps both executors can run. `observe` is not a step because
+  the Gateway has no structured-observation action to build or read; `select`, `hover` and
+  `extract` are relay contract 2 actions, which every batch connection has. Each step's `params` is
+  exactly the params of that action alone (without `return_snapshot`) and is validated against it
+  before anything runs. Never in a batch: `open`, `navigate`, `history`, `close`, `tabs`,
+  `screenshot`, `observe`, the WebMCP actions, recipes and `batch` itself.
 - One tab per batch (every step's `tab` equals the batch's). 1–8 steps, named by their
   place in the list (`index`, from 0), at most 2 page reads, steps at most 64 KiB serialized, receipts at most
   384 KiB. The command's `deadline` and the local 2-minute cap cover the whole batch.
@@ -210,7 +214,9 @@ attach fields it accepted for that socket.
 
 - Vendor these shapes into `internal/browserrelay` and its contract fixture, or change them there
   and re-sync; until then this document and the fixture are a proposal.
-- Whether the attach response should echo what was negotiated (today acceptance is the signal).
+- The Gateway accepts `batch_contract` and echoes what it settled on (`batch_contract: 1`, or `0`
+  when relay contract 2 was not negotiated); it sends `batch` only to a socket that negotiated it
+  (nextlevelbuilder/dewee#4518).
 - Authorizing a batch once (by its derived class and every step's action) while the extension
   re-checks each step.
 - Action checks ([QGP](qgp-browser-postconditions.md)), recipes and visual targets are separate
