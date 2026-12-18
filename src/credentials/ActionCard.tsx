@@ -45,7 +45,10 @@ function ErrorLine({ message }: { message: string }) {
 function ChoiceCard({ card, respond }: CardProps & { card: Extract<UiActionCard, { kind: 'choice_request' }> }) {
   const { t } = useI18n();
   const payload: UiActionPayloadByKind['choice_request'] = card.payload;
-  const [selected, setSelected] = useState<string[]>([]);
+  // The likely answer starts selected (multi-choice cards), so confirming it is one tap.
+  const [selected, setSelected] = useState<string[]>(() =>
+    payload.multi ? (payload.suggested ?? []).filter((id) => payload.options.some((o) => o.id === id)) : [],
+  );
   const [freeText, setFreeText] = useState('');
   const { busy, error, submit } = useRespond(card, respond);
 

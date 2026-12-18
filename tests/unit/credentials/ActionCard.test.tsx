@@ -87,4 +87,16 @@ describe('ActionCard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'I have signed in' }));
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringMatching(/no longer allows this agent/));
   });
+  it('starts a multi-choice card with its suggested options selected', async () => {
+    const choice = parseUiAction({
+      ...JSON.parse(readFileSync(join(__dirname, '../../contract-fixtures/ui-action-v1/examples/choice_request.json'), 'utf8')),
+      expires_at: '2999-01-01T00:00:00Z',
+    }) as UiActionCard & { payload: { options: { id: string; label: string }[] } };
+    const [first, target] = choice.payload.options as [{ id: string; label: string }, { id: string; label: string }];
+    const suggested = parseUiAction({ ...choice, payload: { ...choice.payload, multi: true, suggested: [target.id] } }) as UiActionCard;
+    const sent = vi.fn<RespondFn>(async () => ({ ok: true, result: { replayed: false, action: suggested } as never }));
+    render(<ActionCard card={suggested} respond={sent} />);
+    expect((screen.getByRole('checkbox', { name: target.label }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: new RegExp(first.label) }) as HTMLInputElement).checked).toBe(false);
+  });
 });

@@ -94,6 +94,15 @@
         },
         "allow_free_text": {
           "type": "boolean"
+        },
+        "suggested": {
+          "type": [
+            "null",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

@@ -44,6 +44,8 @@ export const choiceRequestPayload = z.strictObject({
     .max(12),
   multi: z.boolean().optional(),
   allow_free_text: z.boolean().optional(),
+  // Option ids the card starts with selected (the likely answer); the runtime checks they name options.
+  suggested: z.array(code).max(12).optional(),
 });
 
 export const secretTarget = z.strictObject({
