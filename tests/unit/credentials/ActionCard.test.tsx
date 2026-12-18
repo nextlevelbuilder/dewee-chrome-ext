@@ -95,8 +95,14 @@ describe('ActionCard', () => {
     const [first, target] = choice.payload.options as [{ id: string; label: string }, { id: string; label: string }];
     const suggested = parseUiAction({ ...choice, payload: { ...choice.payload, multi: true, suggested: [target.id] } }) as UiActionCard;
     const sent = vi.fn<RespondFn>(async () => ({ ok: true, result: { replayed: false, action: suggested } as never }));
-    render(<ActionCard card={suggested} respond={sent} />);
+    const { container } = render(<ActionCard card={suggested} respond={sent} />);
     expect((screen.getByRole('checkbox', { name: target.label }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole('checkbox', { name: new RegExp(first.label) }) as HTMLInputElement).checked).toBe(false);
+    // Unchecking the suggestion and picking another sends only the owner's choice.
+    fireEvent.click(screen.getByRole('checkbox', { name: target.label }));
+    fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(first.label) }));
+    fireEvent.click(container.querySelector('.card-actions .btn-primary') as HTMLButtonElement);
+    await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+    expect(sent.mock.calls[0]?.[1]).toEqual({ response: { selected: [first.id] } });
   });
 });
