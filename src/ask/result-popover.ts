@@ -26,6 +26,10 @@ const STYLE = `
 .body table { border-collapse: collapse; } .body td, .body th { border: 1px solid var(--line); padding: 2px 6px; }
 .actions { flex-wrap: wrap; padding: 8px; border-top: 1px solid var(--line); }
 .actions button { font-size: 12px; }
+.turn { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px dashed var(--line); }
+.question { font-weight: 600; white-space: pre-wrap; margin-bottom: 8px; }
+.ask { padding: 8px; border-top: 1px solid var(--line); }
+.ask input { flex: 1; width: 100%; }
 `;
 
 export interface PopoverOptions {
@@ -45,6 +49,8 @@ export interface PopoverOptions {
   onUndo(): boolean;
   /** "Continue anyway" on a prompt-injection warning that needs it. */
   onConfirmGuard(): void;
+  /** A follow-up question typed under the answer; absent: the card takes none. */
+  onFollowUp?(question: string): void;
   onClose(): void;
 }
 
@@ -60,6 +66,10 @@ export interface ResultPopover {
   stopped(): void;
   /** A write happened (by a button here or automatically): Undo is on offer. */
   wrote(): void;
+  /** The answer so far stays above, the question under it, and the next answer streams below. */
+  asked(question: string): void;
+  /** Whether another follow-up question may be typed (there is a turn limit). */
+  canAsk(allowed: boolean): void;
   text(): string;
   close(): void;
 }
@@ -75,6 +85,8 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
   let state: 'running' | 'done' | 'failed' | 'stopped' = 'running';
   let pending = false;
   let closed = false;
+  let viaChatRun = false;
+  let askAllowed = true;
 
   const bar = h(doc, 'div', 'row bar');
   const closeButton = button(doc, strings.close, 'icon', ICONS.close);
@@ -86,8 +98,11 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
   notice.hidden = true;
   const body = h(doc, 'div', 'body');
   body.setAttribute('aria-live', 'polite');
-  const status = h(doc, 'div', 'muted', strings.working);
-  body.append(status);
+  // Earlier answers and questions of a follow-up stay above the answer being written.
+  const earlier = h(doc, 'div', 'earlier');
+  const current = h(doc, 'div', 'current');
+  current.append(h(doc, 'div', 'muted', strings.working));
+  body.append(earlier, current);
   const actions = h(doc, 'div', 'row actions');
 
   const act = (label: string, run: (el: HTMLButtonElement) => void, className = '') => {
@@ -120,6 +135,27 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
   undo.hidden = true;
   actions.append(stop, replaceSelection, replaceAll, insertBelow, undo, copy, retry, panel);
 
+  const ask = h(doc, 'div', 'row ask');
+  const askInput = h(doc, 'input');
+  askInput.type = 'text';
+  askInput.placeholder = strings.followUp;
+  askInput.setAttribute('aria-label', strings.followUp);
+  askInput.maxLength = 4000;
+  const askSend = button(doc, strings.send, 'primary');
+  const sendFollowUp = () => {
+    const question = askInput.value.trim();
+    if (!question || state !== 'done' || !options.onFollowUp) return;
+    askInput.value = '';
+    options.onFollowUp(question);
+  };
+  onPress(askSend, byPerson, sendFollowUp);
+  askInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || !byPerson(event)) return;
+    event.preventDefault();
+    sendFollowUp();
+  });
+  ask.append(askInput, askSend);
+
   const sync = () => {
     const done = state === 'done';
     stop.hidden = state !== 'running';
@@ -129,12 +165,13 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
     copy.hidden = !(done && text !== '');
     retry.hidden = state === 'running';
     panel.hidden = state === 'running';
+    ask.hidden = !(options.onFollowUp && done && text !== '' && !viaChatRun && askAllowed);
   };
   const render = () => {
     pending = false;
     if (closed || text === '') return;
     // Sanitized HTML from the extension's own renderer; never the model's markup as written.
-    body.innerHTML = renderMarkdown(text);
+    current.innerHTML = renderMarkdown(text);
     body.scrollTop = body.scrollHeight;
   };
   const schedule = () => {
@@ -144,14 +181,16 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
     else setTimeout(render, 16);
   };
   const message = (line: string, className: string) => {
-    if (text === '') body.replaceChildren(h(doc, 'div', className, line));
-    else body.append(h(doc, 'div', className, line));
+    if (text === '') current.replaceChildren(h(doc, 'div', className, line));
+    else current.append(h(doc, 'div', className, line));
   };
 
   const api: ResultPopover = {
     host,
     started(viaChat) {
       if (viaChat) api.note(strings.viaChat);
+      viaChatRun = viaChat;
+      sync();
     },
     append(delta) {
       text += delta;
@@ -201,6 +240,23 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
       undo.hidden = false;
       api.note(strings.replaced);
     },
+    asked(question) {
+      const turn = h(doc, 'div', 'turn');
+      // The answer was rendered by the sanitizer above; the question is the person's own text.
+      turn.append(...Array.from(current.childNodes), h(doc, 'div', 'question', question));
+      earlier.append(turn);
+      text = '';
+      state = 'running';
+      notice.hidden = true;
+      undo.hidden = true;
+      current.replaceChildren(h(doc, 'div', 'muted', strings.working));
+      body.scrollTop = body.scrollHeight;
+      sync();
+    },
+    canAsk(allowed) {
+      askAllowed = allowed;
+      sync();
+    },
     text: () => text,
     close() {
       if (closed) return;
@@ -217,9 +273,9 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
   });
   // Keep the field's focus and selection while a button here is pressed.
   box.addEventListener('mousedown', (event) => {
-    if (options.editable) event.preventDefault();
+    if (options.editable && !ask.contains(event.target as Node)) event.preventDefault();
   });
-  box.append(bar, banner, notice, body, actions);
+  box.append(bar, banner, notice, body, actions, ask);
   sync();
   // Where the box should be; placeBox keeps it inside the viewport as the answer makes it taller.
   let at = options.at;

@@ -31,6 +31,13 @@ export interface QuickRunRequestOptions {
   agentKey?: string;
   /** The person confirmed saving content the injection guard flagged. */
   confirmedInjectionOverride?: boolean;
+  /** A follow-up in the result card: earlier answers and questions (answer first), and the new question. */
+  followUp?: { turns: readonly string[]; question: string };
+}
+
+/** The history of a follow-up: the action's own instruction, then the earlier answers and questions. */
+function followUpHistory(instruction: string, turns: readonly string[]): { role: 'user' | 'assistant'; content: string }[] {
+  return [instruction, ...turns].map((content, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', content }));
 }
 
 /** The request for one run, or null for an action `quick/run` does not serve (or one that would not fit its contract). */
@@ -38,14 +45,19 @@ export function buildQuickRunRequest(execution: ActionExecution, prompt: Rendere
   const context = prompt.untrustedContext;
   let body: unknown;
   if (execution.kind === 'quick_generate') {
+    const followUp = options.followUp;
     body = {
       mode: 'quick_generate',
-      instruction: prompt.instruction,
+      instruction: followUp ? followUp.question : prompt.instruction,
+      ...(followUp ? { history: followUpHistory(prompt.instruction, followUp.turns) } : {}),
       ...(prompt.systemHint ? { system_hint: prompt.systemHint } : {}),
       model_tier: execution.modelTier,
       ...(options.agentKey ? { agent_key: options.agentKey } : {}),
       context,
     };
+  } else if (options.followUp) {
+    // Only an answer in words takes follow-up questions.
+    return null;
   } else if (execution.kind === 'memorize') {
     const note = prompt.instruction.trim();
     const agentKey = execution.agentKey ?? options.agentKey;

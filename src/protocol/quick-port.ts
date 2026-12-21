@@ -13,7 +13,7 @@ import { RULE_WEIGHTS, VERDICT_ICONS, VERDICT_TONES } from './quick-actions';
 
 export const QUICK_PORT = 'ask-quick-action';
 /** Largest message the worker reads from the page, as JSON characters. */
-export const QUICK_MESSAGE_MAX = 64 * 1024;
+export const QUICK_MESSAGE_MAX = 256 * 1024;
 /** Runs one tab may start in `QUICK_RATE_WINDOW_MS`, and at the same time. */
 export const QUICK_RATE_MAX = 12;
 export const QUICK_RATE_WINDOW_MS = 60_000;
@@ -44,6 +44,16 @@ const runSchema = z
     context: contextSchema,
     /** The person pressed "Continue anyway" on a prompt-injection warning for this content. */
     confirmedInjectionOverride: z.boolean().optional(),
+    /**
+     * A follow-up typed in the result card: the earlier answers and questions after the action's own
+     * instruction, oldest first (answer, question, answer, …), then the new question.
+     */
+    followUp: z
+      .strictObject({
+        turns: z.array(z.string().trim().min(1).max(LIMITS.historyAnswer)).min(1).max(LIMITS.historyTurns - 1),
+        question: z.string().trim().min(1).max(LIMITS.instruction),
+      })
+      .optional(),
   })
   .refine((run) => (run.actionId === undefined) !== (run.customPrompt === undefined), { message: 'one_of_action_or_prompt' })
   .refine((run) => Object.keys(run.params ?? {}).length <= LIMITS.params, { message: 'too_many_params' });

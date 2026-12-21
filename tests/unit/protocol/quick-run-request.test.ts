@@ -123,3 +123,28 @@ describe('a decision’s answers', () => {
     expect(describeDecision(questions, { tone: { type: 'choice', option: 'o9' }, quality: { type: 'noul', probability: 1 } })).toBe(['- **is_ad**: —', '- **tone**: —', '- **quality**: —'].join('\n'));
   });
 });
+
+describe('a follow-up question', () => {
+  const translate = preset(PRESET_IDS.translate);
+  it('sends the new question as the instruction and the earlier turns as history, the action’s own instruction first', () => {
+    const first = build(translate, { selection: 'Hello', page })!;
+    const body = build(translate, { selection: 'Hello', page }, { followUp: { turns: ['Xin chào'], question: 'Shorter?' } })!;
+    expect(body.instruction).toBe('Shorter?');
+    expect(body.history).toEqual([
+      { role: 'user', content: first.instruction },
+      { role: 'assistant', content: 'Xin chào' },
+    ]);
+    expect(body.context).toEqual(first.context);
+    expect(quickRunRequestSchema.safeParse(body).success).toBe(true);
+  });
+
+  it('is only for an answer in words', () => {
+    expect(build(preset(PRESET_IDS.slopDetect), { selection: 'Hello', page }, { followUp: { turns: ['x'], question: 'Why?' } })).toBeNull();
+  });
+
+  it('refuses a history the server would refuse', () => {
+    const base = { mode: 'quick_generate', instruction: 'More', context: {} };
+    expect(quickRunRequestSchema.safeParse({ ...base, history: [{ role: 'assistant', content: 'a' }, { role: 'user', content: 'q' }] }).success).toBe(false);
+    expect(quickRunRequestSchema.safeParse({ ...base, mode: 'memorize', history: [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }] }).success).toBe(false);
+  });
+});

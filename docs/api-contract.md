@@ -183,7 +183,7 @@ Request `{ "session_key": "…", "run_id": "optional", "agent_key": "optional" }
 
 **Specified, not on Dewee `dev` yet** ([dewee#3769](https://github.com/nextlevelbuilder/dewee/issues/3769) for the Gateway, [dewee#3770](https://github.com/nextlevelbuilder/dewee/issues/3770) for the Cloud BFF; see "Backend status"). One stateless Ask Dewee quick action over content the person chose on a web page. No session is created and nothing is written to chat history. The client is `DeweeClient.quickRun()`; the schemas are in `src/protocol/quick-run.ts` and the golden request bodies and streams in `tests/contract-fixtures/quick-run-v1`.
 
-Request (strict JSON, at most 64 KiB, unknown keys refused with 400 `invalid_request`):
+Request (strict JSON, at most 256 KiB, unknown keys refused with 400 `invalid_request`):
 
 ```json
 { "mode": "quick_generate | decision | memorize",
@@ -214,6 +214,7 @@ Request (strict JSON, at most 64 KiB, unknown keys refused with 400 `invalid_req
 | `context.page.title` / `.url` | 300 characters / http(s) URL of at most 2048 bytes | read from the tab by the service worker, never taken from the page script; the address goes without its fragment and credential-like query values |
 | `decision_questions` | 1 to 16 questions, ids `r1`… and `overall` for a policy | `decision` only, and required there |
 | `confirmed_injection_override` | `true` or absent | `memorize` only, and only after the person pressed "Continue anyway" on the guard's warning |
+| `history` | at most 10 `{ "role", "content" }` turns, 60000 characters in all | `quick_generate` only: a follow-up typed in the result card ([dewee#4770](https://github.com/nextlevelbuilder/dewee/pull/4770)). Oldest first, alternating `user` (≤ 4000) and `assistant` (≤ 24000), ending with `assistant`; the first `user` turn is the action's own instruction and `instruction` is the new question. The page `context` is sent again and goes to the model once. Never sent over the chat fallback. Nothing is stored |
 
 A decision question is `{ "type", "instructions", "criteria" }` with `instructions` of at most 500 characters: `noul` takes `{ "true": "…", "false": "…" }`; `score` takes an ordered list of 2 to 10 level descriptions; `choice` takes a map of option key to description, and the extension sends its options under the keys `o1`, `o2`, … in the order the person wrote them. A plain-language policy (such as the built-in **Slop Detect**) is compiled by `compilePolicyToQuestions()` into one `noul` per condition (at most 15) plus one `score` question `overall`, and all of them go out in **one** request: at most 16 questions per batch.
 
@@ -224,7 +225,7 @@ Response: `text/event-stream` with `Cache-Control: no-store`, terminated by `mes
 | `quick.started` | `{ "mode", "request_id", "agent_key"?, "trace_id"? }` | `run_id` is read in place of `request_id`, and `model` when present. |
 | `quick.guard` | `{ "status": "clean" \| "suspicious" \| "malicious" \| "skipped", "confidence"?, "enforced"?, "reason"?, "confirmation_required" }` | The System One prompt-injection screen of the page content. `skipped`: the guard is off or could not answer (it fails open). |
 | `message.delta` | `{ "delta" }` | `quick_generate` |
-| `message.completed` | `{ "message": { "role": "assistant", "content", "created_at" }, "usage"? }` | `quick_generate`. A bare `{ "text" }` is read too. |
+| `message.completed` | `{ "message": { "role": "assistant", "content", "created_at" }, "usage"?, "truncated"? }` | `quick_generate`. A bare `{ "text" }` is read too. `truncated: true`: the answer stopped at the output budget; the card says so. |
 | `quick.decision` | `{ "answers": { "<id>": { "type", "value", "confidence"?, "probabilities"?, "legend"? } }, "confidence"?, "model"?, "usage"?, "unanswered"? }` | `decision`. `value` is the probability of yes (0 to 1) for `noul`, the chosen option key for `choice`, and the position on the rubric counted from 0 for `score`. The per-type names `probability`, `option` and `score` are read as well. |
 | `quick.memorized` | `{ "id", "agent_key", "path" }` | `memorize` |
 | `quick.stopped` | `{ "reason"?, "message"? }` | `reason: "injection_confirmation_required"` follows a `quick.guard` with `confirmation_required: true`: nothing was written. |

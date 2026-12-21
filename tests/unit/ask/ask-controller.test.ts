@@ -174,6 +174,47 @@ describe('Ask Dewee page script', () => {
     expect(notice.textContent).toContain('cut off');
   });
 
+  it('takes a follow-up question under the answer and keeps the earlier answer above', async () => {
+    await boot();
+    await selectText();
+    personClick(pillMore());
+    personClick(menuItem('Translate'));
+    const first = host.wires[0]!;
+    const ask = () => result().querySelector<HTMLElement>('.ask')!;
+    first.receive({ type: 'quick.started', mode: 'quick_generate', transport: 'quick_run' });
+    expect(ask().hidden).toBe(true);
+    first.receive({ type: 'message.completed', text: 'Dewee chạy các agent.' });
+    await frame();
+    expect(ask().hidden).toBe(false);
+
+    const input = ask().querySelector('input')!;
+    input.value = 'Ngắn hơn?';
+    personKey(input, 'Enter');
+    expect(host.wires).toHaveLength(2);
+    expect(host.wires[1]!.sent[0]).toMatchObject({ actionId: 'translate', context: { selection: 'Dewee runs agents.' }, followUp: { turns: ['Dewee chạy các agent.'], question: 'Ngắn hơn?' } });
+    expect(result().querySelector('.earlier')!.textContent).toContain('Dewee chạy các agent.');
+    expect(result().querySelector('.earlier .question')!.textContent).toBe('Ngắn hơn?');
+    expect(ask().hidden).toBe(true);
+
+    host.wires[1]!.receive({ type: 'message.completed', text: 'Dewee chạy agent.' });
+    await frame();
+    expect(result().querySelector('.current')!.textContent).toContain('Dewee chạy agent.');
+    input.value = 'Ví dụ?';
+    personKey(input, 'Enter');
+    expect(host.wires[2]!.sent[0]).toMatchObject({ followUp: { turns: ['Dewee chạy các agent.', 'Ngắn hơn?', 'Dewee chạy agent.'], question: 'Ví dụ?' } });
+  });
+
+  it('offers no follow-up for an answer sent as a chat message', async () => {
+    await boot();
+    await selectText();
+    personClick(pillMore());
+    personClick(menuItem('Translate'));
+    host.wires[0]!.receive({ type: 'quick.started', mode: 'quick_generate', transport: 'chat_stream' });
+    host.wires[0]!.receive({ type: 'message.completed', text: 'ok' });
+    await frame();
+    expect(result().querySelector<HTMLElement>('.ask')!.hidden).toBe(true);
+  });
+
   it('runs an action over the port and streams the answer into the popover', async () => {
     await boot();
     await selectText();

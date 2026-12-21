@@ -196,6 +196,25 @@ describe('a memory save over quick/run', () => {
   });
 });
 
+describe('a follow-up question', () => {
+  it('goes out over quick/run with the earlier turns', async () => {
+    await configure();
+    const client = quick('generate');
+    await play(client, run('r1', { followUp: { turns: ['Xin chào'], question: 'Ngắn hơn?' } }));
+    const body = sentBody(client);
+    expect(body.instruction).toBe('Ngắn hơn?');
+    expect(body.history?.map((turn) => turn.role)).toEqual(['user', 'assistant']);
+    expect(body.history?.[1]?.content).toBe('Xin chào');
+  });
+
+  it('is never sent as a chat message, which could not carry the earlier turns', async () => {
+    await configure();
+    const client = fakeClient(STREAM);
+    expect(await play(client, run('r1', { followUp: { turns: ['Xin chào'], question: 'Ngắn hơn?' } }))).toEqual([{ type: 'quick.error', runId: 'r1', code: 'quick_run_unavailable' }]);
+    expect(client.streamChat).not.toHaveBeenCalled();
+  });
+});
+
 describe('a server without quick/run', () => {
   it('sends a generate action as a chat message instead, and tells the page', async () => {
     await configure();

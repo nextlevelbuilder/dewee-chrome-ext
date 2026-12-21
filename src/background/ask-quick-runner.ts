@@ -143,7 +143,7 @@ async function execute(run: Run, message: QuickRunMessage, tab: chrome.tabs.Tab,
     page: { title: tab.title, url: tab.url },
   });
   const agentKey = selection?.workspaces[workspaceId]?.agentKey;
-  const body = buildQuickRunRequest(execution, prompt, { agentKey, confirmedInjectionOverride: message.confirmedInjectionOverride });
+  const body = buildQuickRunRequest(execution, prompt, { agentKey, confirmedInjectionOverride: message.confirmedInjectionOverride, followUp: message.followUp });
   if (!body) return fail('run_failed');
 
   const runContext: RunContext = { run, runId, client: deps.createClient(profile), workspaceId, agentKey, prompt, emit, fail };
@@ -155,7 +155,8 @@ async function execute(run: Run, message: QuickRunMessage, tab: chrome.tabs.Tab,
     // Remembered only from a generate run: a 404 for another mode may be about its agent, not the endpoint.
     if (canFallBack) withoutQuickRun.set(server, deps.now() + QUICK_RUN_RECHECK_MS);
   }
-  if (!canFallBack) return fail('quick_run_unavailable');
+  // A chat message cannot carry the earlier turns, so a follow-up needs quick/run.
+  if (!canFallBack || message.followUp) return fail('quick_run_unavailable');
   return runOverChat(runContext);
 }
 
