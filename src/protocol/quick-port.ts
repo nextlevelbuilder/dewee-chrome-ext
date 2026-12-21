@@ -129,7 +129,7 @@ export const quickPortEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('quick.started'), runId, mode: z.enum(QUICK_MODES), transport: z.enum(['quick_run', 'chat_stream']) }),
   quickGuardSchema,
   z.strictObject({ type: z.literal('message.delta'), runId, delta: z.string() }),
-  z.strictObject({ type: z.literal('message.completed'), runId, text: z.string() }),
+  z.strictObject({ type: z.literal('message.completed'), runId, text: z.string(), truncated: z.literal(true).optional() }),
   quickVerdictSchema,
   z.strictObject({ type: z.literal('quick.memorized'), runId }),
   z.strictObject({ type: z.literal('quick.stopped'), runId }),

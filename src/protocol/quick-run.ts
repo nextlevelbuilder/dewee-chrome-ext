@@ -75,7 +75,8 @@ export type QuickRunEvent =
   | { type: 'quick.started'; mode: QuickRunMode; requestId?: string; agentKey?: string; model?: string }
   | { type: 'quick.guard'; status: GuardStatus; confidence?: number; enforced?: boolean; reason?: string; confirmationRequired: boolean }
   | { type: 'message.delta'; delta: string }
-  | { type: 'message.completed'; text: string }
+  /** `truncated`: the model stopped at its output budget, so the answer ends mid-way. */
+  | { type: 'message.completed'; text: string; truncated?: true }
   | { type: 'quick.decision'; model?: string; answers: Record<string, QuickDecisionAnswer>; unanswered: string[] }
   | { type: 'quick.memorized'; id?: string; agentKey?: string; path?: string }
   | { type: 'quick.stopped'; reason?: string }
@@ -91,7 +92,7 @@ const started = z.object({ mode: z.enum(QUICK_MODES), request_id: str, run_id: s
 const guard = z.object({ status: z.enum(GUARD_STATUSES), confidence: optionalUnit, enforced: z.boolean().optional().catch(undefined), reason: str, confirmation_required: z.boolean() });
 const delta = z.object({ delta: z.string() });
 /** The Gateway sends the chat stream's `message` object; a bare `text` is read too. */
-const completed = z.object({ message: z.object({ content: z.string() }).optional().catch(undefined), text: z.string().optional().catch(undefined) });
+const completed = z.object({ message: z.object({ content: z.string() }).optional().catch(undefined), text: z.string().optional().catch(undefined), truncated: z.boolean().optional().catch(undefined) });
 const decision = z.object({ model: str, answers: z.record(z.string(), z.unknown()), unanswered: z.array(z.string().max(64)).max(LIMITS.questions).optional().catch(undefined) });
 const memorized = z.object({ id: str, agent_key: str, path: z.string().max(500).optional().catch(undefined) });
 const stopped = z.object({ reason: str });
@@ -156,7 +157,7 @@ export function mapQuickFrame(frame: RawSseFrame): QuickRunEvent | null {
     }
     case 'message.completed': {
       const p = completed.safeParse(payload);
-      return p.success ? { type: 'message.completed', text: p.data.message?.content ?? p.data.text ?? '' } : null;
+      return p.success ? { type: 'message.completed', text: p.data.message?.content ?? p.data.text ?? '', ...(p.data.truncated ? { truncated: true as const } : {}) } : null;
     }
     case 'quick.decision': {
       const p = decision.safeParse(payload);

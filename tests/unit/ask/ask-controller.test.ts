@@ -159,6 +159,21 @@ describe('Ask Dewee page script', () => {
     expect(host.wires).toEqual([]);
   });
 
+  it('says so when the answer was cut at its length limit, instead of ending silently', async () => {
+    await boot();
+    await selectText();
+    personClick(pillMore());
+    personClick(menuItem('Translate'));
+    const wire = host.wires[0]!;
+    wire.receive({ type: 'quick.started', mode: 'quick_generate', transport: 'quick_run' });
+    wire.receive({ type: 'message.completed', text: '**Lưu ý:** Đây là', truncated: true });
+    await frame();
+    expect(result().querySelector('.body')!.textContent).toContain('Lưu ý: Đây là');
+    const notice = result().querySelector<HTMLElement>('.notice')!;
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toContain('cut off');
+  });
+
   it('runs an action over the port and streams the answer into the popover', async () => {
     await boot();
     await selectText();
