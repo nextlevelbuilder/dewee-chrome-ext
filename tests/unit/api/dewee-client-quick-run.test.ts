@@ -76,6 +76,13 @@ describe('quickRun', () => {
     expect((await collect(client(fetch).quickRun('ws_1', generate))).map((event) => event.type)).toEqual(['quick.started', 'message.delta', 'message.completed']);
   });
 
+  it('reads that the server cut the answer at its output budget', async () => {
+    const cut = 'event: message.completed\ndata: {"message":{"content":"Lưu ý: Đây là"},"truncated":true}\n\n';
+    const whole = 'event: message.completed\ndata: {"message":{"content":"ok"},"truncated":"yes"}\n\n';
+    expect((await collect(client(vi.fn(async () => streamResponse(cut))).quickRun('ws_1', generate))).at(-1)).toEqual({ type: 'message.completed', text: 'Lưu ý: Đây là', truncated: true });
+    expect((await collect(client(vi.fn(async () => streamResponse(whole))).quickRun('ws_1', generate))).at(-1)).toEqual({ type: 'message.completed', text: 'ok' });
+  });
+
   it('ends at the terminal frame even when the server keeps the connection open, and releases it', async () => {
     let signal: AbortSignal | null | undefined;
     const fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {

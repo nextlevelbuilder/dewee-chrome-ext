@@ -81,14 +81,14 @@ export async function runQuick(context: RunContext, execution: ActionExecution, 
           if (delta) emit({ type: 'message.delta', runId, delta });
           if (text.length >= QUICK_OUTPUT_MAX) {
             run.controller.abort();
-            emit({ type: 'message.completed', runId, text });
+            emit({ type: 'message.completed', runId, text, truncated: true });
             return true;
           }
           break;
         }
         case 'message.completed':
           if (body.mode !== 'quick_generate') fail('run_failed');
-          else emit({ type: 'message.completed', runId, text: (event.text || text).slice(0, QUICK_OUTPUT_MAX) });
+          else emit({ type: 'message.completed', runId, text: (event.text || text).slice(0, QUICK_OUTPUT_MAX), ...(event.truncated ? { truncated: true as const } : {}) });
           return true;
         case 'quick.decision':
           if (execution.kind === 'policy_decision') {
@@ -153,7 +153,7 @@ export async function runOverChat(context: RunContext): Promise<void> {
         if (text.length >= QUICK_OUTPUT_MAX) {
           run.controller.abort();
           run.stopOnServer?.();
-          return emit({ type: 'message.completed', runId, text });
+          return emit({ type: 'message.completed', runId, text, truncated: true });
         }
       } else if (event.type === 'message.completed') {
         return emit({ type: 'message.completed', runId, text: (event.content || text).slice(0, QUICK_OUTPUT_MAX) });

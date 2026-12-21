@@ -80,7 +80,14 @@ describe('a generate action over quick/run', () => {
     const events = await play(client);
     const last = events.at(-1);
     expect(last?.type === 'message.completed' && last.text.length).toBe(QUICK_OUTPUT_MAX);
+    expect(last).toMatchObject({ truncated: true });
     expect((client.quickRun.mock.calls[0]![2] as AbortSignal).aborted).toBe(true);
+  });
+
+  it('passes on that the server cut the answer at its output budget', async () => {
+    await configure();
+    const client = fakeClient([], { quick: { events: [{ type: 'quick.started', mode: 'quick_generate' }, { type: 'message.delta', delta: 'Lưu ý: Đây là' }, { type: 'message.completed', text: 'Lưu ý: Đây là', truncated: true }] } });
+    expect((await play(client)).at(-1)).toEqual({ type: 'message.completed', runId: 'r1', text: 'Lưu ý: Đây là', truncated: true });
   });
 
   it('reads the issue’s field names the same way', async () => {

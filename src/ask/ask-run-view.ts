@@ -144,6 +144,8 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
           ensurePopover();
         }
         popover?.complete(event.text);
+        // Never end a cut answer silently: say so, and point at the side panel for the rest.
+        if (event.truncated) popover?.note(strings.truncated);
         return settle(event.text);
       case 'quick.verdict':
         // A verdict for an action set to show text: the badge is the one place that can show it.
