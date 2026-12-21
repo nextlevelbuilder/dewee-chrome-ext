@@ -15,6 +15,10 @@ export const QUICK_ACTION_LIMITS = {
 
   /** Gateway: `instruction`. */
   instruction: 4000,
+  /** Gateway: `history` of a follow-up in the result card: turns, one answer, and all turns together. */
+  historyTurns: 10,
+  historyAnswer: 24000,
+  historyTotal: 60000,
   /** Gateway: `system_hint`. */
   systemHint: 1000,
   /** Gateway: questions in one decision batch. */

@@ -117,6 +117,8 @@ export async function runQuick(context: RunContext, execution: ActionExecution, 
   } catch (error) {
     if (signal.aborted) emit({ type: 'quick.stopped', runId });
     else if (isApiError(error) && error.status === 404) return false;
+    // A Gateway from before follow-ups refuses the unknown `history` field: say it cannot do that.
+    else if (body.history && isApiError(error) && error.status === 400) fail('quick_run_unavailable');
     else {
       const { code, retryAfterSeconds } = errorCode(error);
       fail(code, retryAfterSeconds);

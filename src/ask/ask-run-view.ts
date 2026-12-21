@@ -5,6 +5,7 @@
  * only through the input writer, which keeps an Undo step and refuses sensitive fields.
  */
 import type { PageQuickAction } from '@/protocol/ask-actions';
+import { QUICK_ACTION_LIMITS } from '@/protocol/quick-action-limits';
 import { REPLACING_OUTPUTS } from '@/protocol/quick-actions';
 import type { GuardStatus, QuickPortEvent } from '@/protocol/quick-port';
 import type { Locale } from '@/shared/locale';
@@ -62,6 +63,37 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
   let popover: ResultPopover | null = null;
   let badge: VerdictBadge | null = null;
   let guard: GuardStatus | null = null;
+  // A follow-up conversation in the card: earlier answers and questions, answer first.
+  const turns: string[] = [];
+  let followingUp = false;
+  let lastFollowUp: { turns: string[]; question: string } | null = null;
+  // Only an answer in words takes follow-up questions: a typed prompt or a generate action.
+  const takesFollowUps = !action || action.kind === 'quick_generate';
+  const askFollowUp = (question: string) => {
+    const answer = popover?.text() ?? '';
+    if (!popover || answer === '') return;
+    turns.push(answer.slice(0, QUICK_ACTION_LIMITS.historyAnswer));
+    const followUp = { turns: [...turns], question };
+    turns.push(question);
+    followingUp = true;
+    lastFollowUp = followUp;
+    run?.dispose();
+    popover.asked(question);
+    run = startQuickRun(env.connect, { ...request, followUp }, onEvent);
+  };
+  /** Retry sends the failed follow-up again and keeps the conversation; without one, the action starts over. */
+  const retry = () => {
+    if (!lastFollowUp || !popover) return again();
+    run?.dispose();
+    popover.restart();
+    run = startQuickRun(env.connect, { ...request, followUp: lastFollowUp }, onEvent);
+  };
+  /** Whether one more question fits the server's limits on the earlier turns. */
+  const roomForFollowUp = (answer: string) => {
+    const count = 1 + turns.length + 1;
+    const total = [...turns, answer].reduce((sum, turn) => sum + Math.min(turn.length, QUICK_ACTION_LIMITS.historyAnswer), 0) + QUICK_ACTION_LIMITS.instruction * 2;
+    return count <= QUICK_ACTION_LIMITS.historyTurns && total <= QUICK_ACTION_LIMITS.historyTotal;
+  };
   const again = (override = false) => {
     run?.dispose();
     popover?.close();
@@ -79,11 +111,12 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
       selectionOnly,
       byPerson: env.byPerson,
       onStop: () => run?.stop(),
-      onRetry: () => again(),
+      onRetry: retry,
       onSidePanel: () => env.openSidePanel(target),
       onWrite: (mode, text) => editable !== null && writeToTarget(editable, mode, text).ok,
       onUndo: () => editable !== null && undoLastWrite(editable).ok,
       onConfirmGuard: () => again(true),
+      ...(takesFollowUps ? { onFollowUp: askFollowUp } : {}),
       onClose: () => {
         run?.dispose();
         editable?.release();
@@ -113,7 +146,7 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
 
   /** Replaces the field's text without a preview when the action asks for it and every condition holds. */
   const settle = (text: string) => {
-    if (!action?.autoReplace || !editable || selectionOnly || !REPLACING_OUTPUTS.includes(output) || text === '') return;
+    if (followingUp || !action?.autoReplace || !editable || selectionOnly || !REPLACING_OUTPUTS.includes(output) || text === '') return;
     // A field action run on text selected in the field changes that text only.
     const selected = target.kind === 'editable' && target.selected !== '';
     const mode: WriteMode = output === 'replace_input' && !selected ? 'replace_all' : 'replace_selection';
@@ -144,6 +177,7 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
           ensurePopover();
         }
         popover?.complete(event.text);
+        popover?.canAsk(roomForFollowUp(event.text));
         // Never end a cut answer silently: say so, and point at the side panel for the rest.
         if (event.truncated) popover?.note(strings.truncated);
         return settle(event.text);

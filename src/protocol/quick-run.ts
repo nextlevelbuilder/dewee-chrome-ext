@@ -51,6 +51,12 @@ export const quickRunRequestSchema = z
     context: contextSchema,
     decision_questions: z.record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), wireQuestionSchema).optional(),
     confirmed_injection_override: z.literal(true).optional(),
+    /** Earlier turns of a follow-up, oldest first, alternating user and assistant and ending with assistant. */
+    history: z
+      .array(z.strictObject({ role: z.enum(['user', 'assistant']), content: z.string().min(1).max(LIMITS.historyAnswer) }))
+      .min(2)
+      .max(LIMITS.historyTurns)
+      .optional(),
   })
   .superRefine((body, ctx) => {
     const refuse = (field: string) => ctx.addIssue({ code: 'custom', message: `${field}_not_allowed_for_${body.mode}`, path: [field] });
@@ -60,6 +66,12 @@ export const quickRunRequestSchema = z
       if (body.model_tier !== undefined) refuse('model_tier');
       if (body.agent_key !== undefined) refuse('agent_key');
     } else if (body.decision_questions !== undefined) refuse('decision_questions');
+    if (body.history !== undefined) {
+      if (body.mode !== 'quick_generate') refuse('history');
+      const ordered = body.history.length % 2 === 0 && body.history.every((turn, i) => turn.role === (i % 2 === 0 ? 'user' : 'assistant') && (turn.role === 'assistant' || turn.content.length <= LIMITS.instruction));
+      const total = body.history.reduce((sum, turn) => sum + turn.content.length, 0);
+      if (!ordered || total > LIMITS.historyTotal) ctx.addIssue({ code: 'custom', message: 'history_shape', path: ['history'] });
+    }
     if (body.mode === 'quick_generate' && body.instruction === undefined) ctx.addIssue({ code: 'custom', message: 'instruction_required', path: ['instruction'] });
     if (body.mode !== 'memorize' && body.confirmed_injection_override !== undefined) refuse('confirmed_injection_override');
   });
