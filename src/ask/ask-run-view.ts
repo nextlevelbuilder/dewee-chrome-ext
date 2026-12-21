@@ -66,6 +66,7 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
   // A follow-up conversation in the card: earlier answers and questions, answer first.
   const turns: string[] = [];
   let followingUp = false;
+  let lastFollowUp: { turns: string[]; question: string } | null = null;
   // Only an answer in words takes follow-up questions: a typed prompt or a generate action.
   const takesFollowUps = !action || action.kind === 'quick_generate';
   const askFollowUp = (question: string) => {
@@ -75,9 +76,17 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
     const followUp = { turns: [...turns], question };
     turns.push(question);
     followingUp = true;
+    lastFollowUp = followUp;
     run?.dispose();
     popover.asked(question);
     run = startQuickRun(env.connect, { ...request, followUp }, onEvent);
+  };
+  /** Retry sends the failed follow-up again and keeps the conversation; without one, the action starts over. */
+  const retry = () => {
+    if (!lastFollowUp || !popover) return again();
+    run?.dispose();
+    popover.restart();
+    run = startQuickRun(env.connect, { ...request, followUp: lastFollowUp }, onEvent);
   };
   /** Whether one more question fits the server's limits on the earlier turns. */
   const roomForFollowUp = (answer: string) => {
@@ -102,7 +111,7 @@ export function runQuickAction(env: RunEnvironment, spec: RunSpec, confirmedInje
       selectionOnly,
       byPerson: env.byPerson,
       onStop: () => run?.stop(),
-      onRetry: () => again(),
+      onRetry: retry,
       onSidePanel: () => env.openSidePanel(target),
       onWrite: (mode, text) => editable !== null && writeToTarget(editable, mode, text).ok,
       onUndo: () => editable !== null && undoLastWrite(editable).ok,

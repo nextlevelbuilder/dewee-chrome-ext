@@ -202,6 +202,13 @@ describe('Ask Dewee page script', () => {
     input.value = 'Ví dụ?';
     personKey(input, 'Enter');
     expect(host.wires[2]!.sent[0]).toMatchObject({ followUp: { turns: ['Dewee chạy các agent.', 'Ngắn hơn?', 'Dewee chạy agent.'], question: 'Ví dụ?' } });
+
+    // Retry after a failed follow-up asks the same question again and keeps the conversation.
+    host.wires[2]!.receive({ type: 'quick.error', code: 'run_failed' });
+    await frame();
+    personClick(buttonNamed(result(), 'Retry'));
+    expect(host.wires[3]!.sent[0]).toMatchObject({ followUp: { question: 'Ví dụ?' } });
+    expect(result().querySelector('.earlier')!.textContent).toContain('Ngắn hơn?');
   });
 
   it('offers no follow-up for an answer sent as a chat message', async () => {

@@ -207,6 +207,12 @@ describe('a follow-up question', () => {
     expect(body.history?.[1]?.content).toBe('Xin chào');
   });
 
+  it('says a Gateway from before follow-ups cannot take one', async () => {
+    await configure();
+    const client = fakeClient([], { quick: { fail: new DeweeApiError(400, 'invalid_request', 'unknown field') } });
+    expect((await play(client, run('r1', { followUp: { turns: ['Xin chào'], question: 'Ngắn hơn?' } }))).at(-1)).toEqual({ type: 'quick.error', runId: 'r1', code: 'quick_run_unavailable' });
+  });
+
   it('is never sent as a chat message, which could not carry the earlier turns', async () => {
     await configure();
     const client = fakeClient(STREAM);

@@ -68,6 +68,8 @@ export interface ResultPopover {
   wrote(): void;
   /** The answer so far stays above, the question under it, and the next answer streams below. */
   asked(question: string): void;
+  /** The latest answer starts over (a retried follow-up); earlier turns stay. */
+  restart(): void;
   /** Whether another follow-up question may be typed (there is a turn limit). */
   canAsk(allowed: boolean): void;
   text(): string;
@@ -251,6 +253,12 @@ export function openResultPopover(doc: Document, options: PopoverOptions): Resul
       undo.hidden = true;
       current.replaceChildren(h(doc, 'div', 'muted', strings.working));
       body.scrollTop = body.scrollHeight;
+      sync();
+    },
+    restart() {
+      text = '';
+      state = 'running';
+      current.replaceChildren(h(doc, 'div', 'muted', strings.working));
       sync();
     },
     canAsk(allowed) {
